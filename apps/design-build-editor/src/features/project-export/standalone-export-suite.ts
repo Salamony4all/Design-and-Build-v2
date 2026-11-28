@@ -21,6 +21,7 @@ import { filterCommercialNodes } from '@/features/project-export/ExportRail';
 import { productRefs } from '@/features/furniture/product-refs';
 import { captureViewForRender, readPlanUnderlay } from '@/features/render/capture-view';
 import type { PlanFurniture } from '@/features/furniture/plan-furniture';
+import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
 
 export type StandaloneExportKind =
   | 'BOQ Excel'
@@ -659,9 +660,10 @@ async function makePresentationBlob(
   snap: ReturnType<typeof resolveSnapshotData>,
   views: { overview?: string; top?: string },
   renders: StandaloneRenderEntry[],
-): Promise<Blob> {
+): Promise<{ pptx: Blob; pdf: Blob | null }> {
   const PptxGenJS = (await import('pptxgenjs')).default;
-  const pres = new PptxGenJS();
+  // recorded as it is built, so the same slides are also drawn into a PDF (slide-deck-pdf.ts)
+  const pres = recordDeck(new PptxGenJS());
   pres.layout = 'LAYOUT_WIDE';
   pres.author = snap.company;
   // pptxgenjs writes the company into docProps/app.xml unescaped: an "&" there makes the
@@ -739,7 +741,14 @@ async function makePresentationBlob(
   }
 
   const ab = await pres.write({ outputType: 'arraybuffer' });
-  return new Blob([ab as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+  const pptx = new Blob([ab as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+  let pdf: Blob | null = null;
+  try {
+    pdf = await deckToPdfBlob(pres);
+  } catch (e) {
+    console.warn('[export] presentation PDF', e);
+  }
+  return { pptx, pdf };
 }
 
 // ------------------------------------------------------------------ Audit PDF
@@ -824,10 +833,15 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     return { fileCount: 1, filename };
   }
   if (kind === 'Design & Build Presentation') {
-    const blob = await makePresentationBlob(snap, views, renders);
+    // the .pptx, and the same slides as a PDF
+    const { pptx, pdf } = await makePresentationBlob(snap, views, renders);
     const filename = `${snap.slug}_Design_and_Build_Presentation.pptx`;
-    downloadBlob(blob, filename);
-    return { fileCount: 1, filename };
+    downloadBlob(pptx, filename);
+    if (pdf) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      downloadBlob(pdf, filename.replace(/\.pptx$/, '.pdf'));
+    }
+    return { fileCount: pdf ? 2 : 1, filename };
   }
   if (kind === 'FF&E Schedule') {
     const blob = await makeFfeScheduleBlob(snap);
@@ -877,7 +891,9 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     addFile('Programme/MS_Project_Schedule.xml', buildStandaloneMsProjectXml(plan));
 
     progress('Building Design & Build Presentation & FF&E…', 0.62);
-    addFile('Presentation/Design_and_Build_Presentation.pptx', await makePresentationBlob(snap, views, renders));
+    const presentation = await makePresentationBlob(snap, views, renders);
+    addFile('Presentation/Design_and_Build_Presentation.pptx', presentation.pptx);
+    if (presentation.pdf) addFile('Presentation/Design_and_Build_Presentation.pdf', presentation.pdf);
     addFile('FF&E/FF&E_Schedule.xlsx', await makeFfeScheduleBlob(snap));
     addFile('FF&E/Mood_Board.pdf', await makeMoodBoardPdfBlob(snap, renders[0]?.imageUrl || views.overview));
     addFile('Model/Pascal_Scene.json', new Blob([JSON.stringify(snap.safeNodes, null, 2)], { type: 'application/json' }));

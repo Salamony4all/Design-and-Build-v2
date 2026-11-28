@@ -14,7 +14,7 @@ const OPTIONS: { label: StandaloneExportKind; badge?: string }[] = [
   { label: 'Project Plan (.xlsx)', badge: '10 Sheets' },
   { label: 'MS Project (.xml)', badge: 'MSPDI' },
   { label: 'Mood Board', badge: 'A3 PDF' },
-  { label: 'Design & Build Presentation', badge: 'PPTX' },
+  { label: 'Design & Build Presentation', badge: 'PPTX + PDF' },
   { label: 'FF&E Schedule', badge: 'XLSX' },
   { label: 'Drawing Package', badge: 'ZIP' },
   { label: 'Scene JSON', badge: '3D' },

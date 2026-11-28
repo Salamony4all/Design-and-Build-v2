@@ -318,6 +318,14 @@ function sceneHasWallsNow(): boolean {
   return Object.values(st.nodes ?? {}).some((n) => n?.type === 'wall');
 }
 
+
+/** Counts the result card shows, kept when a new read fails before it has built anything. */
+const KEPT_BUILD_COUNTS = [
+  'originalWallCount', 'completionWallCount', 'finalizedWallCount', 'committedWalls', 'expectedWalls',
+  'curvedWallCount', 'windowsExtracted', 'windowsEligible', 'windowsInstalledNodes', 'windowInstallResults',
+  'doorsAutoInstallable', 'installedDoors', 'doorInstallResults',
+] as const;
+
 export default function Home() {
   const [events, setEvents] = useState<ChatEvent[]>([
     { type: 'message', role: 'assistant', id: nid(), text: 'Upload a floor plan and I will turn it into a 3D model. Then press Render for a photoreal image.' },
@@ -522,6 +530,11 @@ export default function Home() {
     stageText: '',
     progressPercent: 0,
   });
+  // the plan the result card names, for a read that fails and leaves the model as it was
+  const shownFileNameRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!extractionProgress.isExtracting) shownFileNameRef.current = extractionProgress.fileName;
+  }, [extractionProgress.isExtracting, extractionProgress.fileName]);
   // §Isolation: a SEPARATE ref holds the current run's ExtractionResult for
   // cross-mode consumers (structural validation), decoupled from aiResultRef.
   // aiResultRef is the AI-SPECIFIC holder that gates AI-only completion logic;
@@ -2068,6 +2081,12 @@ export default function Home() {
 
     const ac = new AbortController();
     extractionAbortRef.current = ac;
+    // The model on screen, as the result card describes it. A read that fails before
+    // its walls arrive leaves that model in place, so the card goes back to it.
+    const shownFileName = shownFileNameRef.current;
+    const shownCounts = Object.fromEntries(KEPT_BUILD_COUNTS.map((k) => [k, (DIAG as Record<string, unknown>)[k]]));
+    let wallsArrived = false;
+    let readFailed = false;
     setDocked(true);
     setViewerVisible(true);
     setExtractionBusy(true);
@@ -2183,6 +2202,7 @@ export default function Home() {
                   embedPostRef.current('progress', { stage: message, state: 'building', committed: 0, total: 0 });
                 }
               } else if (chunk.type === 'stage-walls') {
+                wallsArrived = true;
                 planFurnitureRef.current = null;
                 extractedResult = chunk.result;
                 extractedCompletionWalls = chunk.completionWalls || [];
@@ -2299,6 +2319,7 @@ export default function Home() {
                 // Keep progress bar open during 3D staged construction; import-completed dismisses it.
               } else if (chunk.type === 'error') {
                 isStreamingExtractionRef.current = false;
+                readFailed = true;
                 push({ type: 'error', message: chunk.error || 'Extraction error.' });
               }
             } catch (err) {
@@ -2366,10 +2387,16 @@ export default function Home() {
         return;
       }
       DIAG.extractionState = 'failed';
+      readFailed = true;
       // a lost connection that reconnecting did not mend is already worded for the person
       const worded = e instanceof Error && e.name === 'DrawingReadError';
       push({ type: 'error', message: worded ? (e as Error).message : `Extraction failed: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
+      if ((readFailed || DIAG.extractionState === 'failed') && !wallsArrived) {
+        // nothing of the new drawing was built: the card describes the model still on screen
+        for (const [k, v] of Object.entries(shownCounts)) (DIAG as Record<string, unknown>)[k] = v;
+        setExtractionProgress((prev) => ({ ...prev, isExtracting: false, fileName: shownFileName }));
+      }
       setExtractionBusy(false);
     }
   }, [push, startLiveImport, nid, extractionBusy]);

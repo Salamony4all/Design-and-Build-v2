@@ -10,7 +10,7 @@ export function FullSuiteExportCard({ visible }: { visible: boolean }) {
     '  Submittals/ MAS.pdf, MIR.pdf, WIR.pdf, Delivery_Note.pdf',
     '  Programme/ Action_and_Project_Plan.xlsx, MS_Project_Schedule.xml',
     '  Drawings/ Source_Drawing.pdf, Extracted_Plan.png, Annotated_Plan.png',
-    '  Presentation/ Design_and_Build_Presentation.pptx',
+    '  Presentation/ Design_and_Build_Presentation.pptx, Design_and_Build_Presentation.pdf',
     '  FF&E/ FF&E_Schedule.xlsx, Mood_Board.pdf',
     '  Renders/ Perspective_01.png',
     '  Model/ Pascal_Scene.json',
