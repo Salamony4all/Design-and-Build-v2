@@ -562,7 +562,7 @@ function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; works
 
 // ---------------------------------------------------------------- 2. linework in a space
 
-interface Ink { a: Vec2; b: Vec2; len: number; curve: boolean; wall: boolean; vid: string; layer: string; /** Wall faces: length of their wall. */ wallLen?: number; dashed?: boolean; /** Claimed by another reader (a column, a window): only a sink or hob is looked for in it. */ claimed?: boolean }
+interface Ink { a: Vec2; b: Vec2; len: number; curve: boolean; wall: boolean; vid: string; layer: string; /** Wall faces: length of their wall. */ wallLen?: number; /** Wall faces: their wall is short and far thicker than the drawing's walls (a desk or a rug and sofa the wall reader joined). */ odd?: boolean; dashed?: boolean; /** Claimed by another reader (a column, a window): only a sink or hob is looked for in it. */ claimed?: boolean }
 
 /**
  * Lines drawn as a regular grid (ceiling tiles, treads, louvres, hatch): six or more
@@ -974,6 +974,8 @@ interface Cand {
   loose?: boolean;
   /** Its outline is drawn mostly dashed (something overhead, a zone): not a top or a counter. */
   dashedOutline?: boolean;
+  /** Drawn along a wall that is short and far thicker than the drawing's walls (a desk or a sofa the wall reader took for a wall). */
+  oddWall?: boolean;
 }
 
 const HEIGHT: Record<string, number> = { seat: 0.45, sofa: 0.45, table: 0.74, 'side-table': 0.5, desk: 0.75, bed: 0.5, storage: 0.9, equipment: 0.9, joinery: 0.9 };
@@ -1002,6 +1004,14 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
   for (const w of unmarkedWalls(input.walls, input.vectors, mPerPt)) madeOfFurniture.add(w);
   const walls = input.walls.filter((w) => !madeOfFurniture.has(w));
   const { spaces, raster } = mapSpaces(phrases, walls, within, pt, cfg);
+  // the drawing's usual wall thickness (by length)
+  const typicalT = (() => {
+    const ts = walls.filter((w) => w.t && w.t > 0).map((w) => ({ t: w.t!, L: dist(w.a, w.b) })).sort((p, q) => p.t - q.t);
+    const total = ts.reduce((t, x) => t + x.L, 0);
+    let acc = 0;
+    for (const x of ts) { acc += x.L; if (acc >= total / 2) return x.t; }
+    return pt(0.12);
+  })();
 
   // Where two named spaces share an open plan (a kitchen open to its living room), what
   // stands on the line between them belongs to both: each space also reads a metre of its
@@ -1092,6 +1102,7 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
     const L = dist(w.a, w.b);
     if (L < pt(0.3)) continue;
     const half = (w.t && w.t > 0 ? w.t : pt(0.12)) / 2;
+    const odd = 2 * half >= typicalT * 2.5 && L <= pt(2.5);
     const nx = -(w.b.y - w.a.y) / L, ny = (w.b.x - w.a.x) / L;
     for (const sgn of [1, -1]) {
       const a = { x: w.a.x + sgn * nx * half, y: w.a.y + sgn * ny * half };
@@ -1105,7 +1116,7 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
         const m = { x: (pa.x + pb.x) / 2 + sgn * nx * raster.cell * 1.6, y: (pa.y + pb.y) / 2 + sgn * ny * raster.cell * 1.6 };
         const o = ownerAt(raster, m);
         if (o < 0 || !READ_ROOMS.has(spaces[o].room)) continue;
-        add(o, { a: pa, b: pb, len: dist(pa, pb), curve: false, wall: true, vid: '', layer: '', wallLen: L });
+        add(o, { a: pa, b: pb, len: dist(pa, pb), curve: false, wall: true, vid: '', layer: '', wallLen: L, ...(odd ? { odd } : {}) });
       }
     }
   }
@@ -1210,13 +1221,14 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
       // (a front line another reader claimed, say as a door's jamb, may still be a counter's)
       const runs = wallRuns(ink, (i) => !tex.has(i), pt, 0.45, space.room === 'commercial-kitchen' ? 1.0 : 0.8);
       // a front line between two walls is the counter's on the nearer side (the far side is the walkway)
-      const byFront = new Map<number, { quad: Vec2[]; ids: number[] }>();
+      const byFront = new Map<number, { quad: Vec2[]; ids: number[]; face: number }>();
       const depthOf = (q: Vec2[]) => dist(q[0], q[3]);
       for (const r of runs) {
         const q = byFront.get(r.front);
-        if (!q || depthOf(r.quad) < depthOf(q.quad) - pt(0.02)) byFront.set(r.front, { quad: r.quad, ids: r.ids });
+        if (!q || depthOf(r.quad) < depthOf(q.quad) - pt(0.02)) byFront.set(r.front, { quad: r.quad, ids: r.ids, face: r.face });
       }
-      for (const { quad, ids: frontIds } of byFront.values()) {
+      for (const { quad, ids: frontIds, face } of byFront.values()) {
+        const fw = ink[face];
         const hull = convexHull(quad);
         const box = minBox(hull);
         const own = new Set(frontIds);
@@ -1229,6 +1241,7 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
           ...(frontIds.reduce((t, i) => t + (ink[i].claimed ? ink[i].len : 0), 0) >= 0.5 * frontIds.reduce((t, i) => t + ink[i].len, 0) ? { claimedFront: true } : {}),
           ...(frontIds.every((i) => ink[i].dashed) ? { dashedOutline: true } : {}),
           openSide: (() => { const d = dist(quad[3], quad[0]) || 1; return { x: (quad[0].x - quad[3].x) / d, y: (quad[0].y - quad[3].y) / d }; })(),
+          ...(fw?.odd ? { oddWall: true } : {}),
         });
       }
     }
@@ -1345,7 +1358,7 @@ function readOneSpace(
   const chosen: { c: Cand; kind: Kind; subtype?: FurnitureSubtype; family: Family; confidence: number; custom?: boolean }[] = [];
   // Is a wall face along one of its sides (within tolM)?
   const wallFaces = ink.filter((g) => g.wall && g.len > 0);
-  const besideWall = (outline: readonly Vec2[], tolM: number) => {
+  const besideWall = (outline: readonly Vec2[], tolM: number, skipOdd = false) => {
     for (let k = 0; k < outline.length; k++) {
       const a = outline[k], b = outline[(k + 1) % outline.length];
       const L = dist(a, b);
@@ -1353,6 +1366,7 @@ function readOneSpace(
       const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
       let cov = 0;
       for (const g of wallFaces) {
+        if (skipOdd && g.odd) continue;
         const gx = (g.b.x - g.a.x) / g.len, gy = (g.b.y - g.a.y) / g.len;
         if (Math.abs(dx * gy - dy * gx) > 0.1) continue;
         if (Math.abs((g.a.x - a.x) * -dy + (g.a.y - a.y) * dx) > pt(tolM)) continue;
@@ -1562,7 +1576,7 @@ function readOneSpace(
   // --- a desk drawn as one line along a wall (a security counter, a study desk): chairs at its front
   function takeWallDesks() {
     for (const c of rectsBySize) {
-      if (!c.openSide || !(c.dM >= 0.45 && c.dM <= 0.85 && c.wM >= 0.9 && c.wM <= 6) || c.claimedFront) continue;
+      if (!c.openSide || !(c.dM >= 0.45 && c.dM <= 0.85 && c.wM >= 0.9 && c.wM <= 6) || c.claimedFront || c.oddWall) continue;
       const ux = Math.cos(c.angle), uy = Math.sin(c.angle);
       const hw = pt(c.wM) / 2, hd = pt(c.dM) / 2;
       // a chair stands in front of the line, along the run
@@ -1773,7 +1787,9 @@ function readOneSpace(
   if (room === 'lounge' || room === 'reception' || room === 'office') {
     for (const c of [...rounds, ...rectsBySize]) {
       if (againstWall(c) || !(c.wM >= 0.45 && c.wM <= 1.6 && c.dM >= 0.4 && c.dM <= 1.1)) continue;
-      if (besideWall(c.outline, 0.35)) continue;
+      // (close along a wall it is a sofa's cushion or a door's swing; a "wall" that is a rug
+      // and a sofa the wall reader joined does not count)
+      if (besideWall(c.outline, 0.35, true)) continue;
       if (room === 'office' ? sofasNear(c, 1.2) < 1 : loungeNear(c, 1.2) < 1) continue;
       if (!free(c)) continue;
       take(c, 'table', 'coffee-table', 'furniture', 0.72);

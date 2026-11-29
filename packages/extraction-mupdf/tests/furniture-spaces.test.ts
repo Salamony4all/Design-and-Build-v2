@@ -294,6 +294,59 @@ describe('space reading of residential and workspace plans (Aquinex set)', () =>
     expect(out2.fixes[0]?.subtype).toBe('double-bed');
   });
 
+  it('reads no desk in front of a desk the wall reader took for a wall, but does along a real one', () => {
+    // An office with 12 cm walls; near the top wall, a 2 m "wall" with a narrow void behind it,
+    // a line 0.5 m in front of it, and two visitors' chairs facing it.
+    const sq = (x: number, y: number) => [{ x, y }, { x: x + 50, y }, { x: x + 50, y: y + 55 }, { x, y: y + 55 }];
+    const officeWith = (t: number) => {
+      const face = 195 + t / 2;
+      const vectors: MuVector[] = [vec([{ x: 140, y: face + 50 }, { x: 360, y: face + 50 }])];
+      const chairsAt = [200, 290].map((x) => ({ x, y: face + 62 }));
+      for (const c of chairsAt) vectors.push(rounded(c.x + 3, c.y + 3, 44, 49, 10), rounded(c.x - 4, c.y, 7, 55, 3), rounded(c.x + 47, c.y, 7, 55, 3));
+      const existing = chairsAt.map((c) => ({ kind: 'seat', subtype: 'chair', outline: sq(c.x, c.y), center: { x: c.x + 25, y: c.y + 27 }, widthM: 0.5, depthM: 0.55 }));
+      const walls = [...roomWalls(100, 150, 4.5 * M, 4 * M), { a: { x: 150, y: 195 }, b: { x: 350, y: 195 }, t }];
+      return readSpaceFurniture(input({ vectors, existing, texts: [text('PROSECUTOR OFFICE', 220, 480)], walls }));
+    };
+    // a 12 cm wall: the desk along it is read
+    expect(officeWith(12).pieces.filter((p) => p.kind === 'desk')).toHaveLength(1);
+    // a 35 cm "wall" three times the drawing's walls, 2 m long: the desk itself, nothing in front of it
+    expect(officeWith(35).pieces.filter((p) => p.kind === 'desk')).toHaveLength(0);
+  });
+
+  it('keeps a curved coffee table among sofas even close to a "wall" (the wall reader joined a rug and a sofa)', () => {
+    const sq = (x: number, y: number, w: number, d: number) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
+    // a pill-shaped top, 1.0 x 0.5 m: two straight sides and two half-round ends
+    const k = 0.5523 * 25;
+    const pill: MuVector = { id: `t${++nextId}`, operation: 'stroke-path', points: [], subpaths: [], bounds: [250, 305, 350, 355], layer: '0', commands: [
+      { op: 'M', x: 275, y: 305 }, { op: 'L', x: 325, y: 305 },
+      { op: 'C', p1: { x: 325 + k, y: 305 }, p2: { x: 350, y: 330 - k }, p3: { x: 350, y: 330 } },
+      { op: 'C', p1: { x: 350, y: 330 + k }, p2: { x: 325 + k, y: 355 }, p3: { x: 325, y: 355 } },
+      { op: 'L', x: 275, y: 355 },
+      { op: 'C', p1: { x: 275 - k, y: 355 }, p2: { x: 250, y: 330 + k }, p3: { x: 250, y: 330 } },
+      { op: 'C', p1: { x: 250, y: 330 - k }, p2: { x: 275 - k, y: 305 }, p3: { x: 275, y: 305 } },
+      { op: 'Z' },
+    ] };
+    const existing = [
+      { kind: 'sofa', subtype: 'banquette', outline: sq(215, 200, 170, 68), center: { x: 300, y: 234 }, widthM: 1.7, depthM: 0.68 },
+      { kind: 'sofa', subtype: 'banquette', outline: sq(215, 400, 170, 68), center: { x: 300, y: 434 }, widthM: 1.7, depthM: 0.68 },
+    ];
+    // a 36 cm "wall" between the table and the lower sofa, 0.2 m below the table's straight side
+    const walls = [...roomWalls(100, 150, 4.5 * M, 4 * M), { a: { x: 240, y: 393 }, b: { x: 360, y: 393 }, t: 36 }];
+    const out = readSpaceFurniture(input({ vectors: [pill], existing, texts: [text('GENERAL OFFICE', 150, 520)], walls }));
+    const tables = out.pieces.filter((p) => p.subtype === 'coffee-table');
+    expect(tables).toHaveLength(1);
+    expect(Math.hypot(tables[0].center.x - 300, tables[0].center.y - 330)).toBeLessThan(10);
+    // a door's swing by a sofa, its leaf 10 cm off a real wall: no coffee table
+    const r = 90, kk = 0.5523 * r;
+    const swing: MuVector = { id: `t${++nextId}`, operation: 'stroke-path', points: [], subpaths: [], bounds: [116, 454, 206, 544], layer: '0', commands: [
+      { op: 'M', x: 116, y: 544 }, { op: 'L', x: 116, y: 544 - r },
+      { op: 'C', p1: { x: 116 + kk, y: 544 - r }, p2: { x: 116 + r, y: 544 - kk }, p3: { x: 116 + r, y: 544 } },
+    ] };
+    const sofa = [{ kind: 'sofa', subtype: 'sofa', outline: sq(110, 300, 68, 140), center: { x: 144, y: 370 }, widthM: 1.4, depthM: 0.68 }];
+    const out2 = readSpaceFurniture(input({ vectors: [swing], existing: sofa, texts: [text('COMMON ROOM', 300, 300)], walls: roomWalls(100, 150, 4.5 * M, 4 * M) }));
+    expect(out2.pieces.filter((p) => p.subtype === 'coffee-table')).toHaveLength(0);
+  });
+
   it('drops a bed or a sofa traced in a washroom (its tiles)', () => {
     const sq = (x: number, y: number, w: number, d: number) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
     const existing = [{ kind: 'bed', subtype: 'double-bed', outline: sq(120, 220, 140, 150), center: { x: 190, y: 295 }, widthM: 1.5, depthM: 1.4, broad: true }];
