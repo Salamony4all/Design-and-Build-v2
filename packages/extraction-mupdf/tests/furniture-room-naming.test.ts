@@ -26,6 +26,10 @@ describe('room names', () => {
   it('knows workspaces by their many names', () => {
     for (const t of ['Open Office', 'Workspace', 'Hot Desking', 'Co-working', 'Admin', 'Manager']) expect(at(t)).toBe('office');
   });
+  it('knows bed units, bed spaces and dormitories for bedrooms, but not a flat by its bedrooms', () => {
+    for (const t of ['6 BED UNIT', 'G-001 6 BED UNIT', 'BED SPACE 3', 'DORM 2', 'Dormitory', '4 BEDDED WARD', 'BUNK ROOM', 'Sleeping Quarters']) expect(at(t)).toBe('bedroom');
+    for (const t of ['2 BED APARTMENT', 'DORMER WINDOW', 'BED 1800X2000']) expect(at(t)).not.toBe('bedroom');
+  });
 });
 
 describe('commercial kitchen stations', () => {

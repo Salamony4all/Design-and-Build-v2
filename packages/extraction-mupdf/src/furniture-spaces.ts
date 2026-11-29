@@ -44,6 +44,8 @@ export interface SpaceExisting {
   broad?: boolean;
   /** The page vectors it is drawn with. */
   vectorIds?: readonly string[];
+  /** What it is was settled from its drawing (a cupboard's doors): no name or arrangement changes it. */
+  settled?: boolean;
 }
 
 export interface ReadSpace {
@@ -1665,7 +1667,7 @@ function readOneSpace(
           && gapBetween(r.outline, c.outline) <= pt(0.05) && (r.center.x - c.center.x) * dx + (r.center.y - c.center.y) * dy > half);
         if ((touching(ux, uy, pt(c.wM / 2)) && touching(-ux, -uy, pt(c.wM / 2))) || (touching(-uy, ux, pt(c.dM / 2)) && touching(uy, -ux, pt(c.dM / 2)))) continue;
         const consume = new Set<number>();
-        existing.forEach((e, k) => { if (taken[k] && pointInPolygon(e.center, c.outline) && Math.max(e.widthM, e.depthM) <= 0.95 && (e.kind === 'seat' || e.kind === 'table' || e.kind === 'side-table' || e.kind === 'desk' || e.kind === 'storage')) consume.add(k); });
+        existing.forEach((e, k) => { if (taken[k] && !e.settled && pointInPolygon(e.center, c.outline) && Math.max(e.widthM, e.depthM) <= 0.95 && (e.kind === 'seat' || e.kind === 'table' || e.kind === 'side-table' || e.kind === 'desk' || e.kind === 'storage')) consume.add(k); });
         if (!free(c, consume)) continue;
         take(c, 'equipment', 'refrigeration', 'equipment', 0.7);
         if (consume.size) consumedBy.set(c, consume);
@@ -1726,9 +1728,15 @@ function readOneSpace(
   // --- beds: a mattress-sized top with its head to a wall and pillows drawn on it
   const beds: Vec2[][] = existing.filter((e) => e.kind === 'bed' && inSpace(e.center)).map((e) => e.outline);
   if (room === 'bedroom') {
-    for (const c of rectsBySize) {
-      if (!(c.wM >= 1.85 && c.wM <= 2.3 && c.dM >= 0.85 && c.dM <= 2.1)) continue;
-      if (!againstWall(c) || c.detailM < 0.3 || !free(c)) continue;
+    const bedSized = (c: Cand) => c.wM >= 1.85 && c.wM <= 2.3 && c.dM >= 0.85 && c.dM <= 2.1 && againstWall(c) && c.detailM >= 0.3;
+    const bedRects = rectsBySize.filter(bedSized);
+    for (const c of bedRects) {
+      if (!free(c)) continue;
+      // a bed's own outline inside a bigger box (closed by a dimension line, a partition or
+      // the bedside tables beyond it): the bed is the inner one — but not half a bed a line
+      // across it makes (a ceiling line, the join of a pair pushed together)
+      if (bedRects.some((o) => o !== c && o.areaM2 < c.areaM2 * 0.95 && overlapShare(o.outline, c.outline) >= 0.85
+        && !(Math.abs(o.wM - c.wM) <= 0.08 && o.dM <= c.dM * 0.65))) continue;
       take(c, 'bed', c.dM >= 1.3 ? 'double-bed' : 'single-bed', 'furniture', 0.76);
       beds.push(c.outline);
     }
@@ -1894,7 +1902,7 @@ function readOneSpace(
     ...existing.filter((o) => inSpace(o.center) && o.kind === 'desk').map((o) => o.outline),
   ];
   existing.forEach((e, i) => {
-    if ((!taken[i] && !mergers.has(i)) || !inSpace(e.center) || fixes.has(i)) return;
+    if ((!taken[i] && !mergers.has(i)) || !inSpace(e.center) || fixes.has(i) || e.settled) return;
     const sub = e.subtype ?? '';
     if (e.kind === 'sanitary' || e.kind === 'plant' || e.kind === 'screen' || e.kind === 'equipment') return;
     // a bed, a sofa, a table or a desk traced in a washroom is its tiles or its partitions

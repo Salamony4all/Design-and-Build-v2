@@ -56,6 +56,7 @@ import {
 } from './furniture-symbol-reader';
 import { SYMBOL_MODEL } from './furniture-symbol-model';
 import { readSpaceFurniture } from './furniture-spaces';
+import { cupboardFixes, cupboardsWithDoors } from './furniture-cupboards';
 
 export type FurnitureFamily = 'furniture' | 'plant' | 'sanitary' | 'equipment' | 'joinery' | 'fixture';
 export type FurnitureKind =
@@ -195,6 +196,8 @@ export interface FurnitureResult {
     textureCells?: number;
     /** Space-first reading: named spaces found, pieces added, names corrected. */
     spaces?: { found: number; added: number; fixed: number; replaced?: number; ms: number };
+    /** Pieces found to be cupboards drawn with their doors (5a). */
+    cupboards?: number;
   };
 }
 
@@ -1435,17 +1438,55 @@ export function detectFurniture(
     outLines.push(rawLines[i]);
   });
 
+  let roots: Set<string> | undefined;
+  if (claimedSet) {
+    roots = new Set<string>();
+    for (const id of claimedSet) roots.add(String(id).split(':')[0]);
+  }
+
+  // 5a. Cupboards drawn with their doors (a box against a wall, its leaves hinged on its
+  // front with their swings): whatever a reader took one for (a table, a basin, a chair),
+  // it is a wardrobe in a bedroom or by beds, a cupboard elsewhere — and only its box, not
+  // the swing in front of it.
+  const settled = new Set<number>();
+  let cupboardsFixed = 0;
+  if (mode === 'auto' && readable) {
+    try {
+      const cupboards = cupboardsWithDoors({ vectors: input.vectors, mPerPt, within, claimed: roots, walls: input.walls ?? [] });
+      if (cupboards.length) {
+        const beds = out.filter((p) => p.kind === 'bed').map((p) => p.center);
+        for (const f of cupboardFixes(out, cupboards, mPerPt)) {
+          const p = out[f.index]!;
+          const bedroom = beds.some((b) => Math.hypot(b.x - f.center.x, b.y - f.center.y) <= pt(4))
+            || inferRoomContext(f.center, texts, mPerPt) === 'bedroom';
+          p.family = 'furniture';
+          p.kind = 'storage';
+          p.subtype = bedroom ? 'wardrobe' : 'cabinet';
+          p.heightM = bedroom ? 2.1 : 1.8;
+          p.customModel = true;
+          p.confidence = Math.max(p.confidence ?? 0, 0.86);
+          p.shape = 'rect';
+          p.outline = f.outline;
+          p.center = f.center;
+          p.widthM = Math.round(f.widthM * 1000) / 1000;
+          p.depthM = Math.round(f.depthM * 1000) / 1000;
+          p.angle = f.angle;
+          p.areaM2 = Math.round(f.widthM * f.depthM * 1000) / 1000;
+          settled.add(f.index);
+          cupboardsFixed++;
+        }
+      }
+    } catch {
+      // the pieces above stand as they were read
+    }
+  }
+
   // 5b. Space-first reading: what each named space should hold, from any layer — desks and
   // task chairs in a workspace, a table with chairs in a meeting room, a counter along a
   // kitchen's wall — where the readers above missed it, and names the arrangement corrects.
   let spaceDiag: FurnitureResult['diagnostics']['spaces'];
   if (mode === 'auto' && input.spaces !== false && readable && texts.length) {
     try {
-      let roots: Set<string> | undefined;
-      if (claimedSet) {
-        roots = new Set<string>();
-        for (const id of claimedSet) roots.add(String(id).split(':')[0]);
-      }
       const read = readSpaceFurniture({
         vectors: input.vectors,
         texts,
@@ -1454,7 +1495,7 @@ export function detectFurniture(
         within,
         claimed: roots,
         skipLayer: (layer) => NOT_FURNITURE_LAYER_RE.test(layer),
-        existing: out.map((p) => ({ kind: p.kind, subtype: p.subtype, outline: p.outline, center: p.center, widthM: p.widthM, depthM: p.depthM, broad: p.sourceMode === 'broad', vectorIds: p.vectorIds })),
+        existing: out.map((p, i) => ({ kind: p.kind, subtype: p.subtype, outline: p.outline, center: p.center, widthM: p.widthM, depthM: p.depthM, broad: p.sourceMode === 'broad' && !settled.has(i), vectorIds: p.vectorIds, ...(settled.has(i) ? { settled: true } : {}) })),
       });
       for (const f of read.fixes) {
         const p = out[f.index];
@@ -1482,6 +1523,8 @@ export function detectFurniture(
           room: sp.room,
           sourceMode: 'broad',
           confidence: sp.confidence,
+          // (read by the rules of its space, not the model: its trust is the reading's own)
+          furnitureP: sp.confidence,
           customModel: sp.customModel,
           ...(sp.subParts?.length ? { subParts: sp.subParts } : {}),
           shape: sp.shape,
@@ -1739,6 +1782,7 @@ export function detectFurniture(
       ...(!readable ? { broad: { candidates: 0, known: 0, custom: 0, model: SYMBOL_MODEL.version, skipped: 'scale' as const } } : {}),
       ...(textureCells ? { textureCells } : {}),
       ...(spaceDiag ? { spaces: spaceDiag } : {}),
+      ...(cupboardsFixed ? { cupboards: cupboardsFixed } : {}),
     },
   };
 }

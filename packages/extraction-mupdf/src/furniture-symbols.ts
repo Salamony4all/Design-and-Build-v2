@@ -887,7 +887,7 @@ const ROOM_PATTERNS: [Exclude<RoomContext, null>, RegExp][] = [
   ['commercial-kitchen', /\b((?:commercial|main|hot|cold|central|production|hotel|restaurant|banquet)\s*kitchen|prep(?:aration)?\s*(?:area|room|kitchen|station)|scullery|(?:dish|pot)\s*wash(?:ing)?(?:\s*area)?|bakery|pastry|butcher(?:y)?|cold\s*(?:room|store)|walk[\s-]*in\s*(?:chiller|freezer|cooler)|back\s*of\s*house|\bboh\b|servery|f\s*&\s*b\s*(?:store|prep)|(?:veg(?:etable)?|meat|fish|poultry|seafood|salad|dessert)\s*prep(?:aration)?|garde[\s-]*manger|chapat(?:i|ti)|oven\s*room|pan\s*wash(?:ing)?)\b/i],
   ['kitchen', /\b(kitchen|pantry|tea\s*point|kitchenette|break\s*room)\b/i],
   ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|bar|mess(?:\s*hall)?)\b/i],
-  ['bedroom', /\b(bed\s*room|master\s*bed|guest\s*room|suite\s*\d*|dormitory|dressing|walk[\s-]*in\s*robe|\bwir\b)\b/i],
+  ['bedroom', /\b(bed\s*room|master\s*bed|guest\s*room|suite\s*\d*|dorm(?:itory)?|dressing|walk[\s-]*in\s*robe|\bwir\b|bed\s*(?:unit|space|sitter)|\d+\s*-?\s*bed(?:ded)?\s*(?:room|unit|dorm(?:itory)?|space|ward)|bunk\s*room|sleeping\s*(?:room|quarters|area))\b/i],
   ['meeting', /\b(meeting|board\s*room|conference|huddle|seminar)\b/i],
   ['retail', /\b(duty[\s-]*free|boutique|retail|kiosk|merchandise|souvenir|concession|perfume|cosmetic)\b/i],
   ['reception', /\b(reception|lobby|foyer|concierge|check[\s-]*in)\b/i],

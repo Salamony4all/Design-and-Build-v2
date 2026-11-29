@@ -347,6 +347,22 @@ describe('space reading of residential and workspace plans (Aquinex set)', () =>
     expect(out2.pieces.filter((p) => p.subtype === 'coffee-table')).toHaveLength(0);
   });
 
+  it('reads a bed by its own outline, not by a bigger box a dimension line closes round it', () => {
+    // a bedroom; a 0.9 x 2.0 m bed with a pillow, its head to the top wall; its sides run on
+    // to a dimension line 0.25 m past its foot
+    const x = 200, top = 206, foot = top + 2.0 * M, dim = foot + 0.25 * M;
+    const vectors: MuVector[] = [
+      vec([{ x, y: top }, { x, y: dim }]), vec([{ x: x + 0.9 * M, y: top }, { x: x + 0.9 * M, y: dim }]),
+      vec([{ x, y: foot }, { x: x + 0.9 * M, y: foot }]),
+      vec([{ x: x - 0.5 * M, y: dim }, { x: x + 1.5 * M, y: dim }]),
+      rect(x + 10, top + 8, 0.7 * M, 0.25 * M),
+    ];
+    const out = readSpaceFurniture(input({ vectors, texts: [text('G-001', 330, 480), text('6 BED UNIT', 320, 501)], walls: roomWalls(100, 200, 4 * M, 3.6 * M) }));
+    const beds = out.pieces.filter((p) => p.kind === 'bed');
+    expect(beds).toHaveLength(1);
+    expect(beds[0].widthM).toBeLessThan(2.1);
+  });
+
   it('drops a bed or a sofa traced in a washroom (its tiles)', () => {
     const sq = (x: number, y: number, w: number, d: number) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
     const existing = [{ kind: 'bed', subtype: 'double-bed', outline: sq(120, 220, 140, 150), center: { x: 190, y: 295 }, widthM: 1.5, depthM: 1.4, broad: true }];

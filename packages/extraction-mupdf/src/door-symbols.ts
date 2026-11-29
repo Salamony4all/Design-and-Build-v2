@@ -223,9 +223,10 @@ class PointGrid<T> {
   }
 }
 
-interface Arc { pts: Vec2[]; segs: Seg[]; c: Vec2; r: number; sweep: number }
+export interface Arc { pts: Vec2[]; segs: Seg[]; c: Vec2; r: number; sweep: number }
 
-function findArcs(segs: Seg[], minPt: number, maxPt: number): Arc[] {
+/** Swing arcs: short segments chained end to end that fit a circle of radius minPt..maxPt, 25 to 130 degrees. */
+export function findArcs(segs: Seg[], minPt: number, maxPt: number): Arc[] {
   const JOIN_TOL = 0.35;
   const small = segs.filter((s) => s.len >= 0.2 && s.len <= 0.3 * maxPt);
   const grid = new PointGrid<{ i: number; e: 0 | 1 }>(1);
