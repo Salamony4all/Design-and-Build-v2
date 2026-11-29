@@ -36,10 +36,10 @@ export function sheetTitle(text: string, common: Set<string> = new Set()): strin
   return pick.slice(0, 70);
 }
 
-/** Score as the extraction route's own picker does: linework, raised for plan words. */
-export function sheetScore(vectorCount: number, text: string): number {
+/** How much a sheet draws, raised for plan words and lowered for covers and schedules. */
+export function sheetScore(drawingSize: number, text: string): number {
   const boost = PLAN_WORDS.test(text) ? 2.5 : NOT_PLAN_WORDS.test(text) ? 0.4 : 1;
-  return vectorCount * boost;
+  return drawingSize * boost;
 }
 
 /** The sheet to suggest: the earliest likely plan. Drawing sets list the main floor plan before
