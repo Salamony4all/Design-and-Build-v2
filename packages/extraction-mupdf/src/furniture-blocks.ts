@@ -55,6 +55,7 @@ import {
   type SymbolVerdict,
 } from './furniture-symbol-reader';
 import { SYMBOL_MODEL } from './furniture-symbol-model';
+import { readSpaceFurniture } from './furniture-spaces';
 
 export type FurnitureFamily = 'furniture' | 'plant' | 'sanitary' | 'equipment' | 'joinery' | 'fixture';
 export type FurnitureKind =
@@ -192,6 +193,8 @@ export interface FurnitureResult {
     broad?: { candidates: number; known: number; custom: number; model: string; /** Why nothing was read, if so. */ skipped?: 'scale' };
     /** 12 cm cells too full of separate strokes to be symbols (hatching, stipple); they join nothing. */
     textureCells?: number;
+    /** Space-first reading: named spaces found, pieces added, names corrected. */
+    spaces?: { found: number; added: number; fixed: number; replaced?: number; ms: number };
   };
 }
 
@@ -724,6 +727,12 @@ export function detectFurniture(
     /** Doors, where known (hinge and leaf length in points): their swing arcs are set aside. */
     doors?: { hinge?: Vec2; leafPt?: number }[];
     reader?: Partial<SymbolReaderConfig>;
+    /**
+     * Space-first reading (furniture-spaces.ts): each named space's own furniture, traced
+     * from any layer. On by default when the mode is 'auto'; the explicit 'layered' and
+     * 'broad' modes (training data, audits) read as before.
+     */
+    spaces?: boolean;
   },
   cfg: FurnitureConfig = FURNITURE_DEFAULTS,
   probe?: FurnitureProbe,
@@ -1426,6 +1435,71 @@ export function detectFurniture(
     outLines.push(rawLines[i]);
   });
 
+  // 5b. Space-first reading: what each named space should hold, from any layer — desks and
+  // task chairs in a workspace, a table with chairs in a meeting room, a counter along a
+  // kitchen's wall — where the readers above missed it, and names the arrangement corrects.
+  let spaceDiag: FurnitureResult['diagnostics']['spaces'];
+  if (mode === 'auto' && input.spaces !== false && readable && texts.length) {
+    try {
+      let roots: Set<string> | undefined;
+      if (claimedSet) {
+        roots = new Set<string>();
+        for (const id of claimedSet) roots.add(String(id).split(':')[0]);
+      }
+      const read = readSpaceFurniture({
+        vectors: input.vectors,
+        texts,
+        walls: input.walls ?? [],
+        mPerPt,
+        within,
+        claimed: roots,
+        skipLayer: (layer) => NOT_FURNITURE_LAYER_RE.test(layer),
+        existing: out.map((p) => ({ kind: p.kind, subtype: p.subtype, outline: p.outline, center: p.center, widthM: p.widthM, depthM: p.depthM, broad: p.sourceMode === 'broad', vectorIds: p.vectorIds })),
+      });
+      for (const f of read.fixes) {
+        const p = out[f.index];
+        if (!p) continue;
+        p.kind = f.kind;
+        if (f.subtype) p.subtype = f.subtype; else delete p.subtype;
+        p.heightM = f.heightM;
+      }
+      if (read.removes.length) {
+        const gone = new Set(read.removes);
+        for (let i = out.length - 1; i >= 0; i--) if (gone.has(i)) { out.splice(i, 1); outLines.splice(i, 1); }
+        out.forEach((p, i) => { p.id = `fp_${i + 1}`; });
+      }
+      for (const sp of read.pieces) {
+        out.push({
+          id: `fp_${out.length + 1}`,
+          typeId: '',
+          layer: sp.layer || BROAD_LAYER,
+          family: sp.family,
+          kind: sp.kind,
+          ...(sp.subtype ? { subtype: sp.subtype } : {}),
+          room: sp.room,
+          sourceMode: 'broad',
+          confidence: sp.confidence,
+          customModel: sp.customModel,
+          ...(sp.subParts?.length ? { subParts: sp.subParts } : {}),
+          shape: sp.shape,
+          outline: sp.outline,
+          center: sp.center,
+          widthM: sp.widthM,
+          depthM: sp.depthM,
+          angle: sp.angle,
+          areaM2: sp.areaM2,
+          heightM: sp.heightM,
+          vectorIds: sp.vectorIds,
+          metrics: { busy: 1, fill: sp.shape === 'rect' ? 1 : 0.8, solidity: 1, circularity: sp.shape === 'round' ? 0.9 : 0.6, corners: sp.shape === 'rect' ? 4 : 0, bandM: r2(sp.depthM) },
+        });
+        outLines.push(sp.lines);
+      }
+      spaceDiag = { found: read.spaces.length, added: read.pieces.length, fixed: read.fixes.length, ms: read.ms, ...(read.removes.length ? { replaced: read.removes.length } : {}) };
+    } catch {
+      // the space reading only adds; without it the pieces above stand
+    }
+  }
+
   // A piece drawn exactly like a labelled screen (same layer and size) is a screen too.
   for (const p of out) {
     if (p.kind === 'screen' || p.family !== 'furniture') continue;
@@ -1661,6 +1735,7 @@ export function detectFurniture(
       ...(scene ? { broad: { candidates: verdicts.size, known: broadKnown, custom: broadCustom, model: SYMBOL_MODEL.version } } : {}),
       ...(!readable ? { broad: { candidates: 0, known: 0, custom: 0, model: SYMBOL_MODEL.version, skipped: 'scale' as const } } : {}),
       ...(textureCells ? { textureCells } : {}),
+      ...(spaceDiag ? { spaces: spaceDiag } : {}),
     },
   };
 }

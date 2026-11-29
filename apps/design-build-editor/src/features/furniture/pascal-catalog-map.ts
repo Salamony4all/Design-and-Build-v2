@@ -53,6 +53,8 @@ function pickCatalogId(piece: PlanPieceLike, product?: MatchProduct): string | n
       // drawn to their own outline (L/curved sofas, banquettes, benches of desks, joinery runs)
       // keep their built geometry.
       if (product) return null;
+      // one desk of a run of workstations is an office table; a whole bench keeps its outline
+      if (sub === 'workstation') return piece.widthM <= 2.2 && piece.depthM <= 1.0 ? 'office-table' : null;
       return LOOSE_MODEL[sub] ?? null;
   }
 }

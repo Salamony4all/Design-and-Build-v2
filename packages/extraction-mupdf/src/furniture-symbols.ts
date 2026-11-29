@@ -896,6 +896,12 @@ const ROOM_PATTERNS: [Exclude<RoomContext, null>, RegExp][] = [
   ['storage', /\b(store|storage|closet|wardrobe|utility|archive|robe)\b/i],
 ];
 
+/** The kind of room a label names ("MEETING AREA" is a meeting room, "KITCHENETTE" a kitchen), or null. */
+export function roomOfLabel(text: string): RoomContext {
+  for (const [room, re] of ROOM_PATTERNS) if (re.test(text)) return room;
+  return null;
+}
+
 export function inferRoomContext(
   center: Vec2,
   texts: readonly SymbolTextItem[],
@@ -978,7 +984,14 @@ export function classifySymbol(input: ClassifyInput): ClassifySymbolResult | nul
   const byRoom = classifyByRoom(input);
   if (byRoom !== undefined) return byRoom;
   const res = classifySymbolBase(input);
-  return res ? nameByRoom(res, input.room ?? null) : res;
+  if (!res) return res;
+  // A chair-sized square "table" in a meeting room is one of its chairs drawn as a plain shape
+  // (it used to become a meeting table, and was given a full-size table model).
+  if (res.kind === 'table' && input.room === 'meeting' && input.widthM <= 0.8 && input.depthM <= 0.8
+    && (input.shape !== 'round' || input.widthM <= 0.72) && !input.hasSplitChairs) {
+    return nameByRoom({ kind: 'seat', subtype: 'chair', heightM: 0.45, confidence: 0.7, customModel: false }, input.room);
+  }
+  return nameByRoom(res, input.room ?? null);
 }
 
 const FRIDGE_LABEL = /\b(fridge|refrigerat\w*|chiller|freezer|reach[\s-]*in|cold\s*(?:room|store)|blast\s*chiller|ice\s*maker)\b/i;

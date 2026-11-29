@@ -86,6 +86,8 @@ export {
 } from './furniture-symbols';
 export type { FurnitureSubtype, PieceSubPart, RoomContext, SubPartRole, SymbolFingerprint } from './furniture-symbols';
 export { residualScene, penKey, wallFaceLines, drawnText, RESIDUAL_DEFAULTS } from './furniture-residual';
+export { readSpaceFurniture, spaceLabels, SPACE_DEFAULTS } from './furniture-spaces';
+export type { ReadSpace, SpaceFix, SpaceInput, SpacePiece, SpaceReadResult } from './furniture-spaces';
 export type { ResidualConfig, ResidualInput, ResidualScene, ResidualText, ResidualVector } from './furniture-residual';
 export {
   readSymbols,

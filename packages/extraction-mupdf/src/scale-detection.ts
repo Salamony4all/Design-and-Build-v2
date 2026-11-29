@@ -61,6 +61,17 @@ export function parseTitleScales(texts: ScaleText[], pageWidthPt: number, pageHe
     for (const [k, [l, s]] of Object.entries(sizes)) if (Math.abs(long - l) < 0.02 * l && Math.abs(short - s) < 0.02 * s) return k;
     return undefined;
   })();
+  // "SCALE = 1:100", "SCALE: 1/100", "SCALE 1:50 @ A3": the scale the sheet states for itself.
+  // A bare "1:50" beside it is usually a scale bar's label or a key plan's, so a single
+  // stated value is taken as this sheet's scale when nothing tags one to the sheet size.
+  const stated = new Set<number>();
+  for (const t of texts) {
+    // (not an imperial "1/8\" = 1'-0\"": that is an inch fraction, not a ratio)
+    for (const m of t.text.matchAll(/\bscale\s*[:=]?\s*1\s*[:/]\s*(\d{1,4})\b(?!\s*(?:["'\u2032\u2033\u201d]|in\b|inch))/gi)) {
+      const n = parseInt(m[1]!, 10);
+      if (n >= 5 && n <= 1000) stated.add(+(n * MM_PER_PT_AT_1_TO_1).toFixed(4));
+    }
+  }
   for (const t of texts) {
     const s = t.text;
     // "1:50", "1:50 @ A1", "1:65 (A1)". A scale tagged with its sheet size is taken as
@@ -77,6 +88,10 @@ export function parseTitleScales(texts: ScaleText[], pageWidthPt: number, pageHe
       const inches = parseInt(m[1]!, 10) / (m[2] ? parseInt(m[2], 10) : 1);
       if (inches > 0 && inches <= 3) all.push((12 / inches) * MM_PER_PT_AT_1_TO_1);
     }
+  }
+  if (forThisSheet === undefined && stated.size === 1) {
+    forThisSheet = [...stated][0];
+    if (!all.some((v) => Math.abs(v - forThisSheet!) / forThisSheet! < 1e-6)) all.push(forThisSheet);
   }
   return { all, forThisSheet };
 }

@@ -30,6 +30,8 @@ describe('resolvePascalCatalogAsset', () => {
     expect(at({ kind: 'bed', subtype: 'double-bed', shape: 'rect', widthM: 2.0, depthM: 1.6, angle: 0 })).toBe('double-bed');
     expect(at({ kind: 'equipment', subtype: 'cooking-range', shape: 'rect', widthM: 0.9, depthM: 0.85, angle: 0 })).toBe('stove');
     expect(at({ kind: 'equipment', subtype: 'refrigeration', shape: 'rect', widthM: 0.7, depthM: 0.8, angle: 0 })).toBe('fridge');
+    // one desk of a run of workstations is an office table
+    expect(at({ kind: 'desk', subtype: 'workstation', shape: 'rect', widthM: 1.4, depthM: 0.7, angle: 0 })).toBe('office-table');
     // bespoke runs and benches keep their built geometry
     expect(at({ kind: 'desk', subtype: 'workstation', shape: 'rect', widthM: 4.8, depthM: 1.6, angle: 0 })).toBeNull();
     expect(at({ kind: 'equipment', subtype: 'ss-worktop', shape: 'rect', widthM: 2.4, depthM: 0.7, angle: 0 })).toBeNull();
