@@ -41,8 +41,17 @@ async function extractMultiPagePlanCandidate(
   collectPageVectors: (page: any, skipImages: boolean, pageIndex: number) => any,
   extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean) => any,
   step?: (message: string) => Promise<void>,
+  /** 0-based page the user chose in the page chooser; skips the search for the plan. */
+  chosenPage?: number,
 ) {
   const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
+  if (chosenPage !== undefined && chosenPage >= 0 && chosenPage < count && count > 1) {
+    const page = doc.loadPage(chosenPage);
+    const captured = collectPageVectors(page, false, chosenPage);
+    await step?.(`Tracing the walls of page ${chosenPage + 1}`);
+    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true);
+    return { pageIndex: chosenPage, page, captured, wallRaw };
+  }
   if (count <= 1) {
     const page = doc.loadPage(0);
     const captured = collectPageVectors(page, false, 0);
@@ -397,6 +406,10 @@ export async function POST(req: NextRequest) {
     return fail('invalid-pdf', 'File is not a valid PDF (missing %PDF header).', 400);
   }
 
+  // ?page=N (1-based): the sheet the user picked in the page chooser
+  const pageParam = Number(req.nextUrl.searchParams.get('page'));
+  const chosenPage = Number.isInteger(pageParam) && pageParam >= 1 ? pageParam - 1 : undefined;
+
   const isStream = req.nextUrl.searchParams.get('stream') === 'true' ||
     req.headers.get('accept')?.includes('application/x-ndjson') ||
     req.headers.get('accept')?.includes('text/event-stream');
@@ -419,7 +432,7 @@ export async function POST(req: NextRequest) {
       // The read is kept under the file's own hash. The answer starts at once, the read a
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
-      const { run, state } = extractionRuns().open(extractionKey(bytes), async (sendChunk) => {
+      const { run, state } = extractionRuns().open(extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : ''), async (sendChunk) => {
         try {
           const tPdf0 = Date.now();
           const doc = mupdf.Document.openDocument(bytes as any, 'application/pdf');
@@ -429,6 +442,7 @@ export async function POST(req: NextRequest) {
             collectPageVectors,
             extractPureWallResult as any,
             (message) => sendChunk({ type: 'stage-progress', message }),
+            chosenPage,
           );
           const pageBoundsMupdf: [number, number, number, number] = (() => {
             const b = page.getBounds() as unknown as number[];
@@ -786,6 +800,8 @@ export async function POST(req: NextRequest) {
       bytes,
       collectPageVectors,
       extractPureWallResult as any,
+      undefined,
+      chosenPage,
     );
     const pageBoundsMupdf: [number, number, number, number] = (() => {
       const b = page.getBounds() as unknown as number[];

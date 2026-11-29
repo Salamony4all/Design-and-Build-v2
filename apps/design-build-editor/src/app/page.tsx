@@ -20,6 +20,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PageChooser, roughPdfPageCount, type SheetList } from '@/features/conversation/PageChooser';
 
 // Temporary development feature flag (Change Set 2, §8). Default stays frozen
 // until live Pascal parity is fully verified. After green gates, flip to
@@ -2055,6 +2056,20 @@ export default function Home() {
    * Supports cancellation via an AbortController stored in a ref.
    */
   const extractionAbortRef = useRef<AbortController | null>(null);
+  /** The page chooser on screen for a multi-page set, with the answer it is waiting to give. */
+  const [pageChoice, setPageChoice] = useState<{ fileName: string; sheets: SheetList; resolve: (page: number | null) => void } | null>(null);
+  /** Ask which sheet to build. Resolves the 1-based sheet, 0 for "find it", null for cancel;
+   *  a single-sheet PDF (or a set the server cannot list) resolves 0 without asking. */
+  const askWhichSheet = useCallback(async (fileName: string, bytes: Uint8Array): Promise<number | null> => {
+    if (roughPdfPageCount(bytes) === 1) return 0;
+    let sheets: SheetList | null = null;
+    try {
+      const r = await fetch('/api/extraction/pages', { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: bytes as unknown as BodyInit });
+      sheets = r.ok ? await r.json() : null;
+    } catch { sheets = null; }
+    if (!sheets || !(sheets.pageCount > 1) || !sheets.pages?.length) return 0;
+    return new Promise((resolve) => setPageChoice({ fileName, sheets: sheets as SheetList, resolve }));
+  }, []);
   /** Holds the current run's PDF bytes so the (separate-scope) import-completed
    *  handler can fetch live window specs without re-reading the attachment. */
   const extractionBytesRef = useRef<Uint8Array | null>(null);
@@ -2078,6 +2093,14 @@ export default function Home() {
       });
       return;
     }
+
+    // A drawing set: ask which sheet to build (only that sheet is then read)
+    let chosenSheet = 0;
+    try {
+      const picked = await askWhichSheet(source.name, new Uint8Array(await file.arrayBuffer()));
+      if (picked === null) return;
+      chosenSheet = picked;
+    } catch { chosenSheet = 0; }
 
     const ac = new AbortController();
     extractionAbortRef.current = ac;
@@ -2139,7 +2162,7 @@ export default function Home() {
       // keeps the read meanwhile.
       let reconnecting = false;
       const res = await fetchDrawingRead({
-        request: (signal) => fetch('/api/extraction/mupdf?stream=true', {
+        request: (signal) => fetch(`/api/extraction/mupdf?stream=true${chosenSheet ? `&page=${chosenSheet}` : ''}`, {
           method: 'POST',
           headers: { 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
           body: bytes as unknown as BodyInit,
@@ -2399,7 +2422,7 @@ export default function Home() {
       }
       setExtractionBusy(false);
     }
-  }, [push, startLiveImport, nid, extractionBusy]);
+  }, [push, startLiveImport, nid, extractionBusy, askWhichSheet]);
 
   /**
    * Change Set 3: AI (Gemini Multipass) extraction — active dynamic provider
@@ -4715,6 +4738,14 @@ export default function Home() {
       )}
 
       {settingsOpen && <ProviderSettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {pageChoice && (
+        <PageChooser
+          fileName={pageChoice.fileName}
+          sheets={pageChoice.sheets}
+          onPick={(page) => { pageChoice.resolve(page); setPageChoice(null); }}
+          onCancel={() => { pageChoice.resolve(null); setPageChoice(null); }}
+        />
+      )}
     </main>
   );
 }
