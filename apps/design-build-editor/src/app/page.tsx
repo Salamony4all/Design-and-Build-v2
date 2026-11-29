@@ -2063,10 +2063,12 @@ export default function Home() {
   const askWhichSheet = useCallback(async (fileName: string, bytes: Uint8Array): Promise<number | null> => {
     if (roughPdfPageCount(bytes) === 1) return 0;
     let sheets: SheetList | null = null;
+    setExtractionProgress({ isExtracting: true, pipeline: 'geometric', stageText: 'Looking at the sheets…', progressPercent: 5, fileName });
     try {
       const r = await fetch('/api/extraction/pages', { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: bytes as unknown as BodyInit });
       sheets = r.ok ? await r.json() : null;
     } catch { sheets = null; }
+    setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
     if (!sheets || !(sheets.pageCount > 1) || !sheets.pages?.length) return 0;
     return new Promise((resolve) => setPageChoice({ fileName, sheets: sheets as SheetList, resolve }));
   }, []);
