@@ -29,6 +29,7 @@ import {
 import { disposeProductCutouts, hasProductPhoto, loadProductCutouts } from './product-cards';
 import { resolvePascalCatalogAsset } from './pascal-catalog-map';
 import { FREE_MODEL_GAPS, fitFreeModel, type FreeModel } from './free-models';
+import { applyRoomPaintScheme } from '../paint/apply-paint-scheme';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
 import {
   applyArchitecturalFeaturesToScene,
@@ -389,6 +390,12 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
   }
   if (ops.length) scene().createNodes(ops);
   installDefaultArchitecturalFeatures(f.zones);
+  // Room paint scheme: base colour per room, one feature wall where the room has a focus
+  try {
+    applyRoomPaintScheme(f.pieces);
+  } catch (e) {
+    console.warn('[plan-furniture] paint scheme skipped', e);
+  }
   // Pieces the built-in library has no model for look for a free one (not awaited)
   void fillWithFreeModels(f);
   return { installed: ops.length };

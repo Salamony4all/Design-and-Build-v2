@@ -1204,6 +1204,12 @@ function visibleArchitectural(v: LiveViewer): ArchitecturalOnScreen | null {
     for (const w of state.wallCladdings) {
       const spots = w.anchors.map((a) => projectPt(a.x, a.y, a.z)).filter((s): s is { x: number; y: number; distM: number } => !!s);
       if (!spots.length) continue;
+      // Walls painted alike are one finish in the prompt, seen in several places.
+      const same = w.style === 'painted-plaster' ? wallCladdings.find((x) => x.style === w.style && x.label === w.label && x.colourHex === w.colourHex) : undefined;
+      if (same) {
+        same.spots.push(...spots);
+        continue;
+      }
       wallCladdings.push({
         label: w.label,
         ...(w.code ? { code: w.code } : {}),

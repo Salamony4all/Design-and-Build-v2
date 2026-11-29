@@ -312,7 +312,7 @@ export function clearArchitecturalFeaturesGroup(): void {
   }
 }
 
-interface WallLikeNode {
+export interface WallLikeNode {
   id: string;
   type: string;
   start?: [number, number];
@@ -368,6 +368,10 @@ export const WALL_PAINT_PRESETS: readonly WallPaintPresetSpec[] = [
   { id: 'slate-blue', label: 'Slate Blue', hex: '#5E738B' },
   { id: 'terracotta', label: 'Terracotta', hex: '#B86B52' },
   { id: 'charcoal', label: 'Charcoal', hex: '#363A40' },
+  { id: 'soft-linen', label: 'Soft Linen', hex: '#E8E2D6' },
+  { id: 'hygienic-white', label: 'Hygienic White', hex: '#F4F4F1' },
+  { id: 'dusty-blue', label: 'Dusty Blue', hex: '#7D8FA0' },
+  { id: 'mist-blue', label: 'Mist Blue', hex: '#8FA2B3' },
 ];
 
 export const STANDARD_GLASS_WALL_THICKNESS_M = 0.024;
@@ -376,6 +380,10 @@ export interface ManualWallTreatment {
   surfaceMode?: 'paint' | 'cladding' | 'clear-glass' | 'fluted-glass';
   paintHex?: string;
   paintSheen?: 'matte' | 'satin';
+  /** What the paint is for, e.g. "bedroom feature wall" (set by the room paint scheme). */
+  paintRole?: string;
+  /** Set by the room paint scheme; a hand-picked finish never has it and is never overwritten. */
+  paintAuto?: boolean;
   claddingPreset?: WallCladdingPresetId;
   side?: 'both' | 'interior' | 'exterior';
   primaryHex?: string;
@@ -816,7 +824,7 @@ function buildWallLedCoveGroup(
   return g;
 }
 
-function isGlassWall(w: WallLikeNode): boolean {
+export function isGlassWall(w: WallLikeNode): boolean {
   const cls = String(w.metadata?.wallClassification ?? '');
   if (cls === 'GLASS_PARTITION') return true;
   if (cls === 'POD_DOOR_WALL') return false;
@@ -1640,7 +1648,7 @@ export function syncManualWallTreatmentsToScene(parentGroup?: THREE.Group | null
           wallIds: [w.id],
           curved: Math.abs(w.curveOffset ?? 0) > 0.02 || Boolean(w.metadata?.podId),
           style: 'painted-plaster',
-          label: `${paintLabel} ${sheenLabel} Paint${t.ledCove ? ' + Warm LED Cove' : ''}${t.crown ? ' + Crown Moulding' : ''}`,
+          label: `${paintLabel} ${sheenLabel} Paint${t.paintRole ? ` (${t.paintRole})` : ''}${t.ledCove ? ' + Warm LED Cove' : ''}${t.crown ? ' + Crown Moulding' : ''}`,
           description: `${sheenLabel} painted plaster finish (${paintHex}) applied to ${side} wall face(s)`,
           colourHex: paintHex,
           colourName: paintLabel,
@@ -1782,6 +1790,11 @@ export function applyManualWallTreatment(
         ...(inferredMode ? { surfaceMode: inferredMode } : {}),
       };
       if (!inferredMode) delete next.surfaceMode;
+      // A hand-made change makes the wall the user's: the room scheme leaves it alone after.
+      if (!patch.paintAuto) {
+        delete next.paintAuto;
+        delete next.paintRole;
+      }
       if (inferredMode === 'paint' || inferredMode === 'clear-glass' || inferredMode === 'fluted-glass') {
         if (!patch.claddingPreset) next.claddingPreset = 'none';
         if (inferredMode === 'paint' && !next.paintHex) next.paintHex = WALL_PAINT_PRESETS[0].hex;
