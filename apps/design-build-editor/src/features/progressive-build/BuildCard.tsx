@@ -6,7 +6,7 @@
 
 'use client';
 import React from 'react';
-import { Check, ChevronDown, Loader2, Sparkles, X, AlertTriangle } from 'lucide-react';
+import { Check, ChevronDown, Download, Loader2, Sparkles, X, AlertTriangle } from 'lucide-react';
 
 export type BuildStepState = 'pending' | 'active' | 'done' | 'review' | 'failed';
 
@@ -123,11 +123,16 @@ export function BuildCard(props: BuildCardProps) {
               </button>
             )}
             {props.onExport && (
-              <button type="button" className="db-btn-quiet" onClick={props.onExport}>
-                Export suite
+              <button type="button" className="db-btn-export" onClick={props.onExport}>
+                <Download size={14} aria-hidden /> Export suite
               </button>
             )}
           </div>
+        )}
+        {props.onExport && (
+          <p className="db-bc__suite">
+            BOQ, submittals, programme, presentation, FF&amp;E, drawings and the 3D model: file by file or one ZIP.
+          </p>
         )}
       </aside>
     );

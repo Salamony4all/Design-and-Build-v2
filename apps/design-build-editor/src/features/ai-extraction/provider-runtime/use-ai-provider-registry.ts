@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchProviders, selectExtractionModel } from './api';
+import { PROVIDERS_CHANGED_EVENT } from '../../providers/browser-provider-store';
 import type {
   AiProviderRegistryView,
   ModelRef,
@@ -143,6 +144,12 @@ export function useAiProviderRegistry(onOpenSettings: () => void): UseAiProvider
 
   useEffect(() => {
     void refresh();
+    // Providers saved in AI Studio or loaded from the account on sign-in.
+    const onChanged = () => void refresh();
+    if (typeof window !== 'undefined') window.addEventListener(PROVIDERS_CHANGED_EVENT, onChanged);
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChanged);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

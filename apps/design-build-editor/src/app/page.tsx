@@ -36,6 +36,7 @@ import type { ChatCommand, ChatEvent } from 'design-build-conversation-core';
 import { ChatPanel } from '@/features/conversation/ChatPanel';
 import { attachmentRepository } from '@/features/conversation/attachment-repository';
 import { ProviderSettingsPanel } from '@/features/conversation/ProviderSelector';
+import { AuthControls } from '@/features/auth/AuthControls';
 import { SlidersHorizontal } from 'lucide-react';
 import { AiExtractionControls, useAiProviderRegistry } from '@/features/ai-extraction';
 import { ViewerToolbar } from '@/features/viewer-interaction/ViewerToolbar';
@@ -74,7 +75,7 @@ import { ProOverlay } from '@/features/pro/ProOverlay';
 import { preparePro, type ProPreloadResult } from '@/features/pro/proPreload';
 import { useViewer } from '@pascal-app/viewer';
 import { builtinPlugin } from '@pascal-app/nodes';
-import { SiteNode, BuildingNode, LevelNode, SlabNode, WallNode, emitter, runAsSingleSceneHistoryStep } from '@pascal-app/core';
+import { SiteNode, BuildingNode, LevelNode, WallNode, emitter, runAsSingleSceneHistoryStep } from '@pascal-app/core';
 import type { AnyNode } from '@pascal-app/core';
 import { prepareCode06Drafts } from '@/harness/build-code06-import';
 import { prepareLiveDrafts } from '@/harness/build-live-import';
@@ -198,6 +199,9 @@ const EditorSelectionManager = dynamic(
   () => import('@/features/pro/EditorSelectionManager').then((m) => m.EditorSelectionManager),
   { ssr: false },
 );
+
+/** The drawing area framed in the PRO editor before anything is drawn (16 m square, 3 m high). */
+const EMPTY_PLOT: NavAabb = { min: [-8, 0, -8], max: [8, 3, 8] };
 
 const MOCK_MODELS = {
   chat: ['gemini-2.5-flash', 'gemini-2.5-pro', 'claude-sonnet'],
@@ -919,8 +923,21 @@ export default function Home() {
       if (b.top + b.height / 2 < rect.top + rect.height / 2) top = Math.max(top, b.bottom - rect.top);
       else bottom = Math.max(bottom, rect.bottom - b.top);
     });
+    // The PRO editor: its top bar, its build dock and, when it sits at the
+    // side (not as a phone sheet), the Outliner / Catalog panel.
+    let left = 0;
+    const proBar = box('.pro-overlay__top-toolbar');
+    if (proBar) top = Math.max(top, proBar.bottom - rect.top);
+    const proDock = box('.pro-overlay__dock');
+    if (proDock) bottom = Math.max(bottom, rect.bottom - proDock.top);
+    const proPanel = box('.pro-overlay__left');
+    if (proPanel && proPanel.width < rect.width * 0.5) left = Math.max(left, proPanel.right - rect.left);
+    // The export suite panel on the right (a full-width sheet on phones does not count).
+    let right = 0;
+    const exportRail = box('.db-export');
+    if (exportRail && exportRail.width < rect.width * 0.5) right = Math.max(right, rect.right - exportRail.left);
     const pad = Math.max(8, Math.min(24, rect.width * 0.04));
-    return { width: rect.width, height: rect.height, insets: { top: top + pad, bottom: bottom + pad, left: pad, right: pad } };
+    return { width: rect.width, height: rect.height, insets: { top: top + pad, bottom: bottom + pad, left: left + pad, right: right + pad } };
   }, []);
 
   /** Render viewfinder on screen (canvas pixels), while the render panel shows one. */
@@ -961,11 +978,16 @@ export default function Home() {
     }
   }, []);
 
+  /** True while the PRO editor is open: an empty scene then frames EMPTY_PLOT. */
+  const emptyPlotRef = useRef(false);
+
   /** Fit the model (or the given elements) into view, from the 3D corner view, the top, or the current angle. */
   const goToView = useCallback((mode: '3d' | 'top', opts: { keepAngle?: boolean; ids?: Set<string>; ms?: number } = {}) => {
     const h = viewerHandleRef.current;
     if (!h || !h.camera || !h.scene) return;
-    const whole = combineBoxes(collectBuildingBoxes().boxes);
+    // In the PRO editor with nothing drawn yet (Start from scratch), frame an
+    // empty 16 m plot so the first view and 3D / Top show a drawing area.
+    const whole = combineBoxes(collectBuildingBoxes().boxes) ?? (emptyPlotRef.current ? EMPTY_PLOT : null);
     if (!whole) return;
     const target = opts.ids ? combineBoxes(collectBuildingBoxes(opts.ids).boxes) : whole;
     if (!target) return;
@@ -3310,46 +3332,54 @@ export default function Home() {
     setSelection((s) => ({ ...s, [slot]: id }));
   }, []);
 
+  // "Start from scratch": an empty building on the start screen's site, the
+  // PRO editor over it, and Pascal's Wall tool ready (ProOverlay startTool).
+  // The page installs an empty site / building / level at load, so this only
+  // creates them when they are missing; either way the building and level are
+  // selected, because Pascal's tools place onto the selected level.
+  const [scratchStart, setScratchStart] = useState(false);
   const startCleanProProject = useCallback(() => {
     const core = getPascalStores();
     const s = core.useScene.getState();
-    const hasNodes = Object.keys(s.nodes ?? {}).length > 0;
-    if (!hasNodes) {
+    const all = Object.values((s.nodes ?? {}) as Record<string, AnyNode | undefined>).filter(Boolean) as AnyNode[];
+    let buildingId: string | undefined = all.find((n) => n.type === 'building')?.id;
+    let levelId: string | undefined = buildingId
+      ? all.find((n) => n.type === 'level' && n.parentId === buildingId)?.id
+      : undefined;
+    if (!buildingId || !levelId) {
       const siteId = 'site_scratch';
-      const buildingId = 'building_scratch';
-      const levelId = 'level_scratch';
-      const slabId = 'slab_scratch';
+      buildingId = 'building_scratch';
+      levelId = 'level_scratch';
       const site = SiteNode.parse({ id: siteId, name: 'Site', parentId: null });
-      const building = BuildingNode.parse({ id: buildingId, name: 'Building 1', parentId: siteId });
-      const level = LevelNode.parse({ id: levelId, name: 'Level 1', parentId: buildingId });
-      const slab = SlabNode.parse({
-        id: slabId,
-        name: 'Ground Floor Slab',
-        parentId: levelId,
-        polygon: [
-          [-10, -10],
-          [10, -10],
-          [10, 10],
-          [-10, 10],
-        ],
-      });
+      const b = BuildingNode.parse({ id: buildingId, name: 'Building 1', parentId: siteId });
+      const l = LevelNode.parse({ id: levelId, name: 'Level 1', parentId: buildingId });
       const nodes: Record<string, AnyNode> = {
         [siteId]: { ...site, children: [buildingId] } as AnyNode,
-        [buildingId]: { ...building, children: [levelId] } as AnyNode,
-        [levelId]: { ...level, children: [slabId] } as AnyNode,
-        [slabId]: slab as AnyNode,
+        [buildingId]: { ...b, children: [levelId] } as AnyNode,
+        [levelId]: { ...l, children: [] } as AnyNode,
       };
       s.setScene(nodes as never, [siteId] as never, { installedPlugins: [builtinPlugin.id] });
-      useViewer.getState().setSelection?.({
-        buildingId: buildingId as `building_${string}`,
-        levelId: levelId as `level_${string}`,
-        selectedIds: [],
-      });
     }
+    const hasContent = all.some((n) => !['site', 'building', 'level', 'guide'].includes(String(n.type)));
+    useViewer.getState().setSelection?.({
+      buildingId: buildingId as `building_${string}`,
+      levelId: levelId as `level_${string}`,
+      selectedIds: [],
+    });
+    setScratchStart(!hasContent);
     setViewerVisible(true);
     setDocked(true);
     editorMode.requestPro();
   }, [editorMode]);
+
+  // The PRO editor on an empty scene frames an empty plot (the camera would
+  // otherwise sit on the ground with nothing in view).
+  useEffect(() => {
+    emptyPlotRef.current = proMode;
+    if (!proMode || collectBuildingBoxes().boxes.length > 0) return;
+    const t = window.setTimeout(() => goToView('3d'), 150);
+    return () => window.clearTimeout(t);
+  }, [proMode, goToView, collectBuildingBoxes]);
 
 
   // Derive the real build stages: extraction phases (from actual provider
@@ -3478,6 +3508,13 @@ export default function Home() {
     w.__frameSelection = () => frameSelection();
     w.__topView = () => topViewAndFrame();
     w.__viewerDebug = {
+      /** Camera position / orbit target / lens (dev only). */
+      camera: () => {
+        const h = viewerHandleRef.current;
+        const cam = h?.camera as THREE.PerspectiveCamera | undefined;
+        const ctl = h?.controls as { target?: THREE.Vector3 } | null | undefined;
+        return cam ? { pos: cam.position.toArray(), target: ctl?.target?.toArray() ?? null, fov: cam.fov, view: cam.view ?? null, viewMode: viewModeRef.current, area: measureViewArea() } : null;
+      },
       getFramingStatus: () => {
         const ctl = framingCtl.current;
         const h = viewerHandleRef.current;
@@ -3530,6 +3567,11 @@ export default function Home() {
   // 'export' only when the user explicitly opens the export suite.
   const exportDispatchRef = useRef<((kind: StandaloneExportKind) => Promise<void>) | null>(null);
   const [rightRail, setRightRail] = useState<'progress' | 'export'>('progress');
+  // Opening or closing the export suite: re-centre the model in the space left.
+  useEffect(() => {
+    const t = window.setTimeout(() => window.dispatchEvent(new Event('db:layout')), 60);
+    return () => window.clearTimeout(t);
+  }, [rightRail]);
   const [standaloneRenders, setStandaloneRenders] = useState<StandaloneRenderEntry[]>([]);
   const [standaloneTakeoff, setStandaloneTakeoff] = useState<GeometricTakeoff | null>(null);
   const [standaloneBoq, setStandaloneBoq] = useState<StandaloneBoqRow[]>([]);
@@ -4412,6 +4454,7 @@ export default function Home() {
               {confirmNew ? 'Discard this model?' : 'New plan'}
             </button>
           )}
+          {!embedded && <AuthControls />}
           <button
             type="button"
             className="db-header-settings-btn"
@@ -4537,6 +4580,8 @@ export default function Home() {
               onTurnLeft={() => turnView(-1)}
               onTurnRight={() => turnView(1)}
               viewMode={viewMode === 'top' ? 'top' : '3d'}
+              startTool={scratchStart ? 'wall' : null}
+              onStartToolUsed={() => setScratchStart(false)}
             />
           )}
         </>
@@ -4731,6 +4776,12 @@ export default function Home() {
           onStartImport={() => onCommand({ type: 'start-frozen-import' } as any)}
           onTakeSnapshot={handleTakeSnapshot}
           onQuickRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
+          onOpenExport={!embedded && sceneHasWalls ? () => {
+            if (rightRail === 'export') { setRightRail('progress'); return; }
+            computeAndSyncStandaloneTakeoff();
+            setRenderStudioOpen(false);
+            setRightRail('export');
+          } : undefined}
           renderProgress={renderProgress}
           extractionProgress={extractionProgress}
           onOpenRenders={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}

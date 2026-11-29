@@ -69,6 +69,8 @@ export interface ChatPanelProps {
   onTakeSnapshot?: () => Promise<AttachmentRef | AttachmentRef[] | null>;
   /** Opens the photoreal render panel (set once a model is built). */
   onQuickRender?: () => void;
+  /** Opens the export suite (set once a model is built). */
+  onOpenExport?: () => void;
   /** Opens the Renders thread (from the render progress strip). */
   onOpenRenders?: () => void;
   /** The Activity drawer opened or closed. */
@@ -188,6 +190,7 @@ export function ChatPanel(props: ChatPanelProps) {
               open={drawerOpen}
               onToggleOpen={() => setDrawerOpen((v) => !v)}
               onQuickRender={props.onQuickRender}
+              onOpenExport={props.onOpenExport}
               busy={isBusy}
             />
           </div>

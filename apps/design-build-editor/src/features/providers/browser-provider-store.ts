@@ -3,7 +3,8 @@
 // their API keys live in this browser's localStorage and travel to our own
 // server only inside the request that needs them (header `x-db-provider`).
 // Nothing is persisted on the server, so it works on Vercel's read-only
-// filesystem and every user brings their own key.
+// filesystem and every user brings their own key. A signed-in user's registry
+// is also saved to their account (account-provider-sync.ts), so it follows them.
 //
 // `providerFetch` is a drop-in for `fetch` used by the provider UI: it answers
 // the /api/providers* calls from localStorage and forwards everything else.
@@ -63,6 +64,8 @@ export interface ProviderSummary {
 
 export const STORAGE_KEY = 'db.provider-registry.v1';
 export const PROVIDER_HEADER = 'x-db-provider';
+/** Fired on window whenever this browser's providers change (AI Studio, account sync). */
+export const PROVIDERS_CHANGED_EVENT = 'db:providers-changed';
 const KEY_PARAM = 'apiKey';
 const LOCAL_ID_PREFIX = 'bprov_';
 
@@ -106,6 +109,13 @@ export function saveBrowserRegistry(state: BrowserRegistry): void {
   const s = storage();
   if (!s) throw new Error('Browser storage is not available, so providers cannot be saved.');
   s.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT));
+    }
+  } catch {
+    /* no event target (tests) */
+  }
 }
 
 export function isBrowserProviderId(id: string): boolean {

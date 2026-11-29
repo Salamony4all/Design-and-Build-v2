@@ -3463,3 +3463,148 @@ button.db-render-strip:disabled { cursor: default; }
   .db-stage.is-embedded .db-header { height: 46px; }
   .db-stage.is-embedded.has-render .db-toolbar--main.is-horizontal { top: 52px; }
 }
+
+/* =========================================================================
+   Export suite: visible on the start screen, after a build and in the
+   prompt bar; the suite panel in groups with the whole-package ZIP on top
+   ========================================================================= */
+.db-btn-export {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 14px; border-radius: 10px;
+  border: 1.5px solid rgba(45, 102, 246, 0.55); background: #fff;
+  color: var(--blue); font-size: 13px; font-weight: 700;
+  cursor: pointer; pointer-events: auto;
+  transition: background var(--hover-ms) var(--ease), border-color var(--hover-ms) var(--ease);
+}
+.db-btn-export:hover { background: rgba(45, 102, 246, 0.07); border-color: var(--blue); }
+.db-bc.is-done .db-bc__actions .db-btn-export { flex: 1; }
+.db-bc__suite { margin: 8px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+
+.db-gemini-export-btn {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 12px; border-radius: 999px;
+  border: 1.5px solid rgba(45, 102, 246, 0.45); background: #fff;
+  color: var(--blue); font-family: inherit; font-size: 12.5px; font-weight: 700; line-height: 1;
+  white-space: nowrap; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: background 160ms, border-color 160ms;
+}
+.db-gemini-export-btn:hover { background: rgba(45, 102, 246, 0.07); border-color: var(--blue); }
+.db-gemini-export-btn:focus-visible { outline: 3px solid rgba(45, 102, 246, 0.45); outline-offset: 2px; }
+
+.db-landing-suite {
+  padding: 14px 16px; border-radius: 14px;
+  border: 1px solid rgba(45, 102, 246, 0.18);
+  background: linear-gradient(135deg, rgba(45, 102, 246, 0.05), rgba(138, 72, 245, 0.05));
+}
+.db-landing-suite__head { display: flex; gap: 10px; align-items: flex-start; }
+.db-landing-suite__icon {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+  background: linear-gradient(135deg, var(--blue), var(--violet)); color: #fff;
+}
+.db-landing-suite__head h3 { margin: 0; font-size: 14px; font-weight: 800; color: var(--ink); }
+.db-landing-suite__head p { margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.db-landing-suite__list {
+  list-style: none; margin: 12px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px;
+}
+.db-landing-suite__list li {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 7px 9px; border-radius: 9px; background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--line); color: var(--blue);
+}
+.db-landing-suite__list li span { display: flex; flex-direction: column; min-width: 0; }
+.db-landing-suite__list li b { font-size: 12.5px; color: var(--ink); }
+.db-landing-suite__list li small { font-size: 10.5px; line-height: 1.3; color: var(--muted); }
+
+.db-export { width: 340px; }
+.db-export.is-wide { width: 420px; }
+.db-export-head { align-items: flex-start; gap: 8px; }
+.db-export-head h4 { font-size: 15px; font-weight: 800; }
+.db-export__sub { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+.db-export button.db-export__close {
+  flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin: 0; padding: 0;
+  border-radius: 8px; border: 0; background: transparent; color: var(--muted);
+}
+.db-export button.db-export__close:hover { background: rgba(20, 30, 55, 0.06); color: var(--ink); }
+.db-export button.db-export__zip {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 0 0 10px; padding: 11px 14px; border: 0; border-radius: 11px;
+  background: linear-gradient(135deg, var(--blue), var(--violet)); color: #fff;
+  font-size: 13.5px; font-weight: 800; text-align: center;
+  box-shadow: 0 6px 18px rgba(61, 80, 200, 0.28);
+}
+.db-export button.db-export__zip:hover:not(:disabled) { filter: brightness(1.06); background: linear-gradient(135deg, var(--blue), var(--violet)); }
+.db-export button.db-export__zip:disabled { opacity: 0.7; cursor: default; }
+.db-export__status { margin: -4px 0 10px; font-size: 11.5px; font-weight: 600; color: #0369a1; }
+.db-export__error { margin: -4px 0 10px; font-size: 11.5px; color: #b91c1c; }
+.db-export__details { margin: 0 0 10px; }
+.db-export__details summary { cursor: pointer; padding: 4px 0 6px; font-size: 12px; font-weight: 700; color: var(--ink); }
+.db-export__group { margin-top: 10px; }
+.db-export__group h5 { margin: 0 0 4px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.db-export button.db-export__item { display: flex; align-items: center; gap: 9px; margin: 4px 0; padding: 8px 10px; }
+.db-export__item svg { flex: none; color: var(--blue); }
+.db-export__name { flex: 1; min-width: 0; }
+.db-export__badge { flex: none; font-size: 10px; font-weight: 600; color: #64748b; }
+.db-export button.db-export__item:disabled { opacity: 0.55; cursor: default; }
+
+@media (max-width: 720px) {
+  .db-export, .db-export.is-wide {
+    top: 60px; left: 8px; right: 8px; width: auto;
+    max-height: calc(100% - 60px - var(--db-dock-top, 66px) - 16px);
+  }
+  .db-landing-suite { padding: 12px; }
+  .db-landing-suite__list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .db-gemini-export-btn { width: 34px; padding: 0; justify-content: center; }
+  .db-gemini-export-btn span { display: none; }
+}
+
+/* =========================================================================
+   Account: Sign in (the same accounts as BOQ Flow) and AI keys saved to it
+   ========================================================================= */
+.db-header-actions .db-account__btn { display: inline-flex; align-items: center; gap: 6px; }
+.db-account { position: relative; }
+.db-account__email { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-account__menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: 280px;
+  padding: 12px; border-radius: 14px; border: 1px solid var(--line);
+  background: #fff; box-shadow: 0 16px 40px rgba(20, 30, 55, 0.18);
+}
+.db-account__who { margin: 0; font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
+.db-account__who small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.db-account__sync {
+  display: flex; align-items: flex-start; gap: 7px; margin: 10px 0 0; padding: 8px 10px;
+  border-radius: 10px; background: #f6f8fc; font-size: 12px; line-height: 1.4; color: #334155;
+}
+.db-account__sync svg { flex: none; margin-top: 1px; }
+.db-account__sync.is-saved { background: rgba(32, 170, 116, 0.08); color: #16805a; }
+.db-account__sync.is-error, .db-account__sync.is-unavailable { background: #fff8eb; color: #9a5b00; }
+.db-header-actions .db-account__menu .db-account__out {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%;
+  margin-top: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: #fff; color: var(--ink); font-size: 12.5px; font-weight: 700; cursor: pointer;
+}
+.db-header-actions .db-account__menu .db-account__out:hover { border-color: #e0506a; color: #b4233f; }
+.db-ais-account {
+  display: flex; align-items: center; gap: 8px; margin: 12px 22px 0; padding: 9px 12px;
+  border-radius: 10px; background: #f6f8fc; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.4; color: #334155;
+}
+.db-ais-account svg { flex: none; }
+.db-ais-account span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.db-ais-account .db-btn-quiet { flex: none; }
+.db-ais-account.is-saved { background: rgba(32, 170, 116, 0.08); border-color: rgba(32, 170, 116, 0.25); color: #16805a; }
+.db-ais-account.is-error, .db-ais-account.is-unavailable { background: #fff8eb; border-color: rgba(214, 140, 0, 0.3); color: #9a5b00; }
+@media (max-width: 720px) {
+  .db-account__email, .db-account__label { display: none; }
+  .db-header-actions .db-account__btn { padding: 7px 9px; }
+  .db-account__menu { position: fixed; top: 58px; left: 8px; right: 8px; width: auto; }
+  .db-ais-account { margin: 12px 16px 0; flex-wrap: wrap; }
+}
+
+/* Phones: the turn buttons give way (two fingers turn the view), so Edit, the
+   way into Pascal's editor, fits on the toolbar. */
+@media (max-width: 440px) {
+  .db-toolbar--main .db-tb-turn { display: none; }
+}

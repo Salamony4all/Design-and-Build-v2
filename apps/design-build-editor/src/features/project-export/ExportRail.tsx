@@ -2,24 +2,63 @@
 // Full standalone Export Suite & Post-Build Geometric BOQ Control Rail.
 'use client';
 import React, { useState } from 'react';
+import {
+  CalendarRange,
+  ClipboardCheck,
+  Cuboid,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  Palette,
+  Presentation,
+  Ruler,
+  ScanSearch,
+  Sofa,
+  X,
+} from 'lucide-react';
 import { isPilotCommercialExcluded } from '@/features/window-pilot/install-pilot-windows';
 import type { GeometricTakeoff, StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
 import type { ProjectPlanMetaInput } from '@/features/project-export/dynamic-project-planner';
 import type { StandaloneExportKind } from '@/features/project-export/standalone-export-suite';
 
-const OPTIONS: { label: StandaloneExportKind; badge?: string }[] = [
-  { label: 'BOQ Excel', badge: 'Post-Build' },
-  { label: 'BOQ Summary', badge: 'PDF' },
-  { label: 'Submittals (MAS/MIR/WIR/DN)', badge: 'ZIP' },
-  { label: 'Project Plan (.xlsx)', badge: '10 Sheets' },
-  { label: 'MS Project (.xml)', badge: 'MSPDI' },
-  { label: 'Mood Board', badge: 'A3 PDF' },
-  { label: 'Design & Build Presentation', badge: 'PPTX + PDF' },
-  { label: 'FF&E Schedule', badge: 'XLSX' },
-  { label: 'Drawing Package', badge: 'ZIP' },
-  { label: 'Scene JSON', badge: '3D' },
-  { label: 'Photorealistic Renders', badge: 'PNG' },
-  { label: 'Extraction Audit', badge: '3D Takeoff' },
+type ExportOption = { label: StandaloneExportKind; name: string; badge?: string; Icon: typeof Download };
+
+/** The suite in four groups; `label` is the export kind, `name` what the user reads. */
+const GROUPS: { title: string; options: ExportOption[] }[] = [
+  {
+    title: 'Cost',
+    options: [
+      { label: 'BOQ Excel', name: 'BOQ', badge: 'Excel', Icon: FileSpreadsheet },
+      { label: 'BOQ Summary', name: 'BOQ summary', badge: 'PDF', Icon: FileText },
+    ],
+  },
+  {
+    title: 'Site and programme',
+    options: [
+      { label: 'Submittals (MAS/MIR/WIR/DN)', name: 'Submittals (MAS, MIR, WIR, DN)', badge: 'ZIP', Icon: ClipboardCheck },
+      { label: 'Project Plan (.xlsx)', name: 'Project plan', badge: 'Excel, 10 sheets', Icon: CalendarRange },
+      { label: 'MS Project (.xml)', name: 'MS Project schedule', badge: 'XML', Icon: CalendarRange },
+    ],
+  },
+  {
+    title: 'Design',
+    options: [
+      { label: 'Design & Build Presentation', name: 'Presentation', badge: 'PowerPoint + PDF', Icon: Presentation },
+      { label: 'Mood Board', name: 'Mood board', badge: 'A3 PDF', Icon: Palette },
+      { label: 'FF&E Schedule', name: 'FF&E schedule', badge: 'Excel', Icon: Sofa },
+      { label: 'Photorealistic Renders', name: 'Renders', badge: 'PNG', Icon: ImageIcon },
+    ],
+  },
+  {
+    title: 'Drawings and model',
+    options: [
+      { label: 'Drawing Package', name: 'Drawing package', badge: 'ZIP', Icon: Ruler },
+      { label: 'Scene JSON', name: '3D model', badge: 'Scene JSON', Icon: Cuboid },
+      { label: 'Extraction Audit', name: 'Extraction audit', badge: '3D takeoff', Icon: ScanSearch },
+    ],
+  },
 ];
 
 /** Enforce pilot exclusion on any node list before export/BOQ/schedule. */
@@ -61,6 +100,8 @@ export function ExportRail({
   busy,
 }: ExportRailProps) {
   const [showTakeoff, setShowTakeoff] = useState(false);
+  // Project details start open until the project has a name.
+  const [detailsOpen, setDetailsOpen] = useState(() => !projectMeta?.projectName);
 
   if (!visible) return null;
 
@@ -71,24 +112,36 @@ export function ExportRail({
   const netTotal = boqRows.reduce((s, r) => s + Number(r.qty || 0) * Number(r.rate || 0), 0);
 
   return (
-    <aside className="db-export glass" aria-label="Export project suite" style={{ width: showTakeoff ? 420 : 320 }}>
+    <aside className={`db-export glass ${showTakeoff ? 'is-wide' : ''}`} aria-label="Export suite">
       <div className="db-export-head">
-        <h4>Export Project Suite</h4>
+        <div>
+          <h4>Export suite</h4>
+          <p className="db-export__sub">Download any file, or the whole package as one ZIP.</p>
+        </div>
         {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            style={{ width: 'auto', margin: 0, padding: '2px 8px' }}
-            aria-label="Close export rail"
-          >
-            ✕
+          <button type="button" className="db-export__close" onClick={onClose} aria-label="Close the export suite">
+            <X size={16} />
           </button>
         )}
       </div>
 
+      <button
+        type="button"
+        className="db-export__zip"
+        onClick={() => void onExport('Full Design & Build Package')}
+        disabled={disabled || busy}
+      >
+        {busy ? <Loader2 size={16} className="db-spin" aria-hidden /> : <Download size={16} aria-hidden />}
+        <span>{busy ? 'Preparing the package…' : 'Download everything (ZIP)'}</span>
+      </button>
+      {exportStatus && <p className="db-export__status" role="status">{exportStatus}</p>}
+      {exportError && <p className="db-export__error" role="alert">{exportError}</p>}
+
       {/* Standalone Project & Branding Quick Fields */}
       {onProjectMetaChange && (
-        <div style={{ display: 'grid', gap: 5, marginBottom: 10, padding: 8, borderRadius: 10, background: 'rgba(248,250,252,0.8)', border: '1px solid var(--line)' }}>
+        <details className="db-export__details" open={detailsOpen} onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>Project details{meta.projectName ? `: ${meta.projectName}` : ''}</summary>
+        <div style={{ display: 'grid', gap: 5, padding: 8, borderRadius: 10, background: 'rgba(248,250,252,0.8)', border: '1px solid var(--line)' }}>
           <input
             type="text"
             value={meta.projectName || ''}
@@ -139,6 +192,7 @@ export function ExportRail({
             />
           </div>
         </div>
+        </details>
       )}
 
       {/* Post-Build 3D Geometric Takeoff Summary & Inline BOQ Editor */}
@@ -190,33 +244,24 @@ export function ExportRail({
         </div>
       )}
 
-      {OPTIONS.map((o) => (
-        <button
-          key={o.label}
-          type="button"
-          onClick={() => void onExport(o.label)}
-          disabled={disabled || busy}
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-        >
-          <span>{o.label}</span>
-          {o.badge && <span style={{ fontSize: 10, color: '#64748b', fontWeight: 500 }}>{o.badge}</span>}
-        </button>
+      {GROUPS.map((g) => (
+        <div key={g.title} className="db-export__group">
+          <h5>{g.title}</h5>
+          {g.options.map((o) => (
+            <button
+              key={o.label}
+              type="button"
+              className="db-export__item"
+              onClick={() => void onExport(o.label)}
+              disabled={disabled || busy}
+            >
+              <o.Icon size={15} aria-hidden />
+              <span className="db-export__name">{o.name}</span>
+              {o.badge && <span className="db-export__badge">{o.badge}</span>}
+            </button>
+          ))}
+        </div>
       ))}
-      <button
-        type="button"
-        className="suite"
-        onClick={() => void onExport('Full Design & Build Package')}
-        disabled={disabled || busy}
-      >
-        {busy ? 'Generating Package…' : 'Download Full Design & Build ZIP'}
-      </button>
-
-      {exportStatus && (
-        <p style={{ fontSize: 11, color: '#0369a1', marginTop: 8, marginBottom: 0, fontWeight: 600 }}>{exportStatus}</p>
-      )}
-      {exportError && (
-        <p style={{ fontSize: 11, color: '#b91c1c', marginTop: 6, marginBottom: 0 }}>{exportError}</p>
-      )}
     </aside>
   );
 }

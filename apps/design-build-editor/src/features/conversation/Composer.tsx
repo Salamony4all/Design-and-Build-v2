@@ -1,7 +1,7 @@
 // features/conversation/Composer.tsx — start-screen cards and the bottom prompt bar.
 'use client';
 import React, { useRef, useState } from 'react';
-import { Plus, Sparkles, ArrowUp, X, FileText, Image as ImageIcon, Upload, PenLine, Box } from 'lucide-react';
+import { Plus, Sparkles, ArrowUp, X, FileText, Image as ImageIcon, Upload, PenLine, Box, Download, FileSpreadsheet, ClipboardCheck, CalendarRange, Presentation, Sofa, Ruler, Cuboid } from 'lucide-react';
 import type { AttachmentRef } from 'design-build-conversation-core';
 import { attachmentRepository } from './attachment-repository';
 import renderStyles from '@/features/render/RenderStudio.module.css';
@@ -26,7 +26,20 @@ export interface ComposerProps {
   onTakeSnapshot?: () => Promise<AttachmentRef | AttachmentRef[] | null>;
   /** Opens the photoreal render panel (set once a model is built). */
   onQuickRender?: () => void;
+  /** Opens the export suite (set once a model is built). */
+  onOpenExport?: () => void;
 }
+
+/** What the export suite hands over (shown on the start screen). */
+export const EXPORT_SUITE_ITEMS: { label: string; detail: string; Icon: typeof Download }[] = [
+  { label: 'BOQ', detail: 'Excel + PDF', Icon: FileSpreadsheet },
+  { label: 'Submittals', detail: 'MAS · MIR · WIR', Icon: ClipboardCheck },
+  { label: 'Programme', detail: 'Excel + MS Project', Icon: CalendarRange },
+  { label: 'Presentation', detail: 'PowerPoint + PDF', Icon: Presentation },
+  { label: 'FF&E', detail: 'Schedule + mood board', Icon: Sofa },
+  { label: 'Drawings', detail: 'Plans + renders', Icon: Ruler },
+  { label: '3D model', detail: 'Scene + takeoff', Icon: Cuboid },
+];
 
 function fmtSize(bytes?: number): string {
   if (!bytes && bytes !== 0) return '';
@@ -165,6 +178,19 @@ export function Composer(props: ComposerProps) {
             >
               <Sparkles size={14} aria-hidden />
               <span>Render</span>
+            </button>
+          )}
+
+          {props.onOpenExport && !drawing && (
+            <button
+              type="button"
+              className="db-gemini-export-btn"
+              onClick={props.onOpenExport}
+              title="Export suite: BOQ, submittals, programme, presentation, FF&E, drawings and the 3D model"
+              aria-label="Open the export suite"
+            >
+              <Download size={14} aria-hidden />
+              <span>Export</span>
             </button>
           )}
 
@@ -312,6 +338,24 @@ export function Composer(props: ComposerProps) {
           </div>
         </div>
       </div>
+
+      <section className="db-landing-suite" aria-label="Export suite">
+        <div className="db-landing-suite__head">
+          <span className="db-landing-suite__icon" aria-hidden><Download size={15} strokeWidth={2.4} /></span>
+          <div>
+            <h3>Export suite</h3>
+            <p>Every model comes with a full Design &amp; Build package: download it file by file, or all at once as one ZIP.</p>
+          </div>
+        </div>
+        <ul className="db-landing-suite__list">
+          {EXPORT_SUITE_ITEMS.map(({ label, detail, Icon }) => (
+            <li key={label}>
+              <Icon size={15} aria-hidden />
+              <span><b>{label}</b><small>{detail}</small></span>
+            </li>
+          ))}
+        </ul>
+      </section>
 
       {pending.length > 0 && (
         <div className="db-landing-pending">

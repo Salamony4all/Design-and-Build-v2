@@ -8,21 +8,15 @@
 import React from 'react';
 import { useViewer } from '@pascal-app/viewer';
 import { useScene } from '@pascal-app/core';
-import { useEditor } from '@pascal-app/editor';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import {
-  AppWindow,
-  BrickWall,
-  DoorOpen,
   Footprints,
   Layers,
-  MousePointer2,
   PenLine,
   Redo2,
   RotateCcwSquare,
   RotateCwSquare,
   Scan,
-  SquareDashed,
   Undo2,
   View,
   ZoomIn,
@@ -92,39 +86,17 @@ export function ViewerToolbar({
   const setShowGuides = useViewer((s) => s.setShowGuides);
   const selectedCount = useViewer((s) => s.selection?.selectedIds?.length ?? 0);
 
-  const activeMode = useEditor((s) => s.mode);
-  const activeTool = useEditor((s) => s.tool);
-
-  const pickTool = (tool: 'wall' | 'slab' | 'door' | 'window') => {
-    useEditor.getState().setPhase('structure');
-    useEditor.getState().setMode('build');
-    useEditor.getState().setTool(tool);
-  };
-  const activateSelect = () => {
-    useEditor.getState().setMode('select');
-    useEditor.getState().setTool(null);
-    useEditor.getState().setMovingNode(null);
-  };
   const { canUndo, canRedo } = useSceneHistoryState();
   const isPro = mode === 'pro';
 
+  // In PRO the drawing tools live in the editor's build dock (ProOverlay), with
+  // labels; this bar keeps the views, history and the way out.
   return (
     <div
-      className={`db-toolbar glass ${orientation === 'horizontal' ? 'is-horizontal' : ''} ${isPro ? '' : 'db-toolbar--main'}`}
+      className={`db-toolbar glass ${orientation === 'horizontal' ? 'is-horizontal' : ''} ${isPro ? 'db-toolbar--pro' : 'db-toolbar--main'}`}
       role="toolbar"
       aria-label="View controls"
     >
-      {isPro && (
-        <>
-          <ToolButton label="Select (Esc)" on={activeMode === 'select'} onClick={activateSelect}><MousePointer2 size={17} /></ToolButton>
-          <ToolButton label="Draw walls" on={activeMode === 'build' && activeTool === 'wall'} onClick={() => pickTool('wall')}><BrickWall size={17} /></ToolButton>
-          <ToolButton label="Draw a floor slab" on={activeMode === 'build' && activeTool === 'slab'} onClick={() => pickTool('slab')}><SquareDashed size={17} /></ToolButton>
-          <ToolButton label="Place a door" on={activeMode === 'build' && activeTool === 'door'} onClick={() => pickTool('door')}><DoorOpen size={17} /></ToolButton>
-          <ToolButton label="Place a window" on={activeMode === 'build' && activeTool === 'window'} onClick={() => pickTool('window')}><AppWindow size={17} /></ToolButton>
-          <div className="sep" />
-        </>
-      )}
-
       <div className="db-seg" role="radiogroup" aria-label="View">
         <button
           type="button"
@@ -188,9 +160,9 @@ export function ViewerToolbar({
 
       {onTurnLeft && onTurnRight && viewMode !== 'walk' && (
         <>
-          <div className="sep" />
-          <ToolButton label="Turn left (Q)" onClick={onTurnLeft}><RotateCcwSquare size={18} /></ToolButton>
-          <ToolButton label="Turn right (E)" onClick={onTurnRight}><RotateCwSquare size={18} /></ToolButton>
+          <div className="sep db-tb-turn" />
+          <ToolButton label="Turn left (Q)" onClick={onTurnLeft} className="db-tb-turn"><RotateCcwSquare size={18} /></ToolButton>
+          <ToolButton label="Turn right (E)" onClick={onTurnRight} className="db-tb-turn"><RotateCwSquare size={18} /></ToolButton>
         </>
       )}
 
@@ -202,6 +174,7 @@ export function ViewerToolbar({
           label={cameraMode === 'orthographic' ? 'Switch to perspective' : 'Switch to orthographic'}
           on={cameraMode === 'orthographic'}
           onClick={() => setCameraMode(cameraMode === 'perspective' ? 'orthographic' : 'perspective')}
+          className="db-tb-ortho"
         ><View size={17} /></ToolButton>
       )}
 

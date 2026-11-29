@@ -21,9 +21,10 @@
 //   - transitionState: the live handoff machine.
 //   - proStage: visible stage ledger.
 //
-// PRO is gated by NEXT_PUBLIC_PASCAL_PRO_EDITOR and degrades to STANDARD on any
-// failure. Startup is ALWAYS STANDARD; a stored 'pro' is a non-authoritative
-// hint only (never auto-applied after hydration).
+// PRO is on unless NEXT_PUBLIC_PASCAL_PRO_EDITOR is 'false' ("Start from scratch"
+// opens it with Pascal's tools), and it degrades to STANDARD on any failure.
+// Startup is ALWAYS STANDARD; a stored 'pro' is a non-authoritative hint only
+// (never auto-applied after hydration).
 //
 // The transition logic is a PURE reducer (editorModeReducer) so it is unit-tested
 // without a DOM. This module holds ONLY UI mode/transition state — never scene
@@ -65,7 +66,9 @@ export const PRO_STAGES = [
 export type ProStage = (typeof PRO_STAGES)[number];
 
 const SESSION_KEY = 'db:editorMode';
-const FLAG_ON = process.env.NEXT_PUBLIC_PASCAL_PRO_EDITOR === 'true';
+// On by default: the hosted app had no flag set, so "Start from scratch" opened
+// an empty floor with no tools. Set the variable to 'false' to hide the editor.
+const FLAG_ON = process.env.NEXT_PUBLIC_PASCAL_PRO_EDITOR !== 'false';
 // Monolithic full-Editor swap is retired from production. Kept only as a
 // development / upstream-reference path behind this flag (default off).
 export const FULL_EDITOR_EXPERIMENTAL =

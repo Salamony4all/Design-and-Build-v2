@@ -5,7 +5,8 @@
 // SECURITY CONTRACT (enforced everywhere here):
 //  - Providers and keys are kept in this browser's storage (like BOQ Flow, see
 //    features/providers/browser-provider-store) and travel to our own server
-//    only inside the request that needs them. The UI itself only ever handles
+//    only inside the request that needs them. Signed in, they are also saved to
+//    the user's account (account-provider-sync). The UI itself only ever handles
 //    MASKED ProviderSummary objects (hasApiKey, never the key bytes).
 //  - The key is never placed in ChatPanel state, never logged, never written
 //    into scene/project JSON, exports, or test evidence.
@@ -32,8 +33,12 @@ import {
   ShieldCheck,
   Trash2,
   X,
+  Cloud,
+  CloudOff,
 } from 'lucide-react';
-import { providerFetch } from '@/features/providers/browser-provider-store';
+import { PROVIDERS_CHANGED_EVENT, providerFetch } from '@/features/providers/browser-provider-store';
+import { onAccountSyncState, type AccountSyncState } from '@/features/providers/account-provider-sync';
+import { authConfigured, hasSignInUi, onUserChange, openSignIn } from '@/features/auth/auth-session';
 
 export type ProviderType = 'gemini' | 'openai-compatible';
 export type ProviderKind = 'chat' | 'extraction' | 'render';
@@ -567,6 +572,28 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
     refresh();
   }, [refresh]);
 
+  // Providers loaded from the account while the panel is open.
+  useEffect(() => {
+    const onChanged = () => refresh();
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChanged);
+  }, [refresh]);
+
+  // Who is signed in, and whether the keys are saved to their account.
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const [accountSync, setAccountSync] = useState<AccountSyncState>({ status: 'off' });
+  const [canSignIn, setCanSignIn] = useState(false);
+  useEffect(() => {
+    if (!authConfigured() || !hasSignInUi()) return;
+    setCanSignIn(true);
+    const stopUser = onUserChange((u) => setAccountEmail(u?.email ?? null));
+    const stopSync = onAccountSyncState(setAccountSync);
+    return () => {
+      stopUser();
+      stopSync();
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !editing) onClose(); };
     window.addEventListener('keydown', onKey);
@@ -707,12 +734,40 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
         <div className="db-ais__head">
           <div>
             <h3>AI Studio</h3>
-            <p>Your AI provider reads plans with AI and renders photoreal images. Keys stay in this browser.</p>
+            <p>
+              Your AI provider reads plans with AI and renders photoreal images.{' '}
+              {accountEmail && accountSync.status === 'saved' ? 'Keys are saved to your account and kept in this browser.' : 'Keys stay in this browser.'}
+            </p>
           </div>
           <button className="db-icon-btn" onClick={onClose} aria-label="Close">
             <X size={18} />
           </button>
         </div>
+
+        {canSignIn && !editing && (
+          <div className={`db-ais-account is-${accountEmail ? accountSync.status : 'signed-out'}`}>
+            {accountEmail ? (
+              <>
+                {accountSync.status === 'saving' || accountSync.status === 'loading' ? <Loader2 size={15} className="db-spin" aria-hidden />
+                  : accountSync.status === 'saved' ? <Cloud size={15} aria-hidden /> : <CloudOff size={15} aria-hidden />}
+                <span>
+                  {accountSync.status === 'saved' && <>Saved to your account <b>{accountEmail}</b>, so your keys work on any device where you sign in.</>}
+                  {accountSync.status === 'saving' && <>Saving to your account…</>}
+                  {accountSync.status === 'loading' && <>Loading your saved keys…</>}
+                  {(accountSync.status === 'unavailable' || accountSync.status === 'error' || accountSync.status === 'off') && (accountSync.message ?? 'Your keys stay in this browser.')}
+                </span>
+              </>
+            ) : (
+              <>
+                <KeyRound size={15} aria-hidden />
+                <span>Sign in to keep your keys in your account and use them on any device.</span>
+                <button type="button" className="db-btn-quiet" onClick={() => openSignIn('Sign in to keep your AI keys in your account.')}>
+                  Sign in
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         {err && (
           <div className="db-ais-alert db-ais-alert--top" role="alert">
@@ -829,7 +884,9 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
             )}
 
             <div className="db-ais__foot">
-              <span><ShieldCheck size={14} aria-hidden /> Keys stay in this browser and are sent only with your own requests.</span>
+              <span><ShieldCheck size={14} aria-hidden /> {accountEmail && accountSync.status === 'saved'
+                ? 'Keys are saved to your account (encrypted) and sent only with your own requests.'
+                : 'Keys stay in this browser and are sent only with your own requests.'}</span>
               <button type="button" className="db-btn-primary" onClick={onClose}>Done</button>
             </div>
           </>
