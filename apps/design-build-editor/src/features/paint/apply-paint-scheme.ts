@@ -24,6 +24,18 @@ function sceneWalls(): WallLikeNode[] {
   }
 }
 
+/** Walls that hold a window (windows are their walls' children in the scene). */
+function windowWalls(): Set<string> {
+  try {
+    const stores = getPascalStores() as unknown as { useScene?: { getState: () => { nodes?: Record<string, { type?: string; parentId?: string | null } | undefined> } } };
+    const out = new Set<string>();
+    for (const n of Object.values(stores.useScene?.getState()?.nodes ?? {})) if (n?.type === 'window' && n.parentId) out.add(n.parentId);
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
 const isHandFinished = (w: WallLikeNode) => {
   const t = w.metadata?.manualWallTreatment as ManualWallTreatment | undefined;
   if (t?.paintAuto) return false;
@@ -33,12 +45,14 @@ const isHandFinished = (w: WallLikeNode) => {
 export function applyRoomPaintScheme(pieces: readonly PaintPiece[]): WallPaint[] {
   const nodes = sceneWalls();
   if (!nodes.length) return [];
+  const glazed = windowWalls();
   const walls: PaintWall[] = nodes.map((w) => ({
     id: w.id,
     start: w.start!,
     end: w.end!,
     skip: isGlassWall(w) || isHandFinished(w) || !!w.metadata?.podId,
     curved: Math.abs(w.curveOffset ?? 0) > 0.02,
+    ...(glazed.has(w.id) ? { windows: true } : {}),
   }));
   const plan = planPaintScheme(pieces, walls);
   // One call per colour and role keeps undo to a few steps.

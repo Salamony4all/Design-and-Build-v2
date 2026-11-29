@@ -73,6 +73,8 @@ export interface PaintWall {
   skip?: boolean;
   /** Curved walls (façades, pods) take the base colour, never the feature one. */
   curved?: boolean;
+  /** Holds windows: a feature wall is a solid one. */
+  windows?: boolean;
 }
 
 export interface WallPaint {
@@ -126,14 +128,22 @@ function isAnchor(room: string, p: PaintPiece): boolean {
 const backsOntoWall = (room: string) => room === 'bedroom' || room === 'lounge' || room === 'reception' || room === 'retail';
 
 function featureWallFor(room: string, anchor: PaintPiece, walls: readonly PaintWall[]): PaintWall | null {
-  const long = walls.filter((w) => !w.skip && !w.curved && wallLen(w) >= FEATURE_MIN_LEN_M);
+  const long = walls.filter((w) => !w.skip && !w.curved && !w.windows && wallLen(w) >= FEATURE_MIN_LEN_M);
   if (!long.length) return null;
   if (backsOntoWall(room) && typeof anchor.facing === 'number') {
-    const back = Math.max(anchor.depthM, 0.4) / 2;
-    const p = { x: anchor.centerM.x - Math.cos(anchor.facing) * back, y: anchor.centerM.y - Math.sin(anchor.facing) * back };
+    // A bed's head is at the end of its length; a sofa's or a desk's back at the end of its depth.
+    const along = anchor.kind === 'bed' ? Math.max(anchor.widthM, anchor.depthM) : anchor.depthM;
+    const back = Math.max(along, 0.4) / 2;
+    const fx = Math.cos(anchor.facing);
+    const fy = Math.sin(anchor.facing);
+    const p = { x: anchor.centerM.x - fx * back, y: anchor.centerM.y - fy * back };
     let best: PaintWall | null = null;
     let bestD = 0.6;
     for (const w of long) {
+      // The wall behind runs across the piece's front, not alongside it (a partition
+      // between beds, the side wall of a sofa's alcove).
+      const L = wallLen(w);
+      if (Math.abs(((w.end[0] - w.start[0]) * fx + (w.end[1] - w.start[1]) * fy) / L) > 0.5) continue;
       const d = distToSegment(p, w.start, w.end);
       if (d < bestD) {
         bestD = d;
@@ -142,6 +152,8 @@ function featureWallFor(room: string, anchor: PaintPiece, walls: readonly PaintW
     }
     if (best) return best;
   }
+  // A bed's feature wall is the one behind its head, or none.
+  if (room === 'bedroom') return null;
   // A table in the room: the longest nearby wall it runs along.
   const reach = backsOntoWall(room) ? 1.2 : 2.5;
   const near = long.filter((w) => distToSegment(anchor.centerM, w.start, w.end) <= reach + Math.max(anchor.widthM, anchor.depthM) / 2);

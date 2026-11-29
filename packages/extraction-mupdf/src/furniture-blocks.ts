@@ -57,6 +57,7 @@ import {
 import { SYMBOL_MODEL } from './furniture-symbol-model';
 import { readSpaceFurniture } from './furniture-spaces';
 import { cupboardFixes, cupboardsWithDoors } from './furniture-cupboards';
+import { basinsTakenForWcs } from './furniture-sanitary';
 
 export type FurnitureFamily = 'furniture' | 'plant' | 'sanitary' | 'equipment' | 'joinery' | 'fixture';
 export type FurnitureKind =
@@ -1544,6 +1545,14 @@ export function detectFurniture(
     } catch {
       // the space reading only adds; without it the pieces above stand
     }
+  }
+
+  // 5c. A wash basin taken for a WC: no longer than a WC can be, its long side along a wall.
+  for (const i of basinsTakenForWcs(out, input.walls ?? [], mPerPt)) {
+    const p = out[i]!;
+    p.subtype = 'basin';
+    p.heightM = 0.85;
+    p.customModel = true;
   }
 
   // A piece drawn exactly like a labelled screen (same layer and size) is a screen too.
