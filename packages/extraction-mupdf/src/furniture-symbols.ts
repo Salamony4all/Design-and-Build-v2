@@ -50,7 +50,19 @@ export type FurnitureSubtype =
   | 'plant'
   | 'screen'
   | 'appliance'
-  | 'equipment';
+  | 'equipment'
+  // named by the room they stand in (workspaces, bedrooms, dining, commercial kitchens)
+  | 'task-chair'
+  | 'dining-chair'
+  | 'bedside-table'
+  | 'pedestal'
+  | 'workstation'
+  | 'ss-worktop'
+  | 'prep-table'
+  | 'cooking-range'
+  | 'sink-unit'
+  | 'refrigeration'
+  | 'extract-hood';
 
 export type SubPartRole =
   | 'overhead'
@@ -72,6 +84,8 @@ export interface PieceSubPart {
 export type RoomContext =
   | 'wc'
   | 'kitchen'
+  | 'commercial-kitchen'
+  | 'dining'
   | 'bedroom'
   | 'meeting'
   | 'office'
@@ -869,13 +883,16 @@ export function clusterSymbols(
 
 const ROOM_PATTERNS: [Exclude<RoomContext, null>, RegExp][] = [
   ['wc', /\b(wc|w\.c\.|toilet|restroom|bath(room)?|ensuite|en-suite|washroom|lavatory|powder\s*room|shower)\b/i],
-  ['kitchen', /\b(kitchen|pantry|tea\s*point|kitchenette|bar|break\s*room|canteen|dining|cafe|cafeteria|bistro|servery)\b/i],
+  // Commercial kitchens are named by their stations; they come before the home kitchen
+  ['commercial-kitchen', /\b((?:commercial|main|hot|cold|central|production|hotel|restaurant|banquet)\s*kitchen|prep(?:aration)?\s*(?:area|room|kitchen|station)|scullery|(?:dish|pot)\s*wash(?:ing)?(?:\s*area)?|bakery|pastry|butcher(?:y)?|cold\s*(?:room|store)|walk[\s-]*in\s*(?:chiller|freezer|cooler)|back\s*of\s*house|\bboh\b|servery|f\s*&\s*b\s*(?:store|prep))\b/i],
+  ['kitchen', /\b(kitchen|pantry|tea\s*point|kitchenette|break\s*room)\b/i],
+  ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|bar)\b/i],
   ['bedroom', /\b(bed\s*room|master\s*bed|guest\s*room|suite\s*\d*|dormitory|dressing|walk[\s-]*in\s*robe|\bwir\b)\b/i],
   ['meeting', /\b(meeting|board\s*room|conference|huddle|seminar)\b/i],
   ['retail', /\b(duty[\s-]*free|boutique|retail|kiosk|merchandise|souvenir|concession|perfume|cosmetic)\b/i],
   ['reception', /\b(reception|lobby|foyer|concierge|check[\s-]*in)\b/i],
   ['lounge', /\b(lounge|living|sitting|breakout|waiting)\b/i],
-  ['office', /\b(office|work\s*area|studio|open\s*plan|workstation)\b/i],
+  ['office', /\b(office|work\s*(?:area|space)|workspace|studio|open\s*plan|open\s*office|workstations?|hot[\s-]*desk(?:ing)?|co[\s-]*working|admin(?:istration)?|staff\s*area|manager|executive|director|focus\s*room|quiet\s*room)\b/i],
   ['storage', /\b(store|storage|closet|wardrobe|utility|archive|robe)\b/i],
 ];
 
@@ -883,8 +900,11 @@ export function inferRoomContext(
   center: Vec2,
   texts: readonly SymbolTextItem[],
   mPerPt: number,
+  /** How far a room's name may be. 4 m when names are taken through walls; larger when the
+   *  caller has already kept only the names inside the piece's own room. */
+  reachM = 4.0,
 ): RoomContext {
-  const maxDistPt = 4.0 / mPerPt;
+  const maxDistPt = reachM / mPerPt;
   const retailDistPt = 8.0 / mPerPt;
   let bestDist = Infinity;
   let bestRoom: RoomContext = null;
@@ -947,7 +967,101 @@ const FEATURE_COL_LABEL = /\b(column|totem|pillar|rotunda\s*core)\b/i;
 const WARDROBE_LABEL = /\b(wardrobes?|closets?|armoires?|w\.?i\.?r\.?|b\.?i\.?r\.?|walk[\s-]*in|built[\s-]*in\s*robe|robes?)\b/i;
 const STORAGE_LABEL = /\b(cabinet|wardrobe|closet|armoire|w\.?i\.?r\.?|b\.?i\.?r\.?|credenza|cupboard|locker|shelf|shelving|bookcase|storage|robe)\b/i;
 
-export function classifySymbol(input: {
+type ClassifyInput = Parameters<typeof classifySymbolBase>[0];
+
+/**
+ * Names a piece. The shape rules below decide what it is; the room it stands in then decides
+ * what it is called (a chair in a workspace is a task chair, in a dining room a dining chair),
+ * and commercial kitchens, home kitchens, bedrooms and workspaces get their own rules first.
+ */
+export function classifySymbol(input: ClassifyInput): ClassifySymbolResult | null {
+  const byRoom = classifyByRoom(input);
+  if (byRoom !== undefined) return byRoom;
+  const res = classifySymbolBase(input);
+  return res ? nameByRoom(res, input.room ?? null) : res;
+}
+
+const FRIDGE_LABEL = /\b(fridge|refrigerat\w*|chiller|freezer|reach[\s-]*in|cold\s*(?:room|store)|blast\s*chiller|ice\s*maker)\b/i;
+const COOK_LABEL = /\b(range|cooker|hob|burners?|griddle|grill|fryer|combi|oven|salamander|bratt|tilting|wok|stove|induction|chargrill|bain[\s-]*marie|steamer)\b/i;
+const SINK_LABEL = /\b(sinks?|wash[\s-]*(?:hand|up)\s*basin|pot\s*wash|dish\s*wash(?:er)?|hand\s*wash|whb)\b/i;
+const HOOD_LABEL = /\b(hood|extract(?:ion)?\s*canopy|canopy)\b/i;
+const RACK_LABEL = /\b(shelving|racks?|dunnage)\b/i;
+const HOME_APPLIANCE_LABEL = /\b(fridge|refrigerator|freezer|oven|cooker|hob|dish\s*washer|dw|washing\s*machine|wm|microwave)\b/i;
+
+/**
+ * Rules that only hold in one kind of room. Returns a result, `null` to drop the piece, or
+ * `undefined` when the room has no rule for it (the shape rules then decide).
+ */
+function classifyByRoom(input: ClassifyInput): ClassifySymbolResult | null | undefined {
+  const { room, family, shape, widthM: w, depthM: d, busy, label, hasWallBehind, wasSplitFromTable, isTableTop } = input;
+  if (family === 'fixture' || family === 'plant') return undefined;
+  const hasCutout = (input.subParts ?? []).some((sp) => sp.role === 'cutout');
+  const thin = d < 0.15 || input.bandM < 0.12;
+  if (thin) return undefined;
+  const eq = (subtype: FurnitureSubtype, heightM: number, confidence: number): ClassifySymbolResult =>
+    ({ kind: 'equipment', subtype, heightM, confidence, customModel: false });
+
+  if (room === 'commercial-kitchen' && family !== 'sanitary') {
+    if (label && FRIDGE_LABEL.test(label)) return eq('refrigeration', 2.0, 0.9);
+    if (label && COOK_LABEL.test(label)) return eq('cooking-range', 0.9, 0.9);
+    if (label && SINK_LABEL.test(label)) return eq('sink-unit', 0.9, 0.9);
+    if (label && HOOD_LABEL.test(label)) return eq('extract-hood', 0.6, 0.85);
+    if (label && RACK_LABEL.test(label)) return { kind: 'storage', subtype: 'shelving', heightM: 1.8, confidence: 0.85, customModel: false };
+    if (wasSplitFromTable || isTableTop) return undefined;
+    if (hasCutout && w <= 2.6 && d <= 1.0) return eq('sink-unit', 0.9, 0.84);
+    if (shape === 'rect' && w >= 0.6 && w <= 1.3 && d >= 0.6 && d <= 1.05 && Math.abs(w - d) <= 0.35 && busy >= 2.2) return eq('cooking-range', 0.9, 0.78);
+    if (shape === 'rect' && hasWallBehind && d >= 0.5 && d <= 0.95 && w >= 0.6) return eq('ss-worktop', 0.9, 0.8);
+    if (shape === 'rect' && !hasWallBehind && d >= 0.6 && d <= 1.3 && w >= 1.0 && w <= 3.6) return eq('prep-table', 0.9, 0.78);
+    return undefined;
+  }
+
+  // A wall-backed run in a home kitchen is its counter (it used to read as a banquette or a
+  // reception counter when kitchens and dining rooms shared one name)
+  if (room === 'kitchen' && (family === 'furniture' || family === 'joinery') && shape === 'rect' && hasWallBehind && !wasSplitFromTable && !isTableTop
+    && d >= 0.5 && d <= 0.75 && w >= 0.9 && !(label && /\b(banquette|bench|seat|sofa|booth)\b/i.test(label))
+    && input.baseKind !== 'seat' && input.baseKind !== 'sofa') {
+    return { kind: 'joinery', subtype: 'kitchen-counter', heightM: 0.9, confidence: 0.82, customModel: true };
+  }
+  if (room === 'kitchen' && family !== 'sanitary' && label && HOME_APPLIANCE_LABEL.test(label) && w <= 1.0 && d <= 0.9) {
+    const tall = /fridge|refrigerator|freezer/i.test(label);
+    return { kind: 'equipment', subtype: 'appliance', heightM: tall ? 1.85 : 0.88, confidence: 0.86, customModel: false };
+  }
+
+  // A small wall-backed box in a bedroom is a bedside table, not a chair
+  if (room === 'bedroom' && family === 'furniture' && shape === 'rect' && hasWallBehind && !wasSplitFromTable
+    && w >= 0.3 && w <= 0.7 && d >= 0.3 && d <= 0.65 && input.baseKind !== 'seat' && input.baseKind !== 'bed') {
+    return { kind: 'side-table', subtype: 'bedside-table', heightM: 0.55, confidence: 0.8, customModel: false };
+  }
+
+  if (room === 'office' && family === 'furniture' && !wasSplitFromTable && !isTableTop) {
+    // a bench of desks back to back
+    if (shape === 'rect' && w > 2.2 && w <= 7.2 && d >= 1.2 && d <= 1.9 && busy < 2.4) {
+      return { kind: 'desk', subtype: 'workstation', heightM: 0.75, confidence: 0.76, customModel: true };
+    }
+    if ((shape === 'rect' || shape === 'l-shape') && w >= 1.0 && w <= 2.2 && d >= 0.55 && d <= (shape === 'l-shape' ? 2.0 : 1.0) && busy < 2.2
+      && input.baseKind !== 'seat' && input.baseKind !== 'sofa' && input.baseKind !== 'storage') {
+      return { kind: 'desk', subtype: 'desk', heightM: 0.75, confidence: 0.74, customModel: shape === 'l-shape' };
+    }
+    // the drawer unit under a desk
+    if (shape === 'rect' && w >= 0.38 && w <= 0.5 && d >= 0.5 && d <= 0.65 && busy < 1.8 && input.baseKind !== 'seat') {
+      return { kind: 'storage', subtype: 'pedestal', heightM: 0.6, confidence: 0.7, customModel: false };
+    }
+  }
+  return undefined;
+}
+
+/** What a piece is called where it stands. */
+function nameByRoom(res: ClassifySymbolResult, room: RoomContext): ClassifySymbolResult {
+  // a desk-sized top in a dining room is a dining table
+  if (room === 'dining' && res.kind === 'desk' && res.subtype === 'desk') return { ...res, kind: 'table', subtype: 'dining-table', heightM: 0.74 };
+  if (res.kind === 'seat' && res.subtype === 'chair') {
+    if (room === 'office') return { ...res, subtype: 'task-chair' };
+    if (room === 'dining' || room === 'kitchen' || room === 'meeting') return { ...res, subtype: 'dining-chair' };
+  }
+  return res;
+}
+
+function classifySymbolBase(input: {
   family: 'furniture' | 'plant' | 'sanitary' | 'equipment' | 'joinery' | 'fixture';
   shape: 'round' | 'rect' | 'curved' | 'l-shape' | 'free';
   widthM: number;
@@ -1145,7 +1259,7 @@ export function classifySymbol(input: {
     (label && (BANQUETTE_LABEL.test(label) || BOOTH_LABEL.test(label))) ||
     baseKind === 'sofa' ||
     cushionCount >= 2 ||
-    (hasWallBehind && shape === 'rect' && (room === 'kitchen' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5 && !(label && STORAGE_LABEL.test(label)));
+    (hasWallBehind && shape === 'rect' && (room === 'dining' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5 && !(label && STORAGE_LABEL.test(label)));
   const isWardrobeWall = (room === 'bedroom' || room === 'storage') && hasWallBehind && d >= 0.48 && d <= 0.8 && w >= 0.85 && w <= 3.8;
   if (
     !isWallBanquetteOrBooth &&
@@ -1201,8 +1315,8 @@ export function classifySymbol(input: {
     const sub: FurnitureSubtype = w <= 0.46 && d <= 0.46 && busy < 2.5 ? 'stool' : w > 0.65 ? 'armchair' : 'chair';
     return { kind: 'seat', subtype: sub, heightM: 0.45, confidence: cushionCount >= 1 || busy >= 2.5 ? 0.8 : 0.68, customModel: false };
   }
-  if (baseKind === 'sofa' || cushionCount >= 2 || (hasWallBehind && (room === 'kitchen' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5)) {
-    const isWallBanquette = hasWallBehind && (room === 'kitchen' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5;
+  if (baseKind === 'sofa' || cushionCount >= 2 || (hasWallBehind && (room === 'dining' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5)) {
+    const isWallBanquette = hasWallBehind && (room === 'dining' || room === 'lounge') && d >= 0.48 && d <= 0.82 && w >= 1.5;
     const sub: FurnitureSubtype = isWallBanquette
       ? 'banquette'
       : shape === 'l-shape'

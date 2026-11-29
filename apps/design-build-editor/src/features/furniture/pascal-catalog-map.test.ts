@@ -21,6 +21,21 @@ describe('resolvePascalCatalogAsset', () => {
     expect(screen).toBeNull();
   });
 
+  it('gives unmatched loose furniture a built-in model named by its room (task chair, desk, bed, range)', () => {
+    const at = (p: Parameters<typeof resolvePascalCatalogAsset>[0]) => resolvePascalCatalogAsset(p)?.catalogId ?? null;
+    expect(at({ kind: 'seat', subtype: 'task-chair', shape: 'rect', widthM: 0.62, depthM: 0.6, angle: 0 })).toBe('office-chair');
+    expect(at({ kind: 'seat', subtype: 'dining-chair', shape: 'rect', widthM: 0.5, depthM: 0.5, angle: 0 })).toBe('dining-chair');
+    expect(at({ kind: 'desk', subtype: 'desk', shape: 'rect', widthM: 1.6, depthM: 0.8, angle: 0 })).toBe('office-table');
+    expect(at({ kind: 'side-table', subtype: 'bedside-table', shape: 'rect', widthM: 0.45, depthM: 0.4, angle: 0 })).toBe('bedside-table');
+    expect(at({ kind: 'bed', subtype: 'double-bed', shape: 'rect', widthM: 2.0, depthM: 1.6, angle: 0 })).toBe('double-bed');
+    expect(at({ kind: 'equipment', subtype: 'cooking-range', shape: 'rect', widthM: 0.9, depthM: 0.85, angle: 0 })).toBe('stove');
+    expect(at({ kind: 'equipment', subtype: 'refrigeration', shape: 'rect', widthM: 0.7, depthM: 0.8, angle: 0 })).toBe('fridge');
+    // bespoke runs and benches keep their built geometry
+    expect(at({ kind: 'desk', subtype: 'workstation', shape: 'rect', widthM: 4.8, depthM: 1.6, angle: 0 })).toBeNull();
+    expect(at({ kind: 'equipment', subtype: 'ss-worktop', shape: 'rect', widthM: 2.4, depthM: 0.7, angle: 0 })).toBeNull();
+    expect(at({ kind: 'sofa', subtype: 'banquette', shape: 'rect', widthM: 3, depthM: 0.6, angle: 0 })).toBeNull();
+  });
+
   it('maps neutral sanitary fixtures & plants to Pascal GLBs', () => {
     const wc = resolvePascalCatalogAsset(
       { kind: 'sanitary', subtype: 'wc', shape: 'rect', widthM: 0.45, depthM: 0.7, heightM: 0.8, angle: Math.PI / 2 },

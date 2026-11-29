@@ -134,7 +134,21 @@ const SUBTYPE_LABEL: Record<string, string> = {
   screen: 'Screen',
   appliance: 'Appliance',
   equipment: 'Equipment',
+  'task-chair': 'Task chair',
+  'dining-chair': 'Dining chair',
+  'bedside-table': 'Bedside table',
+  pedestal: 'Desk pedestal',
+  workstation: 'Workstation bench',
+  'ss-worktop': 'Stainless steel worktop',
+  'prep-table': 'Stainless steel prep table',
+  'cooking-range': 'Cooking range',
+  'sink-unit': 'Stainless steel sink unit',
+  refrigeration: 'Refrigeration',
+  'extract-hood': 'Extract hood',
 };
+
+/** Commercial kitchen stations are stainless steel unless a product says otherwise. */
+const STAINLESS_SUBTYPES = new Set(['ss-worktop', 'prep-table', 'sink-unit', 'cooking-range', 'refrigeration', 'extract-hood']);
 
 const THUMB = 'data:image/svg+xml;base64,' + (typeof btoa === 'function'
   ? btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" rx="2" fill="#d9d4cc"/></svg>')
@@ -171,6 +185,7 @@ export function toCustomModelRecipe(
 ): CustomModelRecipe {
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
   const sub = opts.subtype ?? p.subtype;
+  const materialPreset = opts.materialPreset ?? (sub && STAINLESS_SUBTYPES.has(sub) ? 'brushed-metal' : undefined);
   return {
     v: 1,
     kind: p.kind,
@@ -195,7 +210,7 @@ export function toCustomModelRecipe(
     ...(tint ? { tint } : {}),
     ...(opts.accentTint ? { accentTint: opts.accentTint } : {}),
     ...(opts.tertiaryTint ? { tertiaryTint: opts.tertiaryTint } : {}),
-    ...(opts.materialPreset ? { materialPreset: opts.materialPreset } : {}),
+    ...(materialPreset ? { materialPreset } : {}),
     ...(opts.glassDoors ? { glassDoors: true } : {}),
     ...(opts.pad ? { pad: true } : {}),
   };

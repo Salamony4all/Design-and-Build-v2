@@ -170,7 +170,8 @@ const SUBTYPE_WORDS: [string, RegExp][] = [
   ['meeting-table', /\b(meeting|conference|boardroom)\s*tables?\b/i],
   ['dining-table', /\b(dining|canteen|cafe)\s*tables?\b/i],
   ['stool', /\b(bar\s*)?stools?\b/i],
-  ['chair', /\b(task\s*chairs?|office\s*chairs?|swivel\s*(?:task|mesh|desk|operator)\s*chairs?|ergonomic\s*chairs?|operator\s*chairs?|staff\s*chairs?)\b/i],
+  ['task-chair', /\b(task\s*chairs?|office\s*chairs?|swivel\s*(?:task|mesh|desk|operator)\s*chairs?|ergonomic\s*chairs?|operator\s*chairs?|staff\s*chairs?)\b/i],
+  ['dining-chair', /\b((?:dining|side|cafe|caf\u00e9|meeting|conference|visitor|guest|stacking)\s*chairs?)\b/i],
   ['armchair', /\b(armchairs?|lounge\s*chairs?|easy\s*chairs?|recliners?|tub\s*chairs?)\b/i],
   ['booth', /\b(booths?|acoustic\s*booths?|dining\s*booths?|alcove\s*booths?|diner\s*booths?)\b/i],
   ['banquette', /\b(banquettes?|built[\s-]*in\s*bench(?:es)?)\b/i],
@@ -233,9 +234,11 @@ export function matchProducts(pieces: MatchPiece[], products: MatchProduct[]): M
       if (rank < 0) continue;
       let score = rank === 0 ? 10 : 6;
       if (pSub && t.subtype) {
+        const chairish = (x: string) => x === 'chair' || x === 'task-chair' || x === 'dining-chair';
         if (pSub === t.subtype) score += 2.5;
+        else if (chairish(pSub) && chairish(t.subtype)) score += pSub === 'chair' || t.subtype === 'chair' ? 1.5 : -1;
         else if (t.kind === 'sanitary' || t.kind === 'storage') score -= 4;
-        else if ((pSub === 'chair' && t.subtype === 'armchair') || (pSub === 'armchair' && t.subtype === 'chair')) score -= 3.5;
+        else if ((chairish(pSub) && t.subtype === 'armchair') || (pSub === 'armchair' && chairish(t.subtype))) score -= 3.5;
         else score -= 1;
       }
       if (dims) {

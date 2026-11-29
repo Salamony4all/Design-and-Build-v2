@@ -1,10 +1,10 @@
 // features/furniture/pascal-catalog-map.ts
-// Maps strictly neutral non-furniture architectural fixtures (sanitaryware and indoor
-// plants) onto Pascal Editor's built-in 3D GLB catalog (@pascal-app/editor/catalog).
-// Loose furniture, desks, seating, bespoke joinery, storage, and display screens stay
-// footprint-accurate via `buildCustomFurnitureGroup` / BOQ product photo cutouts so
-// stylized third-party GLBs (e.g. mahogany desks or rear VESA TVs) never conflict with
-// matched BOQ product reference images in photoreal renders.
+// Maps plan pieces onto Pascal Editor's built-in 3D GLB catalog (@pascal-app/editor/catalog),
+// sized to each piece's footprint: sanitaryware and plants always, loose furniture (chairs,
+// tables, desks, beds, wardrobes, cooking ranges, fridges) while no product photo dresses it.
+// A matched product's photo always leads the photoreal render, so a stylised GLB never
+// competes with it; bespoke joinery and pieces drawn to their own outline stay built
+// geometry (`buildCustomFurnitureGroup`).
 
 import type { AssetInput } from '@pascal-app/core';
 import { CATALOG_ITEMS, type CatalogItem } from '@pascal-app/editor/catalog';
@@ -48,9 +48,36 @@ function pickCatalogId(piece: PlanPieceLike, product?: MatchProduct): string | n
     case 'plant':
       return piece.widthM <= 0.5 ? 'small-indoor-plant' : 'indoor-plant';
     default:
-      return null;
+      // Loose furniture gets a built-in model only while no BOQ product is matched to it: a
+      // matched product (its photo, or its words) always leads the render, and pieces
+      // drawn to their own outline (L/curved sofas, banquettes, benches of desks, joinery runs)
+      // keep their built geometry.
+      if (product) return null;
+      return LOOSE_MODEL[sub] ?? null;
   }
 }
+
+/** Built-in model for each piece name the reader gives (packages/editor item catalogue). */
+const LOOSE_MODEL: Record<string, string> = {
+  'task-chair': 'office-chair',
+  'dining-chair': 'dining-chair',
+  chair: 'dining-chair',
+  armchair: 'lounge-chair',
+  stool: 'stool',
+  sofa: 'sofa',
+  'dining-table': 'dining-table',
+  'coffee-table': 'coffee-table',
+  'side-table': 'bedside-table',
+  'bedside-table': 'bedside-table',
+  desk: 'office-table',
+  'single-bed': 'single-bed',
+  'double-bed': 'double-bed',
+  wardrobe: 'closet',
+  credenza: 'dresser',
+  shelving: 'bookshelf',
+  'cooking-range': 'stove',
+  refrigeration: 'fridge',
+};
 
 /**
  * Resolves a standard furniture/fixture piece to a scaled, oriented Pascal Editor `.glb` catalog asset.

@@ -90,6 +90,8 @@ function lookOf(kind: string, subtype?: string, tint?: string, accentTint?: stri
   const key = subtype || kind;
   switch (key) {
     case 'chair':
+    case 'task-chair':
+    case 'dining-chair':
     case 'armchair':
     case 'stool':
     case 'seat':
@@ -310,7 +312,8 @@ function chaikinSmooth(pts: readonly { x: number; y: number }[]): { x: number; y
 
 export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Group {
   const group = new THREE.Group();
-  const subtype = recipe.subtype;
+  // Task and dining chairs are built as chairs (no arms); the room only changes their name.
+  const subtype = recipe.subtype === 'task-chair' || recipe.subtype === 'dining-chair' ? 'chair' : recipe.subtype;
   const look = lookOf(recipe.kind, subtype, recipe.tint, recipe.accentTint, recipe.tertiaryTint);
   let clean = sanitizeOutline(recipe.outlineM);
   if (recipe.shape === 'curved' && clean.length >= 6 && clean.length <= 40) {
