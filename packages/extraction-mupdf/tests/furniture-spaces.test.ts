@@ -172,3 +172,132 @@ describe('chair-sized tables in a meeting room', () => {
     expect(classifySymbol({ ...base, room: 'dining' })?.kind).toBe('table');
   });
 });
+
+describe('space reading of residential and workspace plans (Aquinex set)', () => {
+  /** A chair drawn with straight lines only (a polygonal back, the seat half under the top). */
+  function polyChair(cx: number, cy: number, facingDown: boolean): MuVector[] {
+    const s = facingDown ? 1 : -1, w = 0.5 * M;
+    const back = vec([
+      { x: cx - w / 2, y: cy }, { x: cx - w / 2 + 4, y: cy - s * 10 }, { x: cx - 10, y: cy - s * 14 }, { x: cx, y: cy - s * 15 },
+      { x: cx + 10, y: cy - s * 14 }, { x: cx + w / 2 - 4, y: cy - s * 10 }, { x: cx + w / 2, y: cy },
+    ]);
+    const seat = rect(cx - 22, facingDown ? cy : cy - 14, 44, 14);
+    const weave = [0, 1, 2, 3].map((k) => vec([{ x: cx - 18 + k * 12, y: cy + (facingDown ? 2 : -12) }, { x: cx - 14 + k * 12, y: cy + (facingDown ? 12 : -2) }]));
+    return [back, seat, ...weave];
+  }
+
+  it('names spaces by their labels: guest rooms, security rooms, common rooms, mess halls, prep rooms', async () => {
+    const { roomOfSpace } = await import('../src/furniture-spaces');
+    expect(roomOfSpace('G-001 ROOM')).toBe('bedroom');
+    expect(roomOfSpace('ROOM 3800X4000')).toBe('bedroom');
+    expect(roomOfSpace('G-001 SECURITY ROOM')).toBe('office');
+    expect(roomOfSpace('G-009 COMMON ROOM')).toBe('lounge');
+    expect(roomOfSpace('MESS HALL')).toBe('dining');
+    expect(roomOfSpace('G-034 VEG PREP')).toBe('commercial-kitchen');
+    expect(roomOfSpace('SERVER ROOM')).toBeNull();
+  });
+
+  it('does not take a sink\'s double line or a hob for a wall, but keeps a door nib', async () => {
+    const { furnitureMadeWalls } = await import('../src/furniture-spaces');
+    const wall = { a: { x: 0, y: 0 }, b: { x: 400, y: 0 }, t: 20 };
+    const nib = { a: { x: 500, y: 0 }, b: { x: 530, y: 0 }, t: 20 }; // 0.3 m on past a door
+    const sinkEdge = { a: { x: 100, y: 50 }, b: { x: 214, y: 50 }, t: 5 }; // 5 cm "wall", 1.14 m long
+    const hob = { a: { x: 300, y: 60 }, b: { x: 368, y: 60 }, t: 43 }; // 0.68 m long, 0.43 m thick
+    const made = furnitureMadeWalls([wall, nib, sinkEdge, hob], 0.01);
+    expect(made.has(sinkEdge)).toBe(true);
+    expect(made.has(hob)).toBe(true);
+    expect(made.has(nib)).toBe(false);
+    expect(made.has(wall)).toBe(false);
+  });
+
+  it('takes a bare "wall" in a hatched drawing for the furniture it is (a breakfast bar)', async () => {
+    const { unmarkedWalls } = await import('../src/furniture-spaces');
+    const walls = [
+      { a: { x: 0, y: 0 }, b: { x: 600, y: 0 }, t: 20 }, { a: { x: 600, y: 0 }, b: { x: 600, y: 500 }, t: 20 },
+      { a: { x: 600, y: 500 }, b: { x: 0, y: 500 }, t: 20 }, { a: { x: 0, y: 500 }, b: { x: 0, y: 0 }, t: 20 },
+      { a: { x: 300, y: 0 }, b: { x: 300, y: 500 }, t: 20 }, { a: { x: 0, y: 250 }, b: { x: 300, y: 250 }, t: 20 },
+    ];
+    const bar = { a: { x: 320, y: 300 }, b: { x: 560, y: 300 }, t: 50 };
+    // section hatch: 45° strokes across every wall
+    const vectors: MuVector[] = [];
+    for (const w of walls) {
+      const L = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y), ux = (w.b.x - w.a.x) / L, uy = (w.b.y - w.a.y) / L;
+      for (let u = 15; u < L - 15; u += 15) {
+        const c = { x: w.a.x + ux * u, y: w.a.y + uy * u };
+        vectors.push(vec([{ x: c.x - 7, y: c.y - 7 }, { x: c.x + 7, y: c.y + 7 }]));
+      }
+    }
+    const out = unmarkedWalls([...walls, bar], vectors, 0.01);
+    expect(out.has(bar)).toBe(true);
+    expect(walls.some((w) => out.has(w))).toBe(false);
+  });
+
+  it('reads a dining table with chairs drawn as polylines, half under the top', () => {
+    const vectors: MuVector[] = [rect(250, 300, 1.47 * M, 1.0 * M)];
+    for (const x of [285, 350]) { vectors.push(...polyChair(x, 300 - 12, true), ...polyChair(x, 400 + 12, false)); }
+    const out = readSpaceFurniture(input({ vectors, texts: [text('G-009 KITCHEN / DINING', 260, 470)], walls: roomWalls(150, 150, 4 * M, 4 * M) }));
+    const tables = out.pieces.filter((p) => p.kind === 'table');
+    expect(tables).toHaveLength(1);
+    expect(tables[0].subtype).toBe('dining-table');
+    expect(out.pieces.filter((p) => p.subtype === 'dining-chair').length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('reads a desk drawn as one line along a wall, with the chairs other readers called side tables', () => {
+    // the security counter: its front 0.7 m off the left wall; two chairs in front of it
+    const vectors: MuVector[] = [vec([{ x: 106 + 0.7 * M, y: 210 }, { x: 106 + 0.7 * M, y: 210 + 3.4 * M }])];
+    const sq = (x: number, y: number) => [{ x, y }, { x: x + 55, y }, { x: x + 55, y: y + 60 }, { x, y: y + 60 }];
+    // the chairs as drawn: a rounded seat and arms
+    for (const y of [260, 420]) vectors.push(rounded(106 + 0.75 * M + 5, y + 5, 45, 50, 10), rounded(106 + 0.75 * M, y, 8, 60, 4), rounded(106 + 0.75 * M + 47, y, 8, 60, 4));
+    const existing = [260, 420].map((y) => ({ kind: 'side-table', subtype: 'side-table', outline: sq(106 + 0.75 * M, y), center: { x: 106 + 0.75 * M + 27, y: y + 30 }, widthM: 0.6, depthM: 0.55 }));
+    const out = readSpaceFurniture(input({ vectors, existing, texts: [text('G-001', 300, 380), text('SECURITY ROOM', 280, 401)], walls: roomWalls(100, 200, 2.6 * M, 3.6 * M) }));
+    const desks = out.pieces.filter((p) => p.kind === 'desk');
+    expect(desks).toHaveLength(1);
+    expect(desks[0].widthM).toBeGreaterThan(3.2);
+    expect(out.fixes.filter((f) => f.subtype === 'task-chair')).toHaveLength(2);
+  });
+
+  it('takes in the sink another reader named a desk when it reads the counter round it', () => {
+    const vectors: MuVector[] = [
+      // the counter along the top wall: its end and front
+      vec([{ x: 150, y: 206 }, { x: 150, y: 206 + 0.6 * M }, { x: 450, y: 206 + 0.6 * M }]),
+      // a sink drawn with polylines: a bowl with chamfered corners and a polygon drain
+      vec([{ x: 205, y: 216 }, { x: 240, y: 216 }, { x: 245, y: 221 }, { x: 245, y: 251 }, { x: 240, y: 256 }, { x: 205, y: 256 }, { x: 200, y: 251 }, { x: 200, y: 221 }], { closed: true }),
+      vec([{ x: 222, y: 233 }, { x: 225, y: 234 }, { x: 226, y: 237 }, { x: 225, y: 240 }, { x: 222, y: 241 }, { x: 219, y: 240 }, { x: 218, y: 237 }, { x: 219, y: 234 }], { closed: true }),
+    ];
+    const existing = [{ kind: 'desk', subtype: 'desk', outline: [{ x: 198, y: 214 }, { x: 247, y: 214 }, { x: 247, y: 258 }, { x: 198, y: 258 }], center: { x: 222, y: 236 }, widthM: 0.49, depthM: 0.44, broad: true }];
+    const out = readSpaceFurniture(input({ vectors, existing, texts: [text('KITCHEN', 280, 420)], walls: roomWalls(100, 200, 3.6 * M, 3.0 * M) }));
+    const counters = out.pieces.filter((p) => p.subtype === 'kitchen-counter');
+    expect(counters).toHaveLength(1);
+    expect(out.removes).toEqual([0]);
+    expect(counters[0].subParts?.some((s) => s.role === 'cutout')).toBe(true);
+  });
+
+  it('corrects a coffee table, a side table with a lamp and a bed that other readers misnamed', () => {
+    const sq = (x: number, y: number, w: number, d: number) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
+    // a living room: a sofa against the top wall, a lamp table beside it, a plain coffee table in front
+    const lamp: MuVector[] = [rect(380, 212, 50, 50)];
+    const ring = (cx: number, cy: number, r: number) => vec(Array.from({ length: 12 }, (_, k) => ({ x: cx + r * Math.cos((k * Math.PI) / 6), y: cy + r * Math.sin((k * Math.PI) / 6) })), { closed: true });
+    lamp.push(ring(405, 237, 12), ring(405, 237, 6));
+    const vectors: MuVector[] = [...lamp, rect(220, 320, 100, 70), rounded(200, 212, 170, 85, 10)];
+    const existing = [
+      { kind: 'sofa', subtype: 'sofa', outline: sq(200, 212, 170, 85), center: { x: 285, y: 254 }, widthM: 1.7, depthM: 0.85 },
+      { kind: 'seat', subtype: 'armchair', outline: sq(380, 212, 50, 50), center: { x: 405, y: 237 }, widthM: 0.5, depthM: 0.5, broad: true },
+      { kind: 'sofa', subtype: 'curved-sofa', outline: sq(220, 320, 100, 70), center: { x: 270, y: 355 }, widthM: 1.0, depthM: 0.7, broad: true },
+    ];
+    const out = readSpaceFurniture(input({ vectors, existing, texts: [text('LIVING ROOM', 230, 470)], walls: roomWalls(100, 200, 4 * M, 3.6 * M) }));
+    const named = (i: number) => out.fixes.find((f) => f.index === i)?.subtype;
+    expect(named(1)).toBe('side-table');
+    expect(named(2)).toBe('coffee-table');
+    // a bedroom: a 2.0 x 1.6 "sofa" with its head to the wall is the bed
+    const bed = [{ kind: 'sofa', subtype: 'sofa', outline: sq(206, 220, 200, 160), center: { x: 306, y: 300 }, widthM: 2.0, depthM: 1.6, broad: true }];
+    const out2 = readSpaceFurniture(input({ vectors: [rect(206, 220, 200, 160)], existing: bed, texts: [text('MASTER BEDROOM', 230, 470)], walls: roomWalls(100, 200, 4 * M, 3.6 * M) }));
+    expect(out2.fixes[0]?.subtype).toBe('double-bed');
+  });
+
+  it('drops a bed or a sofa traced in a washroom (its tiles)', () => {
+    const sq = (x: number, y: number, w: number, d: number) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + d }, { x, y: y + d }];
+    const existing = [{ kind: 'bed', subtype: 'double-bed', outline: sq(120, 220, 140, 150), center: { x: 190, y: 295 }, widthM: 1.5, depthM: 1.4, broad: true }];
+    const out = readSpaceFurniture(input({ vectors: [rect(120, 220, 140, 150)], existing, texts: [text('G-003 TOILET', 150, 380)], walls: roomWalls(100, 200, 1.8 * M, 2.4 * M) }));
+    expect(out.removes).toEqual([0]);
+  });
+});

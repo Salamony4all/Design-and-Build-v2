@@ -1462,6 +1462,9 @@ export function detectFurniture(
         p.kind = f.kind;
         if (f.subtype) p.subtype = f.subtype; else delete p.subtype;
         p.heightM = f.heightM;
+        if (f.room) p.room = f.room;
+        if (f.family) p.family = f.family;
+        if (f.customModel !== undefined) p.customModel = f.customModel;
       }
       if (read.removes.length) {
         const gone = new Set(read.removes);

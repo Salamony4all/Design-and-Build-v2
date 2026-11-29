@@ -884,15 +884,15 @@ export function clusterSymbols(
 const ROOM_PATTERNS: [Exclude<RoomContext, null>, RegExp][] = [
   ['wc', /\b(wc|w\.c\.|toilet|restroom|bath(room)?|ensuite|en-suite|washroom|lavatory|powder\s*room|shower)\b/i],
   // Commercial kitchens are named by their stations; they come before the home kitchen
-  ['commercial-kitchen', /\b((?:commercial|main|hot|cold|central|production|hotel|restaurant|banquet)\s*kitchen|prep(?:aration)?\s*(?:area|room|kitchen|station)|scullery|(?:dish|pot)\s*wash(?:ing)?(?:\s*area)?|bakery|pastry|butcher(?:y)?|cold\s*(?:room|store)|walk[\s-]*in\s*(?:chiller|freezer|cooler)|back\s*of\s*house|\bboh\b|servery|f\s*&\s*b\s*(?:store|prep))\b/i],
+  ['commercial-kitchen', /\b((?:commercial|main|hot|cold|central|production|hotel|restaurant|banquet)\s*kitchen|prep(?:aration)?\s*(?:area|room|kitchen|station)|scullery|(?:dish|pot)\s*wash(?:ing)?(?:\s*area)?|bakery|pastry|butcher(?:y)?|cold\s*(?:room|store)|walk[\s-]*in\s*(?:chiller|freezer|cooler)|back\s*of\s*house|\bboh\b|servery|f\s*&\s*b\s*(?:store|prep)|(?:veg(?:etable)?|meat|fish|poultry|seafood|salad|dessert)\s*prep(?:aration)?|garde[\s-]*manger|chapat(?:i|ti)|oven\s*room|pan\s*wash(?:ing)?)\b/i],
   ['kitchen', /\b(kitchen|pantry|tea\s*point|kitchenette|break\s*room)\b/i],
-  ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|bar)\b/i],
+  ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|bar|mess(?:\s*hall)?)\b/i],
   ['bedroom', /\b(bed\s*room|master\s*bed|guest\s*room|suite\s*\d*|dormitory|dressing|walk[\s-]*in\s*robe|\bwir\b)\b/i],
   ['meeting', /\b(meeting|board\s*room|conference|huddle|seminar)\b/i],
   ['retail', /\b(duty[\s-]*free|boutique|retail|kiosk|merchandise|souvenir|concession|perfume|cosmetic)\b/i],
   ['reception', /\b(reception|lobby|foyer|concierge|check[\s-]*in)\b/i],
-  ['lounge', /\b(lounge|living|sitting|breakout|waiting)\b/i],
-  ['office', /\b(office|work\s*(?:area|space)|workspace|studio|open\s*plan|open\s*office|workstations?|hot[\s-]*desk(?:ing)?|co[\s-]*working|admin(?:istration)?|staff\s*area|manager|executive|director|focus\s*room|quiet\s*room)\b/i],
+  ['lounge', /\b(lounge|living|sitting|breakout|waiting|majlis|common\s*room|family\s*(?:room|hall|living)|tv\s*room|day\s*room)\b/i],
+  ['office', /\b(office|work\s*(?:area|space)|workspace|studio|open\s*plan|open\s*office|workstations?|hot[\s-]*desk(?:ing)?|co[\s-]*working|admin(?:istration)?|staff\s*area|manager|executive|director|focus\s*room|quiet\s*room|security\s*(?:room|post|cabin|booth|control)|guard\s*(?:room|house|post|cabin|booth)|control\s*room|cctv|secretar(?:y|iat))\b/i],
   ['storage', /\b(store|storage|closet|wardrobe|utility|archive|robe)\b/i],
 ];
 

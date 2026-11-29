@@ -83,7 +83,17 @@ export interface SpacePiece {
 }
 
 /** A correction to a piece another reader found (index into `existing`). */
-export interface SpaceFix { index: number; kind: Kind; subtype?: FurnitureSubtype; heightM: number }
+export interface SpaceFix {
+  index: number;
+  kind: Kind;
+  subtype?: FurnitureSubtype;
+  heightM: number;
+  /** The room it stands in, when this stage named it from the room. */
+  room?: Room;
+  family?: Family;
+  /** Built to its own outline (or not: a catalogue piece). */
+  customModel?: boolean;
+}
 
 export interface SpaceReadResult {
   spaces: ReadSpace[];
@@ -106,7 +116,7 @@ export interface SpaceInput {
   skipLayer?: (layer: string) => boolean;
   existing?: readonly SpaceExisting[];
   /** Audit hook: every rectangle and symbol traced in a space. */
-  debug?: (space: ReadSpace, rects: { wM: number; dM: number; center: Vec2; wallShare: number; detailM: number; seats: number }[], symbols: { wM: number; dM: number; center: Vec2; curveShare: number; n: number }[]) => void;
+  debug?: (space: ReadSpace, rects: { wM: number; dM: number; center: Vec2; wallShare: number; detailM: number; seats: number; run?: boolean; claimedFront?: boolean }[], symbols: { wM: number; dM: number; center: Vec2; curveShare: number; bendShare: number; n: number }[]) => void;
 }
 
 export const SPACE_DEFAULTS = {
@@ -124,7 +134,7 @@ export const SPACE_DEFAULTS = {
 
 const WORKSTATION_RE = /\b(work\s*stations?|open\s*(?:plan|office)|work\s*(?:area|space|zone)|workspace|hot[\s-]*desk(?:ing)?|co[\s-]*working|staff\s*area|desking|cubicles?)\b/i;
 /** Rooms whose furniture this stage reads. */
-const READ_ROOMS = new Set<Room>(['office', 'meeting', 'kitchen', 'commercial-kitchen', 'dining', 'reception', 'lounge', 'bedroom']);
+const READ_ROOMS = new Set<Room>(['office', 'meeting', 'kitchen', 'commercial-kitchen', 'dining', 'reception', 'lounge', 'bedroom', 'wc']);
 
 // ---------------------------------------------------------------- geometry helpers
 
@@ -259,6 +269,120 @@ class UnionFind {
 }
 
 // ---------------------------------------------------------------- 1. spaces
+
+/**
+ * Walls with no section marks where the drawing marks its walls: when most walls are
+ * hatched or filled in section, a short one drawn as two bare lines is a piece of furniture
+ * the wall reader took for a wall (a breakfast bar, a counter's end panel).
+ */
+export function unmarkedWalls(walls: readonly SpaceWall[], vectors: readonly MuVector[], mPerPt: number): Set<SpaceWall> {
+  const out = new Set<SpaceWall>();
+  const pt = (m: number) => m / mPerPt;
+  const thick = walls.filter((w) => (w.t ?? 0) * mPerPt >= 0.12 && dist(w.a, w.b) * mPerPt >= 0.2);
+  if (thick.length < 6) return out;
+  // section marks: hatch strokes across the page's axes (long enough to cross a wall), and solid fills
+  const cell = pt(1);
+  const grid = new Map<string, { p: Vec2; len: number }[]>();
+  const put = (p: Vec2, len: number) => { const k = `${Math.floor(p.x / cell)},${Math.floor(p.y / cell)}`; (grid.get(k) ?? grid.set(k, []).get(k)!).push({ p, len }); };
+  for (const v of vectors) {
+    if (v.sourceRootId) continue;
+    const b = v.bounds;
+    if (Math.max(b[2] - b[0], b[3] - b[1]) > pt(1.5)) continue;
+    if (v.operation === 'fill-path') { put({ x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2 }, Infinity); continue; }
+    if (v.operation !== 'stroke-path') continue;
+    let last: Vec2 | null = null;
+    for (const c of v.commands as Array<Record<string, any>>) {
+      if (c.op === 'M') last = { x: c.x, y: c.y };
+      else if (c.op === 'L' && last) {
+        const dx = c.x - last.x, dy = c.y - last.y, L = Math.hypot(dx, dy);
+        if (L > 0 && L <= pt(0.6) && Math.abs(Math.abs(dx) - Math.abs(dy)) <= L * 0.45) put({ x: (c.x + last.x) / 2, y: (c.y + last.y) / 2 }, L);
+        last = { x: c.x, y: c.y };
+      } else if (c.op === 'C') last = { x: c.p3.x, y: c.p3.y };
+    }
+  }
+  const marks = (w: SpaceWall) => {
+    const L = dist(w.a, w.b);
+    const ux = (w.b.x - w.a.x) / L, uy = (w.b.y - w.a.y) / L, half = (w.t ?? 0) / 2;
+    // a long wall is judged away from its ends (another wall's hatch reaches into them)
+    const end = L >= 8 * half ? 2 * half : 0;
+    const x0 = Math.min(w.a.x, w.b.x) - half, x1 = Math.max(w.a.x, w.b.x) + half, y0 = Math.min(w.a.y, w.b.y) - half, y1 = Math.max(w.a.y, w.b.y) + half;
+    let n = 0;
+    for (let gx = Math.floor(x0 / cell); gx <= Math.floor(x1 / cell); gx++) for (let gy = Math.floor(y0 / cell); gy <= Math.floor(y1 / cell); gy++) {
+      for (const { p, len } of grid.get(`${gx},${gy}`) ?? []) {
+        if (len < Math.max(pt(0.05), half)) continue; // a hatch line crosses the wall; a burner's polygon does not
+        const u = (p.x - w.a.x) * ux + (p.y - w.a.y) * uy, v = (p.x - w.a.x) * -uy + (p.y - w.a.y) * ux;
+        if (u >= end && u <= L - end && Math.abs(v) <= half * 0.9) n++;
+      }
+    }
+    return n;
+  };
+  const marked = thick.map((w) => marks(w));
+  // (by length: the drawing's walls are long, what was taken for walls is short)
+  let all = 0, withMarks = 0;
+  thick.forEach((w, k) => { const L = dist(w.a, w.b); all += L; if (marked[k] > 0) withMarks += L; });
+  if (withMarks < all * 0.7) return out;
+  // (a stretch of glazing in a wall's line is no furniture: it continues a marked wall)
+  const markedWalls = thick.filter((w, k) => marked[k] > 0 && dist(w.a, w.b) * mPerPt >= 0.6);
+  const continuesWall = (w: SpaceWall) => {
+    const L = dist(w.a, w.b), ux = (w.b.x - w.a.x) / L, uy = (w.b.y - w.a.y) / L;
+    return markedWalls.some((o) => {
+      const Lo = dist(o.a, o.b), ox = (o.b.x - o.a.x) / Lo, oy = (o.b.y - o.a.y) / Lo;
+      if (Math.abs(ux * oy - uy * ox) > 0.05) return false;
+      if (Math.abs((o.a.x - w.a.x) * -uy + (o.a.y - w.a.y) * ux) > Math.max(w.t ?? 0, o.t ?? 0) / 2) return false;
+      const along = [o.a, o.b].map((q) => (q.x - w.a.x) * ux + (q.y - w.a.y) * uy);
+      const gap = Math.max(Math.min(...along) - L, -Math.max(...along), 0);
+      return gap * mPerPt <= 1.5;
+    });
+  };
+  thick.forEach((w, k) => { if (marked[k] === 0 && dist(w.a, w.b) * mPerPt <= 4 && !continuesWall(w)) out.add(w); });
+  return out;
+}
+
+/** A space's room: its name's, or a guest room's when the name is just ROOM (G-001 ROOM, ROOM 12). */
+export function roomOfSpace(text: string): RoomContext {
+  const room = roomOfLabel(text);
+  if (room) return room;
+  const core = text
+    .replace(/\b\d{3,5}\s*[x\u00d7]\s*\d{3,5}\b/gi, ' ')
+    .replace(/\b[a-z]{0,3}[-.]?\d{1,4}[a-z]?\b/gi, ' ')
+    .replace(/[^a-z ]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /^(?:guest |hotel )?room$/i.test(core) ? 'bedroom' : null;
+}
+
+/**
+ * Walls the wall reader made from furniture: a short run of two close lines (a sink's, a
+ * fridge's or a counter end's double line, under 7.5 cm apart), and a short thick block
+ * that continues no wall of its thickness (a hob's burner grid). Spaces are found without
+ * them, so the furniture they stand on stays in its space.
+ */
+export function furnitureMadeWalls(walls: readonly SpaceWall[], mPerPt: number): Set<SpaceWall> {
+  const out = new Set<SpaceWall>();
+  const len = (w: SpaceWall) => dist(w.a, w.b);
+  for (const w of walls) {
+    const L = len(w) * mPerPt, t = (w.t ?? 0) * mPerPt;
+    if (!(t > 0)) continue;
+    if (t < 0.075 && L < 1.6) { out.add(w); continue; }
+    if (!(t >= 0.15 && L < 1.0 && L < 2.2 * t)) continue;
+    // a nib of a wall lies on the line of a longer wall as thick (a row of such blocks, as a
+    // dashed boundary line beside a wall face makes, protects none of them)
+    const ux = (w.b.x - w.a.x) / (len(w) || 1), uy = (w.b.y - w.a.y) / (len(w) || 1);
+    const nib = walls.some((o) => {
+      if (o === w || !o.t || Math.abs(o.t - (w.t ?? 0)) > 0.3 * (w.t ?? 0) || len(o) * mPerPt < 1.0) return false;
+      const ox = (o.b.x - o.a.x) / (len(o) || 1), oy = (o.b.y - o.a.y) / (len(o) || 1);
+      if (Math.abs(ux * oy - uy * ox) > 0.05) return false;
+      const off = Math.abs((o.a.x - w.a.x) * -uy + (o.a.y - w.a.y) * ux);
+      if (off > (w.t ?? 0) / 2) return false;
+      const along = [o.a, o.b].map((p) => (p.x - w.a.x) * ux + (p.y - w.a.y) * uy);
+      const lo = Math.min(...along), hi = Math.max(...along);
+      const gap = Math.max(lo - len(w), -hi, 0);
+      return gap * mPerPt <= 2.5;
+    });
+    if (!nib) out.add(w);
+  }
+  return out;
+}
 
 interface Phrase { text: string; at: Vec2; h: number }
 
@@ -398,7 +522,8 @@ function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; works
     }
     heap[cost] = undefined as never;
   }
-  // Grow each space back to its walls (the closing took a band off every wall face).
+  // Grow each space back to its walls (the closing took a band off every wall face), into
+  // the corners too (diagonal steps).
   let frontier: number[] = [];
   for (let k = 0; k < N; k++) if (owner[k] >= 0) frontier.push(k);
   const growSteps = Math.ceil(pt(cfg.closeM) / cell) + 1;
@@ -406,7 +531,7 @@ function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; works
     const next: number[] = [];
     for (const k of frontier) {
       const i = k % W, j = (k / W) | 0;
-      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         const ni = i + di, nj = j + dj;
         if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
         const nk = nj * W + ni;
@@ -503,11 +628,64 @@ function textureLines(ink: readonly Ink[], pt: (m: number) => number): Set<numbe
  * A counter or a run of cabinets is often drawn as one line along a wall, its ends left
  * to the walls it runs into: the strip between that line and the wall face.
  */
-function wallRuns(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m: number) => number, minDepthM: number, maxDepthM: number): { quad: Vec2[]; front: number; face: number }[] {
-  const out: { quad: Vec2[]; front: number; face: number }[] = [];
+function wallRuns(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m: number) => number, minDepthM: number, maxDepthM: number): { quad: Vec2[]; front: number; ids: number[]; face: number }[] {
+  const out: { quad: Vec2[]; front: number; ids: number[]; face: number }[] = [];
   const faces = ink.map((s, i) => ({ s, i })).filter((x) => x.s.wall && (x.s.wallLen ?? 0) >= pt(1.2));
+  // the pieces of one line drawn in parts (a counter's front broken round a hob or a sink) join first
+  type Line = { a: Vec2; b: Vec2; len: number; ids: number[]; claimed: boolean; dashed: boolean };
+  const segs: { i: number; key: number; off: number; lo: number; hi: number; ux: number; uy: number }[] = [];
   ink.forEach((s, i) => {
-    if (!usable(i) || s.wall || s.curve || s.len < pt(0.6)) return;
+    if (!usable(i) || s.wall || s.curve || s.len < pt(0.05)) return;
+    let a = (Math.atan2(s.b.y - s.a.y, s.b.x - s.a.x) * 180) / Math.PI;
+    a = ((a % 180) + 180) % 180;
+    const key = Math.round(a) % 180;
+    const th = (key * Math.PI) / 180, ux = Math.cos(th), uy = Math.sin(th);
+    const pa = s.a.x * ux + s.a.y * uy, pb = s.b.x * ux + s.b.y * uy;
+    segs.push({ i, key, off: ((s.a.x + s.b.x) / 2) * -uy + ((s.a.y + s.b.y) / 2) * ux, lo: Math.min(pa, pb), hi: Math.max(pa, pb), ux, uy });
+  });
+  segs.sort((p, q) => p.key - q.key || p.off - q.off || p.lo - q.lo);
+  const lines: Line[] = [];
+  let cur: (typeof segs)[number][] = [];
+  const flush = () => {
+    if (!cur.length) return;
+    // runs along the line, joined across gaps up to 3 cm
+    const byLo = [...cur].sort((p, q) => p.lo - q.lo);
+    let g = [byLo[0]], hi = byLo[0].hi;
+    const emit = () => {
+      const lo = Math.min(...g.map((x) => x.lo)), off = g.reduce((t, x) => t + x.off, 0) / g.length, { ux, uy } = g[0];
+      const P = (t: number): Vec2 => ({ x: t * ux - off * uy, y: t * uy + off * ux });
+      lines.push({ a: P(lo), b: P(hi), len: hi - lo, ids: g.map((x) => x.i), claimed: g.some((x) => ink[x.i].claimed), dashed: g.every((x) => ink[x.i].dashed) });
+    };
+    for (const x of byLo.slice(1)) {
+      if (x.lo <= hi + pt(0.03)) { g.push(x); hi = Math.max(hi, x.hi); } else { emit(); g = [x]; hi = x.hi; }
+    }
+    emit();
+    cur = [];
+  };
+  for (const x of segs) {
+    const last = cur[cur.length - 1];
+    if (last && (x.key !== last.key || x.off - cur[0].off > pt(0.01))) flush();
+    cur.push(x);
+  }
+  flush();
+  // a hatch line (many lines side by side, close together) is no counter's front
+  const hatch = (s: Line) => {
+    const ux = (s.b.x - s.a.x) / s.len, uy = (s.b.y - s.a.y) / s.len;
+    const off = (p: Vec2) => p.x * -uy + p.y * ux, along = (p: Vec2) => p.x * ux + p.y * uy;
+    const o = off(s.a), lo = Math.min(along(s.a), along(s.b)), hi = Math.max(along(s.a), along(s.b));
+    let n = 0;
+    for (const t of lines) {
+      if (t === s || t.len < pt(0.2)) continue;
+      const tx = (t.b.x - t.a.x) / t.len, ty = (t.b.y - t.a.y) / t.len;
+      if (Math.abs(ux * ty - uy * tx) > 0.02 || Math.abs(off(t.a) - o) > pt(0.4) || Math.abs(off(t.a) - o) < pt(0.01)) continue;
+      const tl = Math.min(along(t.a), along(t.b)), th = Math.max(along(t.a), along(t.b));
+      if (Math.min(hi, th) - Math.max(lo, tl) >= (hi - lo) * 0.3) n++;
+      if (n >= 4) return true;
+    }
+    return false;
+  };
+  lines.forEach((s, li) => {
+    if (s.len < pt(0.6) || hatch(s)) return;
     const ux = (s.b.x - s.a.x) / s.len, uy = (s.b.y - s.a.y) / s.len;
     for (const { s: f, i: fi } of faces) {
       const fx = (f.b.x - f.a.x) / f.len, fy = (f.b.y - f.a.y) / f.len;
@@ -525,7 +703,7 @@ function wallRuns(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m: n
       if (hi - lo < s.len * 0.25) continue;
       const pa = { x: s.a.x - da * nx, y: s.a.y - da * ny };
       const pb = { x: s.b.x - db * nx, y: s.b.y - db * ny };
-      out.push({ quad: [s.a, s.b, pb, pa], front: i, face: fi });
+      out.push({ quad: [s.a, s.b, pb, pa], front: li, ids: s.ids, face: fi });
     }
   });
   return out;
@@ -543,6 +721,8 @@ interface Rect {
   wallShare: number;
   /** Ink ids drawing its sides. */
   sideInk: Set<number>;
+  /** How much of its least drawn side is drawn. */
+  minCover: number;
 }
 
 /** Rectangles whose four sides are drawn, in each main direction of the space's lines. */
@@ -661,6 +841,7 @@ function findRects(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m: 
             if (top.c < cfg.sideCover || bot.c < cfg.sideCover) continue;
             if (Math.max(top.c, bot.c) < 0.85) continue;
             const left = best(Vl, sides[p], lo, hi, false), right = best(Vl, sides[q], lo, hi, false);
+            const minCover = Math.min(top.c, bot.c, left.c, right.c);
             const toPage = (u: number, v: number): Vec2 => ({ x: u * cos - v * sin, y: u * sin + v * cos });
             const corners = [toPage(sides[p], lo), toPage(sides[q], lo), toPage(sides[q], hi), toPage(sides[p], hi)];
             const sideInk = new Set<number>();
@@ -677,6 +858,7 @@ function findRects(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m: 
               angle: long ? th : th + Math.PI / 2,
               wallShare: allLen > 0 ? wallLen / allLen : 0,
               sideInk,
+              minCover,
             });
             if (out.length > 4000) return out;
           }
@@ -693,6 +875,8 @@ interface Symbol {
   center: Vec2;
   w: number; d: number; angle: number;
   curveShare: number;
+  /** Share of its straight ink running neither along nor across it: a curve drawn as a polyline. */
+  bendShare: number;
   inkLen: number;
 }
 
@@ -735,7 +919,15 @@ function findSymbols(ink: readonly Ink[], usable: (i: number) => boolean, pt: (m
     const hull = convexHull(pts);
     const box = minBox(hull);
     if (box.w < pt(0.15) || box.w > pt(3)) continue;
-    out.push({ ids: members, hull, center: box.c, w: box.w, d: box.d, angle: box.angle, curveShare: len > 0 ? curve / len : 0, inkLen: len });
+    const ca = Math.cos(box.angle), sa = Math.sin(box.angle);
+    let bent = 0;
+    for (const i of members) {
+      const g = ink[i];
+      if (g.curve || g.len <= 0) continue;
+      const dx = (g.b.x - g.a.x) / g.len, dy = (g.b.y - g.a.y) / g.len;
+      if (Math.min(Math.abs(dx * ca + dy * sa), Math.abs(-dx * sa + dy * ca)) > 0.17) bent += g.len;
+    }
+    out.push({ ids: members, hull, center: box.c, w: box.w, d: box.d, angle: box.angle, curveShare: len > 0 ? curve / len : 0, bendShare: len > 0 ? bent / len : 0, inkLen: len });
   }
   return out;
 }
@@ -747,6 +939,8 @@ interface Cand {
   gridSpan?: number;
   /** Share of its sides drawn by pieces other readers found (the gap between a sofa's back and the wall). */
   othersShare?: number;
+  /** The same, not counting small pieces a counter may take in (a sink read as a stool). */
+  hardShare?: number;
   outline: Vec2[];
   center: Vec2;
   wM: number; dM: number; angle: number;
@@ -758,6 +952,8 @@ interface Cand {
   /** Ink drawn inside it that is not its outline (monitors, keyboards, sink bowls), metres. */
   detailM: number;
   curvedDetail: boolean;
+  /** Short straight ink inside it running neither along nor across it: rounded detail drawn as a polyline (a bowl, a burner). */
+  bentDetail?: boolean;
   /** Lines across it from side to side (cabinet doors, wardrobe bays). */
   divisions?: number;
   /** Where those lines cross its long axis (page points along it). */
@@ -772,6 +968,12 @@ interface Cand {
   texInside?: number;
   /** Its front line was claimed by another reader (a door's jamb): it counts only with a sink or hob in it. */
   claimedFront?: boolean;
+  /** Drawn as one line along a wall: the way from the wall to that line (unit vector). */
+  openSide?: Vec2;
+  /** A side is drawn only in part (the leg of an L or U counter, open where the other leg meets it): counters only. */
+  loose?: boolean;
+  /** Its outline is drawn mostly dashed (something overhead, a zone): not a top or a counter. */
+  dashedOutline?: boolean;
 }
 
 const HEIGHT: Record<string, number> = { seat: 0.45, sofa: 0.45, table: 0.74, 'side-table': 0.5, desk: 0.75, bed: 0.5, storage: 0.9, equipment: 0.9, joinery: 0.9 };
@@ -785,7 +987,7 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
   const existing = input.existing ?? [];
 
   const phrases = spaceLabels(input.texts, input.within)
-    .map((p) => ({ ...p, room: roomOfLabel(p.text), workstations: WORKSTATION_RE.test(p.text) }))
+    .map((p) => ({ ...p, room: roomOfSpace(p.text), workstations: WORKSTATION_RE.test(p.text) }))
     .filter((p): p is Phrase & { room: Room; workstations: boolean } => p.room !== null);
   if (!phrases.length) return { ...none, ms: Date.now() - t0 };
   let within = input.within ?? null;
@@ -796,11 +998,64 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
     within = [x0, y0, x1, y1];
   }
   if (input.walls.length < 3) return { ...none, ms: Date.now() - t0 };
-  const { spaces, raster } = mapSpaces(phrases, input.walls, within, pt, cfg);
+  const madeOfFurniture = furnitureMadeWalls(input.walls, mPerPt);
+  for (const w of unmarkedWalls(input.walls, input.vectors, mPerPt)) madeOfFurniture.add(w);
+  const walls = input.walls.filter((w) => !madeOfFurniture.has(w));
+  const { spaces, raster } = mapSpaces(phrases, walls, within, pt, cfg);
+
+  // Where two named spaces share an open plan (a kitchen open to its living room), what
+  // stands on the line between them belongs to both: each space also reads a metre of its
+  // neighbour's floor (a bar between the kitchen and the sofa is read whole by either).
+  const { W: RW, H: RH, owner: rOwner } = raster;
+  const nearA = new Int16Array(RW * RH).fill(-1), nearB = new Int16Array(RW * RH).fill(-1);
+  {
+    const K = Math.max(1, Math.round(pt(1.0) / raster.cell));
+    const seen = new Int32Array(RW * RH).fill(-1);
+    const bySpace = new Map<number, number[]>();
+    for (let k = 0; k < RW * RH; k++) {
+      const o = rOwner[k];
+      if (o < 0) continue;
+      const i = k % RW, j = (k / RW) | 0;
+      // a cell of o at an open border with another space
+      if ((i > 0 && rOwner[k - 1] >= 0 && rOwner[k - 1] !== o) || (i < RW - 1 && rOwner[k + 1] >= 0 && rOwner[k + 1] !== o)
+        || (j > 0 && rOwner[k - RW] >= 0 && rOwner[k - RW] !== o) || (j < RH - 1 && rOwner[k + RW] >= 0 && rOwner[k + RW] !== o)) {
+        (bySpace.get(o) ?? bySpace.set(o, []).get(o)!).push(k);
+      }
+    }
+    for (const [o, border] of bySpace) {
+      if (!READ_ROOMS.has(spaces[o].room)) continue;
+      let frontier = border;
+      for (const k of frontier) seen[k] = o;
+      for (let step = 0; step < K && frontier.length; step++) {
+        const next: number[] = [];
+        for (const k of frontier) {
+          const i = k % RW, j = (k / RW) | 0;
+          for (const nk of [i > 0 ? k - 1 : -1, i < RW - 1 ? k + 1 : -1, j > 0 ? k - RW : -1, j < RH - 1 ? k + RW : -1]) {
+            if (nk < 0 || seen[nk] === o || rOwner[nk] < 0 || rOwner[nk] === o) continue;
+            seen[nk] = o;
+            if (nearA[nk] < 0) nearA[nk] = o; else if (nearA[nk] !== o && nearB[nk] < 0) nearB[nk] = o;
+            next.push(nk);
+          }
+        }
+        frontier = next;
+      }
+    }
+  }
+  const nearOwners = (p: Vec2): number[] => {
+    const i = Math.floor((p.x - raster.x0) / raster.cell), j = Math.floor((p.y - raster.y0) / raster.cell);
+    if (i < 0 || j < 0 || i >= RW || j >= RH) return [];
+    const k = j * RW + i;
+    return [nearA[k], nearB[k]].filter((o) => o >= 0);
+  };
 
   // Linework by space.
   const inkBySpace = new Map<number, Ink[]>();
-  const add = (o: number, s: Ink) => { if (o >= 0) (inkBySpace.get(o) ?? inkBySpace.set(o, []).get(o)!).push(s); };
+  const addOne = (o: number, s: Ink) => { if (o >= 0) (inkBySpace.get(o) ?? inkBySpace.set(o, []).get(o)!).push(s); };
+  const add = (o: number, s: Ink) => {
+    addOne(o, s);
+    if (s.wall) return;
+    for (const n of nearOwners({ x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 })) if (n !== o) addOne(n, s);
+  };
   const maxSpan = pt(8);
   for (const v of input.vectors) {
     if (v.sourceRootId || v.operation !== 'stroke-path') continue;
@@ -812,13 +1067,28 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
     for (const s of vectorSegments(v)) {
       const len = dist(s.a, s.b);
       if (len < pt(0.004)) continue;
+      const mk = (a: Vec2, b: Vec2): Ink => ({ a, b, len: dist(a, b), curve: s.curve, wall: false, vid: v.id, layer: v.layer ?? '', dashed: !!(v.dashes && v.dashes.length), ...(claimed ? { claimed: true } : {}) });
       const o = ownerAt(raster, { x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 });
-      if (o < 0 || !READ_ROOMS.has(spaces[o].room)) continue;
-      add(o, { a: s.a, b: s.b, len, curve: s.curve, wall: false, vid: v.id, layer: v.layer ?? '', dashed: !!(v.dashes && v.dashes.length), ...(claimed ? { claimed: true } : {}) });
+      const whole = o >= 0 && ownerAt(raster, s.a) === o && ownerAt(raster, s.b) === o;
+      if (whole || len < pt(0.6)) {
+        if (o < 0 || !READ_ROOMS.has(spaces[o].room)) continue;
+        add(o, mk(s.a, s.b));
+        continue;
+      }
+      // A long line that runs on past a wall (a counter's back along a wall and on along a
+      // window) or out of its space: each part goes to the space it lies in.
+      const k = Math.ceil(len / pt(0.5));
+      for (let j = 0; j < k; j++) {
+        const pa = { x: s.a.x + ((s.b.x - s.a.x) * j) / k, y: s.a.y + ((s.b.y - s.a.y) * j) / k };
+        const pb = { x: s.a.x + ((s.b.x - s.a.x) * (j + 1)) / k, y: s.a.y + ((s.b.y - s.a.y) * (j + 1)) / k };
+        const oj = ownerAt(raster, { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 });
+        if (oj < 0 || !READ_ROOMS.has(spaces[oj].room)) continue;
+        add(oj, mk(pa, pb));
+      }
     }
   }
   // Wall faces close what stands against a wall (a counter, a run of cabinets).
-  for (const w of input.walls) {
+  for (const w of walls) {
     const L = dist(w.a, w.b);
     if (L < pt(0.3)) continue;
     const half = (w.t && w.t > 0 ? w.t : pt(0.12)) / 2;
@@ -850,15 +1120,17 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
     const space = spaces[o];
     const tex = textureLines(ink, pt);
     const usable = (i: number) => !tex.has(i) && !ink[i].claimed;
-    const rects = findRects(ink, usable, pt, cfg);
+    // (where counters are read, a leg of an L or U counter is open where the other leg meets it)
+    const counterSpace = space.room === 'kitchen' || space.room === 'commercial-kitchen' || space.room === 'dining' || space.room === 'lounge';
+    const rects = findRects(ink, usable, pt, counterSpace ? { ...cfg, sideCover: Math.min(cfg.sideCover, 0.7) } : cfg);
     // A chair pushed against a table or desk touches its edge: the outlines of
     // table- and desk-sized rectangles do not join the strokes of what stands at them.
     const topSides = new Set<number>();
-    for (const r of rects) if (r.w * mPerPt >= 0.9 && r.d * mPerPt >= 0.45 && r.wallShare < 0.5) for (const i of r.sideInk) topSides.add(i);
+    for (const r of rects) if (r.minCover >= cfg.sideCover && r.w * mPerPt >= 0.9 && r.d * mPerPt >= 0.45 && r.wallShare < 0.5) for (const i of r.sideInk) topSides.add(i);
     const symbols = findSymbols(ink, (i) => usable(i) && !topSides.has(i), pt);
     const cands: Cand[] = [];
     const inkInside = (outline: Vec2[], own: Set<number>, angle?: number, wPt?: number, dPt?: number) => {
-      let m = 0, curved = false, divisions = 0, diagonals = 0, dashedAlong = false;
+      let m = 0, curved = false, divisions = 0, diagonals = 0, dashedAlong = false, bentLen = 0;
       const divisionAt: number[] = [];
       const ux = Math.cos(angle ?? 0), uy = Math.sin(angle ?? 0);
       ink.forEach((s, i) => {
@@ -873,6 +1145,7 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
           if (s.curve) { curved = true; return; }
           if (angle === undefined || !wPt || !dPt) return;
           const sin = Math.abs(((s.b.x - s.a.x) * uy - (s.b.y - s.a.y) * ux) / s.len);
+          if (sin > 0.17 && sin < 0.985 && s.len <= pt(0.2)) bentLen += s.len;
           if (sin > 0.97 && s.len >= dPt * 0.7) { divisions++; divisionAt.push(((s.a.x + s.b.x) / 2) * ux + ((s.a.y + s.b.y) / 2) * uy); }
           else if (sin > 0.3 && sin < 0.95 && s.len >= dPt * 0.4) diagonals++;
           else if (sin < 0.05 && s.dashed && s.len >= wPt * 0.4) dashedAlong = true;
@@ -880,16 +1153,25 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
       });
       // a text inside: a number written there is a dimension or a tag, not furniture
       const numbered = input.texts.some((t) => /^[\d\s'".,\-\/]+$/.test(t.text.trim()) && pointInPolygon({ x: t.x + t.w / 2, y: t.y + t.h / 2 }, outline));
-      return { m: m * mPerPt, curved, divisions, diagonals, dashedAlong, numbered, divisionAt };
+      return { m: m * mPerPt, curved, bent: bentLen * mPerPt >= 0.15, divisions, diagonals, dashedAlong, numbered, divisionAt };
     };
     // ink that draws a piece another reader found
     const othersInk = new Set<string>();
     for (const e of existing) if (e.vectorIds) for (const id of e.vectorIds) othersInk.add(id);
-    const drawnByOthers = (ids: Iterable<number>) => {
+    // (not counting what a counter may take in: a sink or hob read as something small, a piece of counter)
+    const SOFT = new Set(['desk', 'seat', 'table', 'side-table', 'sanitary', 'equipment', 'unknown', 'storage', 'joinery']);
+    const hardInk = new Set<string>();
+    for (const e of existing) {
+      const soft = (SOFT.has(e.kind) && Math.max(e.widthM, e.depthM) <= 1.3 && e.subtype !== 'wc' && e.subtype !== 'bathtub') || e.subtype === 'kitchen-counter';
+      if (!soft && e.vectorIds) for (const id of e.vectorIds) hardInk.add(id);
+    }
+    const drawnBy = (set: Set<string>) => (ids: Iterable<number>) => {
       let mine = 0, theirs = 0;
-      for (const i of ids) { const g = ink[i]; if (!g || g.wall) continue; if (othersInk.has(g.vid)) theirs += g.len; else mine += g.len; }
+      for (const i of ids) { const g = ink[i]; if (!g || g.wall) continue; if (set.has(g.vid)) theirs += g.len; else mine += g.len; }
       return theirs / Math.max(mine + theirs, 1e-6);
     };
+    const drawnByOthers = drawnBy(othersInk);
+    const drawnByHard = drawnBy(hardInk);
     // texture drawn inside a rectangle: how much of it the grid spans
     const texCount = (corners: Vec2[]) => {
       let n = 0;
@@ -917,32 +1199,36 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
       cands.push({
         outline: r.corners, center: r.center, wM: r.w * mPerPt, dM: r.d * mPerPt, angle: r.angle,
         areaM2: r.w * r.d * mPerPt * mPerPt, wallShare: r.wallShare, ids: [...r.sideInk], rect: true, round: false,
-        detailM: det.m, curvedDetail: det.curved, gridSpan: gridSpan(r.corners, r.w, r.d, r.angle), othersShare: drawnByOthers(r.sideInk),
+        ...(r.minCover < cfg.sideCover ? { loose: true } : {}),
+        ...((() => { let d = 0, all = 0; for (const i of r.sideInk) { const g = ink[i]; if (!g || g.wall) continue; all += g.len; if (g.dashed) d += g.len; } return all > 0 && d >= all * 0.5; })() ? { dashedOutline: true } : {}),
+        detailM: det.m, curvedDetail: det.curved, bentDetail: det.bent, gridSpan: gridSpan(r.corners, r.w, r.d, r.angle), othersShare: drawnByOthers(r.sideInk), hardShare: drawnByHard(r.sideInk),
         divisions: det.divisions, divisionAt: det.divisionAt, diagonals: det.diagonals, dashedAlong: det.dashedAlong, numbered: det.numbered, texInside: texCount(r.corners),
       });
     }
-    if (space.room === 'kitchen' || space.room === 'commercial-kitchen') {
+    if (space.room === 'kitchen' || space.room === 'commercial-kitchen' || space.room === 'dining' || space.room === 'lounge' || space.room === 'office' || space.room === 'bedroom') {
       // join runs found on several face pieces of one wall into one strip per front line
       // (a front line another reader claimed, say as a door's jamb, may still be a counter's)
-      const runs = wallRuns(ink, (i) => !tex.has(i), pt, 0.45, space.room === 'kitchen' ? 0.8 : 1.0);
+      const runs = wallRuns(ink, (i) => !tex.has(i), pt, 0.45, space.room === 'commercial-kitchen' ? 1.0 : 0.8);
       // a front line between two walls is the counter's on the nearer side (the far side is the walkway)
-      const byFront = new Map<number, Vec2[]>();
+      const byFront = new Map<number, { quad: Vec2[]; ids: number[] }>();
       const depthOf = (q: Vec2[]) => dist(q[0], q[3]);
       for (const r of runs) {
         const q = byFront.get(r.front);
-        if (!q || depthOf(r.quad) < depthOf(q) - pt(0.02)) byFront.set(r.front, r.quad);
+        if (!q || depthOf(r.quad) < depthOf(q.quad) - pt(0.02)) byFront.set(r.front, { quad: r.quad, ids: r.ids });
       }
-      for (const [front, quad] of byFront) {
+      for (const { quad, ids: frontIds } of byFront.values()) {
         const hull = convexHull(quad);
         const box = minBox(hull);
-        const own = new Set([front]);
+        const own = new Set(frontIds);
         const det = inkInside(quad, own, box.angle, box.w, box.d);
         cands.push({
           outline: quad, center: box.c, wM: box.w * mPerPt, dM: box.d * mPerPt, angle: box.angle,
-          areaM2: polygonArea(quad) * mPerPt * mPerPt, wallShare: 0.5, ids: [front], rect: true, round: false,
-          detailM: det.m, curvedDetail: det.curved, othersShare: drawnByOthers([front]),
+          areaM2: polygonArea(quad) * mPerPt * mPerPt, wallShare: 0.5, ids: frontIds, rect: true, round: false,
+          detailM: det.m, curvedDetail: det.curved, bentDetail: det.bent, othersShare: drawnByOthers(frontIds), hardShare: drawnByHard(frontIds),
           divisions: det.divisions, divisionAt: det.divisionAt, diagonals: det.diagonals, dashedAlong: det.dashedAlong, numbered: det.numbered,
-          ...(ink[front].claimed ? { claimedFront: true } : {}),
+          ...(frontIds.reduce((t, i) => t + (ink[i].claimed ? ink[i].len : 0), 0) >= 0.5 * frontIds.reduce((t, i) => t + ink[i].len, 0) ? { claimedFront: true } : {}),
+          ...(frontIds.every((i) => ink[i].dashed) ? { dashedOutline: true } : {}),
+          openSide: (() => { const d = dist(quad[3], quad[0]) || 1; return { x: (quad[0].x - quad[3].x) / d, y: (quad[0].y - quad[3].y) / d }; })(),
         });
       }
     }
@@ -962,7 +1248,10 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
       // a bowl with its drain (or a tap, a waste) drawn loose inside it is a sink or basin, not a seat
       const own = new Set(s.ids);
       const holdsSymbol = ink.some((g, i) => !own.has(i) && !g.wall && usable(i) && g.len <= s.w * 0.6 && pointInPolygon(g.a, s.hull) && pointInPolygon(g.b, s.hull));
-      if (wM >= 0.38 && wM <= 0.85 && dM >= 0.34 && s.curveShare >= 0.15 && s.ids.length >= 6 && !holdsSymbol) seats.push(s);
+      // (a chair drawn as polylines: not a burner grid or a bowl standing in a counter)
+      const polyChair = s.curveShare < 0.15 && s.bendShare >= 0.15
+        && !cands.some((c) => c.rect && c.wallShare >= 0.15 && c.dM <= 0.85 && c.wM >= 0.9 && pointInPolygon(s.center, c.outline));
+      if (wM >= 0.38 && wM <= 0.85 && dM >= 0.34 && (s.curveShare >= 0.15 || polyChair) && s.ids.length >= 6 && !holdsSymbol) seats.push(s);
       else if (wM >= 0.25 && wM <= 2.6 && dM >= 0.2 && (s.curveShare >= 0.25 || closedLoop(s))) {
         const area = polygonArea(s.hull) * mPerPt * mPerPt;
         rounds.push({
@@ -972,13 +1261,22 @@ export function readSpaceFurniture(input: SpaceInput, cfg: typeof SPACE_DEFAULTS
       }
     }
     const inSpace = (p: Vec2) => ownerAt(raster, p) === o;
-    if (input.debug) input.debug(space, cands.map((c) => ({ wM: c.wM, dM: c.dM, center: c.center, wallShare: c.wallShare, detailM: c.detailM, seats: 0 })), symbols.map((s) => ({ wM: s.w * mPerPt, dM: s.d * mPerPt, center: s.center, curveShare: s.curveShare, n: s.ids.length })));
+    if (input.debug) input.debug(space, cands.map((c) => ({ wM: c.wM, dM: c.dM, center: c.center, wallShare: c.wallShare, detailM: c.detailM, seats: 0, run: !!c.openSide, claimedFront: !!c.claimedFront })), symbols.map((s) => ({ wM: s.w * mPerPt, dM: s.d * mPerPt, center: s.center, curveShare: s.curveShare, bendShare: s.bendShare, n: s.ids.length })));
     // Sinks and hobs, from all the linework (a sink read as a column is still a sink):
     // bowls drawn with curves, and burner rings (small closed curves).
     const fixtureSyms = ink.some((g) => g.claimed) ? findSymbols(ink, (i) => !tex.has(i), pt) : symbols;
-    const smallRings = fixtureSyms.filter((y) => y.w * mPerPt >= 0.08 && y.w * mPerPt <= 0.3 && y.curveShare >= 0.6 && y.d >= y.w * 0.7).map((y) => y.center);
-    const bowlCentres = fixtureSyms.filter((y) => y.w * mPerPt >= 0.25 && y.w * mPerPt <= 1.0 && y.d * mPerPt >= 0.2 && y.d * mPerPt <= 0.65 && y.curveShare >= 0.15).map((y) => ({ c: y.center, areaM2: y.w * y.d * mPerPt * mPerPt }));
-    readOneSpace(space, inSpace, cands, rounds, seats, smallRings, bowlCentres, ink, existing, taken, pieces, fixes, removes, pt, mPerPt, overlapsTaken);
+    // (drawn with curves, or with polylines: a circle as a many-sided polygon)
+    const smallRings = fixtureSyms.filter((y) => y.w * mPerPt >= 0.08 && y.w * mPerPt <= 0.3 && (y.curveShare >= 0.6 || (y.bendShare >= 0.4 && y.ids.length >= 8)) && y.d >= y.w * 0.7).map((y) => y.center);
+    const bowlCentres = fixtureSyms.filter((y) => y.w * mPerPt >= 0.25 && y.w * mPerPt <= 1.0 && y.d * mPerPt >= 0.2 && y.d * mPerPt <= 0.65 && (y.curveShare >= 0.15 || (y.bendShare >= 0.25 && y.ids.length >= 8))).map((y) => ({ c: y.center, areaM2: y.w * y.d * mPerPt * mPerPt }));
+    // a hob drawn as one symbol: its burners joined by their trivets (a square of many strokes, rounded)
+    const hobCentres: Vec2[] = [];
+    for (const y of fixtureSyms) {
+      const wM = y.w * mPerPt, dM = y.d * mPerPt;
+      if (wM >= 0.45 && wM <= 0.95 && dM >= wM * 0.75 && y.ids.length >= 30 && (y.curveShare >= 0.2 || y.bendShare >= 0.12)) { bowlCentres.push({ c: y.center, areaM2: wM * dM }); hobCentres.push(y.center); }
+    }
+    // (what is read stands on a floor: not across a wall)
+    const onFloor = (c: Cand) => ownerAt(raster, c.center) >= 0;
+    readOneSpace(space, inSpace, cands.filter(onFloor), rounds.filter(onFloor), seats, symbols, smallRings, bowlCentres, hobCentres, ink, existing, taken, pieces, fixes, removes, pt, mPerPt, overlapsTaken);
   }
   return { spaces, pieces, fixes: [...fixes.values()], removes: [...removes], ms: Date.now() - t0 };
 }
@@ -1016,8 +1314,10 @@ function readOneSpace(
   rectsIn: Cand[],
   roundsIn: Cand[],
   seats: Symbol[],
+  allSymbols: Symbol[],
   smallRings: Vec2[],
   bowlCentres: { c: Vec2; areaM2: number }[],
+  hobCentres: Vec2[],
   ink: readonly Ink[],
   existing: readonly SpaceExisting[],
   taken: (Vec2[] | null)[],
@@ -1029,21 +1329,48 @@ function readOneSpace(
   overlapsTaken: (c: Cand) => boolean,
 ): void {
   const room = space.room;
-  let rects = rectsIn;
+  // rectangles with a side drawn only in part are read as counter legs only
+  const looseRects = rectsIn.filter((c) => c.loose && !c.dashedOutline);
+  let rects = rectsIn.filter((c) => !c.loose && !c.dashedOutline);
   let rounds = roundsIn;
   // A layer-free piece that holds two or more desk- or table-sized rectangles is several
   // pieces traced as one: it stands aside, and goes if what is read here replaces it.
   const mergers = new Set<number>();
   existing.forEach((e, i) => {
-    if (!e.broad || !taken[i] || !inSpace(e.center)) return;
+    // (a counter traced round a corner is one counter: it stays whole)
+    if (!e.broad || !taken[i] || !inSpace(e.center) || e.kind === 'joinery' || e.subtype === 'ss-worktop') return;
     const inside = rectsIn.filter((r) => r.wM >= 0.9 && r.dM >= 0.45 && r.wallShare < 0.5 && pointInPolygon(r.center, e.outline) && r.areaM2 < e.widthM * e.depthM * 0.75);
     if (inside.length >= 2) { mergers.add(i); taken[i] = null; }
   });
   const chosen: { c: Cand; kind: Kind; subtype?: FurnitureSubtype; family: Family; confidence: number; custom?: boolean }[] = [];
-  const free = (c: Cand) =>
-    !overlapsTaken(c)
-    && !taken.some((o) => !!o && (overlapShare(c.outline, o) > 0.3 || overlapShare(o, c.outline) > 0.5))
-    && !chosen.some((x) => overlapShare(c.outline, x.c.outline) > 0.25 || overlapShare(x.c.outline, c.outline) > 0.25);
+  // Is a wall face along one of its sides (within tolM)?
+  const wallFaces = ink.filter((g) => g.wall && g.len > 0);
+  const besideWall = (outline: readonly Vec2[], tolM: number) => {
+    for (let k = 0; k < outline.length; k++) {
+      const a = outline[k], b = outline[(k + 1) % outline.length];
+      const L = dist(a, b);
+      if (L <= 0) continue;
+      const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
+      let cov = 0;
+      for (const g of wallFaces) {
+        const gx = (g.b.x - g.a.x) / g.len, gy = (g.b.y - g.a.y) / g.len;
+        if (Math.abs(dx * gy - dy * gx) > 0.1) continue;
+        if (Math.abs((g.a.x - a.x) * -dy + (g.a.y - a.y) * dx) > pt(tolM)) continue;
+        const t0 = (g.a.x - a.x) * dx + (g.a.y - a.y) * dy, t1 = (g.b.x - a.x) * dx + (g.b.y - a.y) * dy;
+        const lo = Math.max(0, Math.min(t0, t1)), hi = Math.min(L, Math.max(t0, t1));
+        if (hi > lo) cov += hi - lo;
+      }
+      if (cov >= L * 0.5) return true;
+    }
+    return false;
+  };
+  // Free of what is already read: other readers' pieces (bar those it is to consume, as a
+  // counter consumes the sink and hob drawn in it) and what this space has read (bar the
+  // table a chair stands at).
+  const free = (c: Cand, consume?: ReadonlySet<number>, at?: Cand) =>
+    !taken.some((o, i) => !!o && !consume?.has(i) && (pointInPolygon(c.center, o) || pointInPolygon(centroid(o), c.outline) || overlapShare(c.outline, o) > 0.3 || overlapShare(o, c.outline) > 0.5))
+    && !chosen.some((x) => x.c !== at && (overlapShare(c.outline, x.c.outline) > 0.25 || overlapShare(x.c.outline, c.outline) > 0.25));
+  void overlapsTaken;
   const take = (c: Cand, kind: Kind, subtype: FurnitureSubtype | undefined, family: Family, confidence: number, custom = false) => {
     chosen.push({ c, kind, subtype, family, confidence, custom });
   };
@@ -1063,7 +1390,8 @@ function readOneSpace(
   // A top never has a chair standing inside it, and a grid's frame is no top.
   const seatCentres = [...seats.map((s) => s.center), ...seatOutlines.map((o) => centroid(o))];
   const holdsSeat = (c: Cand) => seatCentres.some((p) => pointInPolygon(p, c.outline));
-  rects = rects.filter((c) => !holdsSeat(c) && (c.gridSpan ?? 0) < 0.6 && !c.numbered);
+  // (a line along a wall may have a dimension written beside it, inside the strip it makes)
+  rects = rects.filter((c) => !holdsSeat(c) && (c.gridSpan ?? 0) < 0.6 && (!c.numbered || !!c.openSide));
   rounds = rounds.filter((c) => !holdsSeat(c));
   const rectsBySize = [...rects].sort((a, b) => b.areaM2 - a.areaM2);
   const againstWall = (c: Cand) => c.wallShare >= 0.15;
@@ -1086,7 +1414,7 @@ function readOneSpace(
   const deskSides = new Map<Cand, { userSide: 1 | -1 }>();
 
   // A sink (a bowl drawn with curves) or a hob (three or more burner rings) inside a worktop.
-  const bowls = [...rects, ...rounds].filter((r) => r.wM >= 0.25 && r.wM <= 1.0 && r.dM >= 0.2 && r.dM <= 0.65 && (r.round || r.curvedDetail));
+  const bowls = [...rects, ...rounds].filter((r) => r.wM >= 0.25 && r.wM <= 1.0 && r.dM >= 0.2 && r.dM <= 0.65 && (r.round || r.curvedDetail || r.bentDetail));
   const rings = smallRings;
   // (a sink, basin, hob or appliance another reader found counts too)
   const fittings = existing.filter((e) => (e.kind === 'sanitary' && e.subtype !== 'wc' && e.subtype !== 'urinal' && e.subtype !== 'shower' && e.subtype !== 'bathtub') || e.kind === 'equipment').map((e) => e.center);
@@ -1104,15 +1432,79 @@ function readOneSpace(
   const squareChairsAt = (c: Cand) => rectChairs.filter((r) => r !== c && !pointInPolygon(r.center, c.outline) && overlapShare(r.outline, c.outline) < 0.2 && gapBetween(r.outline, c.outline) <= pt(0.3));
   const diningRoom = room === 'dining' || room === 'kitchen';
 
+  // Chairs round a top however they are drawn (curves or polylines, the back and the seat
+  // apart, half under the top): what stands along its edges a chair wide, more than once.
+  const chairsRound = (c: Cand): Cand[] => {
+    const ux = Math.cos(c.angle), uy = Math.sin(c.angle), nx = -uy, ny = ux;
+    const hw = pt(c.wM) / 2, hd = pt(c.dM) / 2;
+    const under = pt(0.3), reach = pt(0.8);
+    // per edge: along-edge interval, how far beyond the edge it reaches
+    type Part = { side: number; lo: number; hi: number; far: number; ids: number[]; n: number };
+    const parts: Part[] = [];
+    for (const y of allSymbols) {
+      if (y.w * mPerPt > 0.85 || y.ids.length < 4) continue;
+      // not a sink or a hob, nor what stands in a counter
+      if (bowlCentres.some((b) => dist(b.c, y.center) <= pt(0.15)) || rectsIn.some((r) => r.wallShare >= 0.15 && r.dM <= 0.85 && r.wM >= 0.9 && pointInPolygon(y.center, r.outline))) continue;
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      for (const q of y.hull) {
+        const u = (q.x - c.center.x) * ux + (q.y - c.center.y) * uy, v = (q.x - c.center.x) * nx + (q.y - c.center.y) * ny;
+        if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+      }
+      const n = y.ids.length;
+      if (v0 >= hd - under && v1 <= hd + reach && v1 > hd && u1 > -hw && u0 < hw) parts.push({ side: 0, lo: u0, hi: u1, far: v1 - hd, ids: y.ids, n });
+      else if (v1 <= -hd + under && v0 >= -hd - reach && v0 < -hd && u1 > -hw && u0 < hw) parts.push({ side: 1, lo: u0, hi: u1, far: -hd - v0, ids: y.ids, n });
+      else if (u0 >= hw - under && u1 <= hw + reach && u1 > hw && v1 > -hd && v0 < hd) parts.push({ side: 2, lo: v0, hi: v1, far: u1 - hw, ids: y.ids, n });
+      else if (u1 <= -hw + under && u0 >= -hw - reach && u0 < -hw && v1 > -hd && v0 < hd) parts.push({ side: 3, lo: v0, hi: v1, far: -hw - u0, ids: y.ids, n });
+    }
+    const out: Cand[] = [];
+    for (let side = 0; side < 4; side++) {
+      const row = parts.filter((q) => q.side === side).sort((a, b) => a.lo - b.lo);
+      const groups: Part[] = [];
+      for (const q of row) {
+        const g = groups[groups.length - 1];
+        if (g && q.lo <= g.hi + pt(0.04)) { g.hi = Math.max(g.hi, q.hi); g.far = Math.max(g.far, q.far); g.ids = g.ids.concat(q.ids); g.n += q.n; }
+        else groups.push({ ...q, ids: [...q.ids] });
+      }
+      for (const g of groups) {
+        const wide = (g.hi - g.lo) * mPerPt;
+        if (wide < 0.35 || wide > 0.8 || g.n < 8 || g.far < pt(0.1)) continue;
+        const depth = Math.max(g.far, pt(0.45));
+        // the chair's box: from its drawn back towards the top, at least a seat deep
+        const P = (along: number, out: number): Vec2 => {
+          // along the edge, and out from the centre across it
+          if (side === 0) return { x: c.center.x + along * ux + out * nx, y: c.center.y + along * uy + out * ny };
+          if (side === 1) return { x: c.center.x + along * ux - out * nx, y: c.center.y + along * uy - out * ny };
+          if (side === 2) return { x: c.center.x + out * ux + along * nx, y: c.center.y + out * uy + along * ny };
+          return { x: c.center.x - out * ux + along * nx, y: c.center.y - out * uy + along * ny };
+        };
+        const edge = side < 2 ? hd : hw;
+        const outline = [P(g.lo, edge + g.far - depth), P(g.hi, edge + g.far - depth), P(g.hi, edge + g.far), P(g.lo, edge + g.far)];
+        const angle = side < 2 ? c.angle : c.angle + Math.PI / 2;
+        out.push({ outline, center: centroid(outline), wM: wide, dM: depth * mPerPt, angle, areaM2: wide * depth * mPerPt, wallShare: 0, ids: g.ids, rect: false, round: false, detailM: 0, curvedDetail: false });
+      }
+    }
+    if (out.length < 2) return [];
+    // one chair repeated: drop what is not about its width
+    const widths = out.map((x) => x.wM).sort((a, b) => a - b);
+    const med = widths[widths.length >> 1];
+    return out.filter((x) => x.wM >= med * 0.7 && x.wM <= med * 1.4);
+  };
+
   // --- tables a meeting or dining space is arranged round (and a private office's desk)
-  if (room === 'meeting' || diningRoom || (room === 'office' && !space.workstations)) {
+  // (a common room's dining table too: chairs, not sofas, round it)
+  if (room === 'meeting' || diningRoom || room === 'lounge' || (room === 'office' && !space.workstations)) {
     const tables = [...rectsBySize, ...rounds]
-      .filter((c) => c.wM >= (diningRoom ? 0.6 : 1.0) && c.wM <= 6 && c.dM >= 0.6 && c.dM <= 1.9 && !againstWall(c))
-      .map((c) => ({ c, n: seatsNear(c, 0.75) + squareChairsAt(c).length }))
-      .filter((x) => x.n >= (room === 'office' ? 1 : 2))
+      .filter((c) => c.wM >= (diningRoom || room === 'lounge' ? 0.6 : 1.0) && c.wM <= 6 && c.dM >= 0.6 && c.dM <= 1.9 && !againstWall(c)
+        && !(c.wM < 0.9 && besideWall(c.outline, 0.1)))
+      .map((c) => {
+        // chairs drawn round it that no other count holds
+        const extra = room === 'office' ? [] : chairsRound(c).filter((ch) => !seatOutlines.some((o) => overlapShare(ch.outline, o) > 0.3 || pointInPolygon(centroid(o), ch.outline)) && !squareChairsAt(c).some((r) => overlapShare(r.outline, ch.outline) > 0.3));
+        return { c, extra, n: room === 'lounge' ? extra.length : seatsNear(c, 0.75) + squareChairsAt(c).length + extra.length };
+      })
+      .filter((x) => x.n >= (room === 'office' ? 1 : room === 'lounge' ? 3 : 2) && (room !== 'lounge' || loungeNear(x.c, 0.5) === 0))
       .sort((a, b) => b.n - a.n || b.c.areaM2 - a.c.areaM2);
     let tablesTaken = 0;
-    for (const { c, n } of tables) {
+    for (const { c, n, extra } of tables) {
       if (!free(c)) continue;
       if (room === 'office') {
         if (loungeNear(c, 1.1) >= 1 && seatsNear(c, 0.75) <= 1 && c.wM <= 1.6) continue; // a coffee table
@@ -1125,12 +1517,13 @@ function readOneSpace(
         }
         if (n < 3) continue;
       }
-      take(c, 'table', diningRoom ? 'dining-table' : 'meeting-table', 'furniture', 0.82);
+      take(c, 'table', diningRoom || room === 'lounge' ? 'dining-table' : 'meeting-table', 'furniture', 0.82);
       tablesTaken++;
-      // its square chairs
+      // its square chairs, and the chairs drawn round it
       const sq = squareChairsAt(c);
       if (sq.length >= 2) for (const r of sq) if (free(r)) take(r, 'seat', room === 'office' ? 'chair' : 'dining-chair', 'furniture', 0.72);
-      if (!diningRoom && tablesTaken >= 1) break;
+      for (const ch of extra) if (free(ch, undefined, c)) take(ch, 'seat', room === 'office' ? 'chair' : 'dining-chair', 'furniture', 0.72);
+      if (!diningRoom && room !== 'lounge' && tablesTaken >= 1) break;
     }
   }
 
@@ -1156,6 +1549,7 @@ function readOneSpace(
       take(x.c, 'desk', bench ? 'workstation' : 'desk', 'furniture', 0.78 + Math.min(0.12, x.score * 0.02));
     }
     // the drawer unit beside or under a desk (a chair's seat is a rectangle too: not that)
+    takeWallDesks();
     for (const c of rects) {
       if (!(c.wM >= 0.4 && c.wM <= 0.75 && c.dM >= 0.35 && c.dM <= 0.6)) continue;
       if (c.curvedDetail || seats.some((s) => pointInPolygon(s.center, c.outline) || pointInPolygon(c.center, s.hull))) continue;
@@ -1165,39 +1559,153 @@ function readOneSpace(
     }
   }
 
-  // --- counters of a kitchen
-  if (room === 'kitchen' || room === 'commercial-kitchen') {
-    const runs = rects
-      .filter((c) => c.dM >= 0.45 && c.dM <= (room === 'kitchen' ? 0.8 : 1.0) && c.wM >= 0.9 && againstWall(c) && c.wallShare <= 0.75 && (c.othersShare ?? 0) <= 0.3);
-    // a sink or a hob drawn in it says it is a worktop
-    const fitted = (c: Cand) => fixtureIn(c);
+  // --- a desk drawn as one line along a wall (a security counter, a study desk): chairs at its front
+  function takeWallDesks() {
+    for (const c of rectsBySize) {
+      if (!c.openSide || !(c.dM >= 0.45 && c.dM <= 0.85 && c.wM >= 0.9 && c.wM <= 6) || c.claimedFront) continue;
+      const ux = Math.cos(c.angle), uy = Math.sin(c.angle);
+      const hw = pt(c.wM) / 2, hd = pt(c.dM) / 2;
+      // a chair stands in front of the line, along the run
+      const atFront = (o: Vec2[]) => {
+        const m = centroid(o);
+        const along = (m.x - c.center.x) * ux + (m.y - c.center.y) * uy;
+        const out = (m.x - c.center.x) * c.openSide!.x + (m.y - c.center.y) * c.openSide!.y;
+        return Math.abs(along) <= hw && out >= hd - pt(0.25) && out <= hd + pt(0.9);
+      };
+      const chairLike = existing.filter((e, k) => taken[k] && inSpace(e.center) && Math.max(e.widthM, e.depthM) <= 0.85 && Math.max(e.widthM, e.depthM) >= 0.4
+        && (e.kind === 'seat' || e.kind === 'side-table' || e.kind === 'table') && e.subtype !== 'coffee-table').map((e) => e.outline);
+      const chairs = [...seats.map((y) => y.hull), ...chairLike].filter(atFront);
+      if (!chairs.length || !free(c)) continue;
+      // not a kitchen counter (a sink or a hob in it: not a lamp or a phone drawn on a desk), not a bench seat
+      const sinkOrHob = fittings.some((q) => pointInPolygon(q, c.outline)) || rings.filter((q) => pointInPolygon(q, c.outline)).length >= 3
+        || bowls.some((b) => b !== c && (b.round || b.curvedDetail) && b.areaM2 >= 0.08 && pointInPolygon(b.center, c.outline));
+      if (sinkOrHob || seats.some((y) => pointInPolygon(y.center, c.outline))) continue;
+      take(c, 'desk', room === 'office' && (chairs.length >= 2 || c.wM >= 2.4) ? 'workstation' : 'desk', 'furniture', 0.74);
+    }
+  }
+  if (room === 'bedroom') takeWallDesks();
+
+  // --- counters of a kitchen (and of a kitchen corner in a dining or common room: those with a sink or hob in them)
+  const counterRoom = room === 'kitchen' || room === 'commercial-kitchen' || room === 'dining' || room === 'lounge';
+  // What other readers made of the sink and the hob drawn in a counter: the counter takes them in.
+  const SINK_MISREADS = new Set(['desk', 'seat', 'table', 'side-table', 'sanitary', 'equipment', 'unknown', 'storage', 'joinery']);
+  const consumedBy = new Map<Cand, Set<number>>();
+  const drawnIn = (c: Cand) => {
+    const out = new Set<number>();
+    existing.forEach((e, i) => {
+      if (!taken[i] || !SINK_MISREADS.has(e.kind) || e.subtype === 'wc' || e.subtype === 'bathtub' || e.subtype === 'shower') return;
+      if (!pointInPolygon(e.center, c.outline)) return;
+      // a part of this run another reader read as a counter, or the sink or hob drawn in it
+      const part = (e.subtype === 'kitchen-counter' || e.subtype === 'ss-worktop') && overlapShare(e.outline, c.outline) >= 0.8;
+      if (!part && (Math.max(e.widthM, e.depthM) > 1.3 || e.widthM * e.depthM > c.areaM2 * 0.6)) return;
+      out.add(i);
+    });
+    return out;
+  };
+  if (counterRoom) {
+    const homeKitchen = room !== 'commercial-kitchen';
+    // (a seat another reader found inside a run may be its sink misread: only drawn chairs bar it)
+    const counterRects = rectsIn.filter((c) => !c.dashedOutline && !seats.some((y) => pointInPolygon(y.center, c.outline)) && (c.gridSpan ?? 0) < 0.6 && !c.numbered);
+    const runs = counterRects
+      .filter((c) => c.dM >= 0.45 && c.dM <= (homeKitchen ? 0.8 : 1.0) && c.wM >= 0.9 && againstWall(c) && c.wallShare <= 0.75 && (c.hardShare ?? c.othersShare ?? 0) <= 0.3);
+    // a peninsula: a counter-deep strip standing out from a counter, square to it
+    const strips = counterRects.filter((c) => c.dM >= 0.35 && c.dM <= 0.85 && c.wM >= 0.9 && c.wM <= 4 && !againstWall(c) && (c.hardShare ?? c.othersShare ?? 0) <= 0.3);
+    // a sink or a hob drawn in it says it is a worktop (in a dining or common room, a sink or
+    // hob drawn as one: another reader's basin, burner rings, a bowl drawn with curves)
+    const fitted = (c: Cand) => room === 'kitchen' || room === 'commercial-kitchen' ? fixtureIn(c)
+      : fittings.some((q) => pointInPolygon(q, c.outline)) || rings.filter((q) => pointInPolygon(q, c.outline)).length >= 3
+        || bowls.some((b) => b !== c && (b.round || b.curvedDetail) && b.areaM2 >= 0.08 && b.areaM2 < c.areaM2 * 0.6 && pointInPolygon(b.center, c.outline));
     const isCounter = (x: { subtype?: FurnitureSubtype }) => x.subtype === 'kitchen-counter' || x.subtype === 'ss-worktop';
     const takeCounter = (c: Cand) => {
-      if (!free(c)) return false;
-      // the walkway in front of a counter is drawn by the counter's front and the facing wall
-      const parallelTo = (x: Cand) => Math.abs(Math.sin(x.angle - c.angle)) < 0.06;
-      if (chosen.some((x) => isCounter(x) && parallelTo(x.c) && gapBetween(c.outline, x.c.outline) <= pt(0.03) && !fitted(c))) return false;
-      take(c, room === 'kitchen' ? 'joinery' : 'equipment', room === 'kitchen' ? 'kitchen-counter' : 'ss-worktop', room === 'kitchen' ? 'joinery' : 'equipment', 0.8, room === 'kitchen');
+      const consume = drawnIn(c);
+      if (!free(c, consume)) return false;
+      // the walkway in front of a counter is drawn by the counter's front and the facing wall:
+      // a strip beside one already read (sharing its long side), not one on from its end
+      const beside = (x: Cand) => {
+        if (Math.abs(Math.sin(x.angle - c.angle)) >= 0.06 || gapBetween(c.outline, x.outline) > pt(0.03)) return false;
+        const nx = -Math.sin(x.angle), ny = Math.cos(x.angle);
+        const off = Math.abs((c.center.x - x.center.x) * nx + (c.center.y - x.center.y) * ny);
+        return off >= pt((c.dM + x.dM) / 2) * 0.8;
+      };
+      if (chosen.some((x) => isCounter(x) && beside(x.c) && !fitted(c))) return false;
+      take(c, homeKitchen ? 'joinery' : 'equipment', homeKitchen ? 'kitchen-counter' : 'ss-worktop', homeKitchen ? 'joinery' : 'equipment', 0.8, homeKitchen);
+      if (consume.size) consumedBy.set(c, consume);
+      for (const i of consume) taken[i] = null;
       return true;
     };
+    // a fridge: a plain square box at a wall, near the sink or the hob (read first: the counter runs up to it)
+    if (homeKitchen) {
+      for (const c of [...rectsBySize, ...looseRects].filter((r) => r.wM >= 0.55 && r.wM <= 0.9 && r.dM >= 0.55 && r.wM <= r.dM * 1.3)) {
+        if (fixtureIn(c) || c.curvedDetail || c.bentDetail || c.detailM > 1.0 || !besideWall(c.outline, 0.1)) continue;
+        if (!bowlCentres.some((b) => dist(b.c, c.center) <= pt(1.6) && !pointInPolygon(b.c, c.outline))) continue;
+        // beside a counter run, not under one (a run going on past both its ends holds a dishwasher)
+        const ux = Math.cos(c.angle), uy = Math.sin(c.angle);
+        const span = (x: Cand) => { const vals = x.outline.map((q) => q.x * ux + q.y * uy); return [Math.min(...vals), Math.max(...vals)]; };
+        const [c0, c1] = span(c);
+        const under = runs.some((r) => r !== c && r.wM > c.wM + 0.3 && Math.abs(Math.cos(r.angle - c.angle)) > 0.98 && overlapShare(c.outline, r.outline) >= 0.6
+          && span(r)[0] < c0 - pt(0.2) && span(r)[1] > c1 + pt(0.2));
+        if (under) continue;
+        if (!runs.some((r) => r !== c && r.wM >= 0.9 && gapBetween(c.outline, r.outline) <= pt(0.3))) continue;
+        // nor between two pieces of the run (a dishwasher between the sink and the range)
+        const touching = (dx: number, dy: number, half: number) => counterRects.some((r) => r !== c && overlapShare(r.outline, c.outline) < 0.3
+          && gapBetween(r.outline, c.outline) <= pt(0.05) && (r.center.x - c.center.x) * dx + (r.center.y - c.center.y) * dy > half);
+        if ((touching(ux, uy, pt(c.wM / 2)) && touching(-ux, -uy, pt(c.wM / 2))) || (touching(-uy, ux, pt(c.dM / 2)) && touching(uy, -ux, pt(c.dM / 2)))) continue;
+        const consume = new Set<number>();
+        existing.forEach((e, k) => { if (taken[k] && pointInPolygon(e.center, c.outline) && Math.max(e.widthM, e.depthM) <= 0.95 && (e.kind === 'seat' || e.kind === 'table' || e.kind === 'side-table' || e.kind === 'desk' || e.kind === 'storage')) consume.add(k); });
+        if (!free(c, consume)) continue;
+        take(c, 'equipment', 'refrigeration', 'equipment', 0.7);
+        if (consume.size) consumedBy.set(c, consume);
+        for (const k of consume) taken[k] = null;
+      }
+    }
     for (const c of runs.filter(fitted).sort((a, b) => b.wM - a.wM)) takeCounter(c);
-    // the rest of a run joins one already read (round a corner, or on along the wall)
-    for (let pass = 0; pass < 3; pass++) {
+    // the rest of a run joins one already read (round a corner, or on along the wall), and a
+    // peninsula joins the run it stands out from — in a kitchen
+    for (let pass = 0; pass < 3 && (room === 'kitchen' || room === 'commercial-kitchen'); pass++) {
       let grew = false;
       for (const c of runs.filter((r) => !fitted(r) && !r.claimedFront).sort((a, b) => b.wM - a.wM)) {
         if (!chosen.some((x) => isCounter(x) && gapBetween(c.outline, x.c.outline) <= pt(0.05))) continue;
+        if (takeCounter(c)) grew = true;
+      }
+      for (const c of strips.sort((a, b) => b.wM - a.wM)) {
+        if (!chosen.some((x) => isCounter(x) && Math.abs(Math.cos(x.c.angle - c.angle)) < 0.1 && gapBetween(c.outline, x.c.outline) <= pt(0.05))) continue;
         if (takeCounter(c)) grew = true;
       }
       if (!grew) break;
     }
     // a free-standing worktop with a sink or hob in it: an island or a prep table
     for (const c of rectsBySize) {
-      if (c.wallShare > 0 || !(c.dM >= 0.6 && c.dM <= 1.4 && c.wM >= 1.0 && c.wM <= 3.6)) continue;
+      if (c.wallShare > 0 || !(c.dM >= 0.6 && c.dM <= 1.4 && c.wM >= 1.0 && c.wM <= 3.6) || room === 'lounge' || (c.texInside ?? 0) > 0) continue;
       if (!fitted(c) || !free(c)) continue;
       if (chosen.some((x) => isCounter(x) && gapBetween(c.outline, x.c.outline) <= pt(0.5))) continue;
       if (seatsNear(c, 0.6) >= 3) continue; // chairs round it: a table
-      if (room === 'kitchen') take(c, 'joinery', 'island', 'joinery', 0.72, true);
+      if (room !== 'commercial-kitchen') take(c, 'joinery', 'island', 'joinery', 0.72, true);
       else take(c, 'equipment', 'prep-table', 'equipment', 0.74);
+    }
+    // a breakfast bar: a narrow top with stools along one side only
+    if (homeKitchen) {
+      for (const c of counterRects.filter((r) => r.dM >= 0.35 && r.dM <= 0.7 && r.wM >= 1.2 && r.wM <= 4.5).sort((a, b) => b.wM - a.wM)) {
+        if (fitted(c)) continue;
+        const nx = -Math.sin(c.angle), ny = Math.cos(c.angle);
+        const stools = chairsRound(c);
+        const side = (x: Cand) => Math.sign((x.center.x - c.center.x) * nx + (x.center.y - c.center.y) * ny);
+        const along = stools.filter((x) => Math.abs(Math.cos(x.angle - c.angle)) > 0.9);
+        const pos = along.filter((x) => side(x) > 0), neg = along.filter((x) => side(x) < 0);
+        const row = pos.length >= 2 && neg.length === 0 ? pos : neg.length >= 2 && pos.length === 0 ? neg : null;
+        if (!row) continue;
+        // what other readers traced over the bar and its stools goes
+        const region = [c.outline, ...row.map((x) => x.outline)];
+        const consume = new Set<number>();
+        existing.forEach((e, k) => {
+          if (!taken[k] || !e.broad || !(e.kind === 'table' || e.kind === 'desk' || e.kind === 'seat' || e.kind === 'sofa' || e.kind === 'side-table')) return;
+          if (region.some((o) => pointInPolygon(e.center, o)) || overlapShare(e.outline, c.outline) > 0.3) consume.add(k);
+        });
+        if (!free(c, consume)) continue;
+        take(c, 'joinery', 'bar-counter', 'joinery', 0.72, true);
+        if (consume.size) consumedBy.set(c, consume);
+        for (const k of consume) taken[k] = null;
+        for (const x of row) if (free(x, undefined, c)) take(x, 'seat', 'stool', 'furniture', 0.7);
+      }
     }
   }
 
@@ -1210,6 +1718,13 @@ function readOneSpace(
       take(c, 'bed', c.dM >= 1.3 ? 'double-bed' : 'single-bed', 'furniture', 0.76);
       beds.push(c.outline);
     }
+    // the small tables at a bed's head
+    for (const c of rectsBySize) {
+      if (!(c.wM >= 0.3 && c.wM <= 0.7 && c.dM >= 0.3 && c.wM <= c.dM * 1.4)) continue;
+      if (!chosen.some((x) => x.kind === 'bed' && gapBetween(c.outline, x.c.outline) <= pt(0.12))) continue;
+      if (!free(c)) continue;
+      take(c, 'side-table', 'bedside-table', 'furniture', 0.7);
+    }
   }
 
   // --- a bedroom's wardrobe: a run against a wall, deep enough for hangers, drawn in bays.
@@ -1219,7 +1734,7 @@ function readOneSpace(
     for (const c of rectsBySize) {
       if (!againstWall(c) || !(c.dM >= 0.55 && c.dM <= 0.72 && c.wM >= 1.2 && c.wM <= 4.0)) continue;
       if (c.wallShare > 0.6 || c.wallShare < 0.2) continue; // a recess or a closet; or not backed by a wall
-      if ((c.othersShare ?? 0) > 0.3 || c.curvedDetail) continue; // the gap behind another piece; a vanity with a basin
+      if ((c.othersShare ?? 0) > 0.3 || c.curvedDetail || c.bentDetail) continue; // the gap behind another piece; a vanity with a basin
       if (beds.some((b) => gapBetween(c.outline, b) <= pt(0.08))) continue; // a bed's headboard
       const at = [...(c.divisionAt ?? [])].sort((a, b) => a - b);
       const bays = at.slice(1).map((v, k) => (v - at[k]) * mPerPt);
@@ -1229,10 +1744,36 @@ function readOneSpace(
     }
   }
 
-  // --- a coffee table among seats (lounges, waiting areas, offices)
+  // --- a sofa along a wall, drawn as an outline round its seat cushions, that no other reader found
+  if (room === 'lounge' || room === 'reception') {
+    const boxOf = (y: Symbol): Cand => {
+      const ux = Math.cos(y.angle), uy = Math.sin(y.angle), nx = -uy, ny = ux, hw = y.w / 2, hd = y.d / 2;
+      const P = (u: number, v: number): Vec2 => ({ x: y.center.x + u * ux + v * nx, y: y.center.y + u * uy + v * ny });
+      const outline = [P(-hw, -hd), P(hw, -hd), P(hw, hd), P(-hw, hd)];
+      return { outline, center: y.center, wM: y.w * mPerPt, dM: y.d * mPerPt, angle: y.angle, areaM2: y.w * y.d * mPerPt * mPerPt, wallShare: 0, ids: y.ids, rect: true, round: false, detailM: 0, curvedDetail: false };
+    };
+    for (const y of allSymbols) {
+      const wM = y.w * mPerPt, dM = y.d * mPerPt;
+      if (!(wM >= 1.3 && wM <= 3.6 && dM >= 0.7 && dM <= 1.15) || y.ids.length < 8) continue;
+      const c = boxOf(y);
+      // backed by a wall along a long side
+      const ux = Math.cos(y.angle), uy = Math.sin(y.angle);
+      const longSide = (sgn: number) => [c.outline[sgn > 0 ? 3 : 0], c.outline[sgn > 0 ? 2 : 1]];
+      if (!besideWall(longSide(1), 0.2) && !besideWall(longSide(-1), 0.2)) continue;
+      // two or more seat cushions side by side in it
+      const cushions = [...rects, ...allSymbols.map(boxOf)].filter((r) => r !== c && r.wM >= 0.4 && r.wM <= 1.2 && r.dM >= 0.35 && r.dM <= 0.9 && pointInPolygon(r.center, c.outline) && r.areaM2 < c.areaM2 * 0.6);
+      const along = [...new Set(cushions.map((r) => Math.round(((r.center.x - c.center.x) * ux + (r.center.y - c.center.y) * uy) / pt(0.3))))];
+      if (along.length < 2 && !(y.curveShare + y.bendShare >= 0.3 && y.ids.length >= 16)) continue;
+      if (!free(c)) continue;
+      take(c, 'sofa', 'sofa', 'furniture', 0.7, true);
+    }
+  }
+
+  // --- a coffee table among seats (lounges, waiting areas, offices), clear of the walls (not a sofa's cushion)
   if (room === 'lounge' || room === 'reception' || room === 'office') {
     for (const c of [...rounds, ...rectsBySize]) {
       if (againstWall(c) || !(c.wM >= 0.45 && c.wM <= 1.6 && c.dM >= 0.4 && c.dM <= 1.1)) continue;
+      if (besideWall(c.outline, 0.35)) continue;
       if (room === 'office' ? sofasNear(c, 1.2) < 1 : loungeNear(c, 1.2) < 1) continue;
       if (!free(c)) continue;
       take(c, 'table', 'coffee-table', 'furniture', 0.72);
@@ -1269,8 +1810,142 @@ function readOneSpace(
       if (parts.some((p) => pointInPolygon(r.center, p.outline))) continue;
       parts.push({ role: 'cutout', outline: r.outline, areaM2: Math.round(r.areaM2 * 1000) / 1000 });
     }
+    // a sink another reader named something else (not the hob: burners drawn in it)
+    for (const i of consumedBy.get(x.c) ?? []) {
+      const e = existing[i];
+      const hob = hobCentres.some((h) => pointInPolygon(h, e.outline)) || smallRings.filter((q) => pointInPolygon(q, e.outline)).length >= 3;
+      const bowl = bowlCentres.some((b) => pointInPolygon(b.c, e.outline)) || e.kind === 'sanitary';
+      if (hob || !bowl || e.subtype === 'kitchen-counter' || parts.some((p) => pointInPolygon(e.center, p.outline))) continue;
+      parts.push({ role: 'cutout', outline: e.outline, areaM2: Math.round(e.widthM * e.depthM * 1000) / 1000 });
+    }
     if (parts.length) subPartsOf.set(x.c, parts.slice(0, 3));
   }
+
+  // ---- Names the room contradicts. What another reader called a piece is read again from
+  // its size, the walls it stands against and what is drawn in it.
+  const wallInk = ink.filter((g) => g.wall && g.len > 0);
+  const geomOf = (e: SpaceExisting) => {
+    const box = minBox(convexHull(e.outline));
+    const ux = Math.cos(box.angle), uy = Math.sin(box.angle), nx = -uy, ny = ux;
+    const hw = box.w / 2, hd = box.d / 2;
+    const P = (u: number, v: number): Vec2 => ({ x: box.c.x + u * ux + v * nx, y: box.c.y + u * uy + v * ny });
+    // sides 0 and 1 are the long ones, 2 and 3 the ends: is a wall face along each?
+    const sides = [[P(-hw, hd), P(hw, hd)], [P(-hw, -hd), P(hw, -hd)], [P(hw, -hd), P(hw, hd)], [P(-hw, -hd), P(-hw, hd)]];
+    const walled = sides.map(([a, b]) => {
+      const L = dist(a, b);
+      if (L <= 0) return false;
+      const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
+      let cov = 0;
+      for (const g of wallInk) {
+        const gx = (g.b.x - g.a.x) / g.len, gy = (g.b.y - g.a.y) / g.len;
+        if (Math.abs(dx * gy - dy * gx) > 0.1) continue;
+        if (Math.abs((g.a.x - a.x) * -dy + (g.a.y - a.y) * dx) > pt(0.15)) continue;
+        const t0 = (g.a.x - a.x) * dx + (g.a.y - a.y) * dy, t1 = (g.b.x - a.x) * dx + (g.b.y - a.y) * dy;
+        const lo = Math.max(0, Math.min(t0, t1)), hi = Math.min(L, Math.max(t0, t1));
+        if (hi > lo) cov += hi - lo;
+      }
+      return cov >= L * 0.5;
+    });
+    // its ink (its outline too: the box grown a little)
+    const grown = [P(-hw - pt(0.03), -hd - pt(0.03)), P(hw + pt(0.03), -hd - pt(0.03)), P(hw + pt(0.03), hd + pt(0.03)), P(-hw - pt(0.03), hd + pt(0.03))];
+    let inkLen = 0, roundLen = 0;
+    for (const g of ink) {
+      if (g.wall) continue;
+      if (!pointInPolygon({ x: (g.a.x + g.b.x) / 2, y: (g.a.y + g.b.y) / 2 }, grown)) continue;
+      inkLen += g.len;
+      if (g.curve) { roundLen += g.len; continue; }
+      const gx = (g.b.x - g.a.x) / g.len, gy = (g.b.y - g.a.y) / g.len;
+      if (g.len <= pt(0.2) && Math.min(Math.abs(gx * ux + gy * uy), Math.abs(-gx * uy + gy * ux)) > 0.17) roundLen += g.len;
+    }
+    return { wM: box.w * mPerPt, dM: box.d * mPerPt, angle: box.angle, center: box.c, walled, inkPer: inkLen / Math.max(2 * (box.w + box.d), 1e-6), roundShare: roundLen / Math.max(inkLen, 1e-6), box: grown };
+  };
+  // a lamp drawn on it: a circle (or many-sided polygon) at its middle
+  const lampOn = (e: SpaceExisting, g: ReturnType<typeof geomOf>) => allSymbols.some((y) => {
+    const wM = y.w * mPerPt;
+    return wM >= 0.12 && wM <= Math.min(g.wM, g.dM) * 0.85 && y.d >= y.w * 0.8 && (y.curveShare >= 0.3 || y.bendShare >= 0.3)
+      && dist(y.center, g.center) <= pt(0.1);
+  }) || smallRings.some((q) => dist(q, g.center) <= pt(0.1));
+  const fix = (i: number, kind: Kind, subtype: FurnitureSubtype, heightM: number, customModel = false) =>
+    fixes.set(i, { index: i, kind, subtype, heightM, room, family: 'furniture', customModel });
+  const SEATING = new Set(['sofa', 'l-sofa', 'curved-sofa', 'banquette', 'booth', 'bench', 'armchair', 'chair', 'stool']);
+  const sittingBy = (e: SpaceExisting, gapM: number) => existing.some((o) => o !== e && inSpace(o.center) && (o.kind === 'sofa' || o.kind === 'seat' || SEATING.has(o.subtype ?? '')) && gapBetween(e.outline, o.outline) <= pt(gapM));
+  const bedsHere = () => [
+    ...chosen.filter((x) => x.kind === 'bed').map((x) => x.c.outline),
+    ...existing.filter((o, k) => inSpace(o.center) && (o.kind === 'bed' || fixes.get(k)?.kind === 'bed')).map((o) => o.outline),
+  ];
+  const deskOutlines = () => [
+    ...chosen.filter((x) => x.kind === 'desk').map((x) => x.c.outline),
+    ...existing.filter((o) => inSpace(o.center) && o.kind === 'desk').map((o) => o.outline),
+  ];
+  existing.forEach((e, i) => {
+    if ((!taken[i] && !mergers.has(i)) || !inSpace(e.center) || fixes.has(i)) return;
+    const sub = e.subtype ?? '';
+    if (e.kind === 'sanitary' || e.kind === 'plant' || e.kind === 'screen' || e.kind === 'equipment') return;
+    // a bed, a sofa, a table or a desk traced in a washroom is its tiles or its partitions
+    if (room === 'wc') {
+      if (e.broad && (e.kind === 'bed' || e.kind === 'desk' || (e.kind === 'sofa' && sub !== 'bench') || (e.kind === 'table' && Math.max(e.widthM, e.depthM) > 0.6) || sub === 'armchair')) removes.add(i);
+      return;
+    }
+    const g = geomOf(e);
+    const square = g.wM <= g.dM * 1.35;
+    const againstAny = g.walled.some(Boolean);
+    if (room === 'lounge' || room === 'reception') {
+      // a plain top standing free among the seats: a coffee table
+      if (sub !== 'coffee-table' && e.kind !== 'bed' && g.wM >= 0.5 && g.wM <= 1.6 && g.dM >= 0.4 && g.dM <= 1.4 && !againstAny
+        && ((g.roundShare < 0.12 && g.inkPer <= 2.6) || g.inkPer <= 1.6) && sittingBy(e, 1.2)) {
+        fix(i, 'table', 'coffee-table', 0.42);
+        return;
+      }
+      // a lamp on a small square beside a seat (or a plain small square there): a side table
+      const plainSquare = sub === 'stool' && g.roundShare < 0.4 && g.inkPer <= 1.3;
+      if (sub !== 'side-table' && (e.kind === 'seat' || e.kind === 'table' || e.kind === 'side-table' || e.kind === 'storage' || e.kind === 'sofa') && square
+        && g.wM >= 0.3 && g.wM <= 0.8 && (lampOn(e, g) || plainSquare) && sittingBy(e, 0.4)) {
+        fix(i, 'side-table', 'side-table', 0.55);
+        return;
+      }
+      // a home's sitting room: its wall-backed seat is a sofa, not a built-in banquette
+      if (sub === 'banquette' && /\b(living|family|majlis|sitting|tv)\b/i.test(space.label)) {
+        fix(i, 'sofa', 'sofa', 0.45, true);
+        return;
+      }
+      // a run along a wall with seats drawn in it: a sofa (in a waiting area, a seat-deep box with its
+      // cushion drawn inside is one too, not a cabinet)
+      const waiting = /\b(waiting|lounge|reception|lobby|majlis|sitting)\b/i.test(space.label);
+      if ((e.kind === 'storage' || e.kind === 'table' || e.kind === 'desk' || e.kind === 'joinery') && (g.walled[0] || g.walled[1])
+        && g.wM >= 1.2 && g.wM <= 3.6 && g.dM >= 0.55 && g.dM <= 1.1 && (g.roundShare >= 0.15 || (waiting && e.kind === 'storage' && g.inkPer >= 2.0))) {
+        fix(i, 'sofa', 'sofa', 0.45, true);
+        return;
+      }
+    }
+    if (room === 'bedroom') {
+      // a mattress-sized piece with its head to a wall: a bed (a sofa is backed on its long side)
+      if (e.kind !== 'bed' && e.kind !== 'storage' && g.wM >= 1.85 && g.wM <= 2.35 && g.dM >= 0.85 && g.dM <= 2.3
+        && (g.walled[2] || g.walled[3] || g.dM >= 1.25)) {
+        fix(i, 'bed', g.dM >= 1.25 ? 'double-bed' : 'single-bed', 0.5, true);
+        return;
+      }
+      // a small square at a bed's head: a bedside table
+      if (sub !== 'bedside-table' && e.kind !== 'bed' && square && g.wM >= 0.3 && g.wM <= 0.75
+        && bedsHere().some((b) => gapBetween(e.outline, b) <= pt(0.25))) {
+        fix(i, 'side-table', 'bedside-table', 0.55);
+        return;
+      }
+      // a deep run along a wall drawn with hangers or doors: a wardrobe
+      if (e.kind === 'storage' && sub !== 'wardrobe' && (g.walled[0] || g.walled[1]) && g.dM >= 0.5 && g.dM <= 0.75 && g.wM >= 0.9 && g.wM <= 3.6
+        && !bedsHere().some((b) => gapBetween(e.outline, b) <= pt(0.08))) {
+        fix(i, 'storage', 'wardrobe', 2.1, true);
+        return;
+      }
+    }
+    if (room === 'office' || room === 'bedroom') {
+      // a chair-sized piece at a desk: its chair
+      if (e.kind !== 'seat' && e.kind !== 'desk' && e.kind !== 'bed' && g.wM >= 0.4 && g.wM <= 0.85 && g.dM >= 0.35
+        && deskOutlines().some((d) => gapBetween(e.outline, d) <= pt(0.5)) && g.roundShare >= 0.1) {
+        fix(i, 'seat', room === 'office' ? 'task-chair' : 'chair', 0.45);
+        return;
+      }
+    }
+  });
 
   // Corrections: a chair-sized "table" standing round a bigger table is one of its chairs.
   const bigTables = [
@@ -1278,7 +1953,7 @@ function readOneSpace(
     ...existing.filter((e) => e.kind === 'table' && Math.max(e.widthM, e.depthM) > 1.0 && inSpace(e.center)).map((e) => e.outline),
   ];
   existing.forEach((e, i) => {
-    if (!inSpace(e.center)) return;
+    if (!inSpace(e.center) || fixes.has(i)) return;
     if (e.kind !== 'table' || Math.max(e.widthM, e.depthM) > 0.85) return;
     if (!bigTables.some((t) => gapBetween(e.outline, t) <= pt(0.6))) return;
     const sub: FurnitureSubtype = room === 'office' && space.workstations ? 'task-chair' : room === 'office' ? 'chair' : 'dining-chair';
@@ -1288,7 +1963,10 @@ function readOneSpace(
   for (const i of mergers) {
     const inside = chosen.filter((x) => pointInPolygon(x.c.center, existing[i].outline));
     const area = inside.reduce((a, x) => a + x.c.areaM2, 0);
-    if (inside.length >= 2 && area >= 0.6 * polygonArea(existing[i].outline) * mPerPt * mPerPt) removes.add(i);
+    const whole = polygonArea(existing[i].outline) * mPerPt * mPerPt;
+    const bedArea = inside.filter((x) => x.kind === 'bed').reduce((a, x) => a + x.c.areaM2, 0);
+    // (a bed with its bedside tables traced as one: the bed read here is most of it)
+    if ((inside.length >= 2 && area >= 0.6 * whole) || bedArea >= 0.4 * whole) removes.add(i);
     else {
       // not read whole here: it stands, and nothing is added over it
       taken[i] = existing[i].outline;
@@ -1297,6 +1975,7 @@ function readOneSpace(
   }
   for (const x of chosen) {
     const c = x.c;
+    for (const i of consumedBy.get(c) ?? []) removes.add(i);
     const ids = [...new Set(c.ids.map((i) => ink[i]?.vid).filter((v): v is string => !!v))];
     const layers = new Map<string, number>();
     for (const i of c.ids) if (ink[i] && !ink[i].wall) layers.set(ink[i].layer, (layers.get(ink[i].layer) ?? 0) + ink[i].len);
@@ -1315,7 +1994,8 @@ function readOneSpace(
       depthM: Math.round(c.dM * 1000) / 1000,
       angle: c.angle,
       areaM2: Math.round(c.areaM2 * 1000) / 1000,
-      heightM: x.subtype === 'kitchen-counter' || x.subtype === 'ss-worktop' || x.subtype === 'island' || x.subtype === 'prep-table' ? 0.9
+      heightM: x.subtype === 'refrigeration' ? 1.85 : x.subtype === 'bar-counter' ? 1.05 : x.subtype === 'stool' ? 0.65
+        : x.subtype === 'kitchen-counter' || x.subtype === 'ss-worktop' || x.subtype === 'island' || x.subtype === 'prep-table' ? 0.9
         : x.subtype === 'coffee-table' ? 0.42 : x.subtype === 'pedestal' ? 0.6 : x.subtype === 'credenza' ? 0.75 : x.subtype === 'wardrobe' ? 2.1 : HEIGHT[x.kind] ?? 0.75,
       confidence: Math.round(x.confidence * 100) / 100,
       customModel: !!x.custom,
