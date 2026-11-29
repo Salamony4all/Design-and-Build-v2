@@ -28,6 +28,7 @@ import {
 } from './custom-model-builder';
 import { disposeProductCutouts, hasProductPhoto, loadProductCutouts } from './product-cards';
 import { resolvePascalCatalogAsset } from './pascal-catalog-map';
+import { FREE_MODEL_GAPS, fitFreeModel, type FreeModel } from './free-models';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
 import {
   applyArchitecturalFeaturesToScene,
@@ -388,7 +389,44 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
   }
   if (ops.length) scene().createNodes(ops);
   installDefaultArchitecturalFeatures(f.zones);
+  // Pieces the built-in library has no model for look for a free one (not awaited)
+  void fillWithFreeModels(f);
   return { installed: ops.length };
+}
+
+const freeModelBySubtype = new Map<string, Promise<FreeModel | null>>();
+function freeModelFor(subtype: string): Promise<FreeModel | null> {
+  let p = freeModelBySubtype.get(subtype);
+  if (!p) {
+    p = fetch(`/api/models/find?subtype=${encodeURIComponent(subtype)}`)
+      .then((r) => (r.ok ? r.json() : { model: null }))
+      .then((j) => (j?.model ?? null) as FreeModel | null)
+      .catch(() => null);
+    freeModelBySubtype.set(subtype, p);
+  }
+  return p;
+}
+
+/**
+ * Gives pieces the built-in library has no model for a free (CC0) model from the web, sized to
+ * their outline. A piece that has since been matched to a BOQ product is left alone: the
+ * product leads. The model's source, licence and authors are kept in the piece's metadata.
+ */
+async function fillWithFreeModels(f: PlanFurniture): Promise<void> {
+  const wanted = f.pieces.filter((p) => p.subtype && FREE_MODEL_GAPS.has(p.subtype) && !isArchitectural3DLockedPiece(p) && p.widthM <= 2.6);
+  if (!wanted.length) return;
+  for (const piece of wanted) {
+    const model = await freeModelFor(piece.subtype as string);
+    if (!model) continue;
+    const hit = planFurnitureNodes().get(piece.id);
+    if (!hit) continue;
+    const meta = { ...(hit.node.metadata as Record<string, unknown>) };
+    if (meta.product || meta.catalogId) continue;
+    const fit = fitFreeModel(piece, model);
+    meta.modelSource = { provider: model.provider, id: model.id, license: model.license, authors: model.authors, pageUrl: model.pageUrl };
+    delete meta.geometrySpec;
+    scene().updateNode(hit.id, { asset: { ...fit.asset, name: (hit.node as { name?: string }).name ?? model.name }, rotation: [0, fit.rotationY, 0], metadata: meta } as never);
+  }
 }
 
 /** Rebuild ephemeral blob: GLBs for any ItemNode carrying a saved `geometrySpec` (e.g. after Scene JSON reload). */
@@ -502,6 +540,9 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     const product = productId ? byId.get(productId) : undefined;
     const archLocked = isArchitectural3DLockedPiece(piece);
     const meta = { ...(hit.node.metadata as Record<string, unknown>) };
+    // a free model found for an unmatched piece stays until a product is matched to it
+    if (!product && meta.modelSource) continue;
+    delete meta.modelSource;
     if (archLocked) meta.architecturalLock = true;
     let asset = { ...(hit.node.asset as Record<string, unknown>) };
     let rotation = Array.isArray(hit.node.rotation) ? [...(hit.node.rotation as [number, number, number])] : [0, 0, 0];

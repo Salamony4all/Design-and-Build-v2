@@ -1,0 +1,129 @@
+// features/furniture/free-models.ts
+// Free 3D models found on the web for pieces the built-in library has no model for, the way
+// product photos are found for BOQ lines. The source is Poly Haven (polyhaven.com): every
+// model there is CC0 (public domain: free to use, change and render, no credit required).
+// Each model placed keeps its source, licence and authors in the piece's metadata.
+
+export interface FreeModel {
+  provider: 'Poly Haven';
+  id: string;
+  name: string;
+  license: 'CC0';
+  authors: string[];
+  pageUrl: string;
+  /** glTF with its shape only (textures removed, one neutral finish). */
+  src: string;
+  /** Natural size in metres [width, height, depth]. */
+  dimensionsM: [number, number, number];
+}
+
+export interface FreeModelCandidate { id: string; name: string; categories: string[]; tags?: string[] }
+
+/** Words to look for, best first, for each piece name the reader gives. */
+export const FREE_MODEL_TERMS: Record<string, string[]> = {
+  'meeting-table': ['dining table', 'table'],
+  'dining-table': ['dining table', 'table'],
+  'coffee-table': ['coffee table'],
+  'side-table': ['nightstand', 'side table', 'console'],
+  'bedside-table': ['nightstand'],
+  desk: ['office desk', 'desk'],
+  cabinet: ['cabinet', 'commode'],
+  credenza: ['console', 'commode', 'cabinet'],
+  pedestal: ['drawer cabinet', 'drawer'],
+  shelving: ['shelves', 'shelf'],
+  bench: ['bench'],
+  stool: ['stool'],
+  'task-chair': ['office chair', 'arm chair'],
+  'dining-chair': ['dining chair', 'chair'],
+  chair: ['chair'],
+  armchair: ['arm chair', 'armchair', 'lounge chair'],
+  sofa: ['sofa'],
+  'single-bed': ['bed'],
+  'double-bed': ['bed'],
+  'cooking-range': ['stove'],
+};
+
+const FURNITURE_CATS = new Set(['furniture', 'seating', 'table', 'shelves', 'bed', 'appliances', 'office']);
+const words = (s: string) => s.toLowerCase().replace(/[_-]+/g, ' ').replace(/\d+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Score of one model for a piece name; 0 when it is not a fit. */
+export function scoreFreeModel(m: FreeModelCandidate, subtype: string): number {
+  const terms = FREE_MODEL_TERMS[subtype];
+  if (!terms) return 0;
+  if (!m.categories.some((c) => FURNITURE_CATS.has(c.toLowerCase()))) return 0;
+  const name = ` ${words(m.name || m.id)} `;
+  const tags = ` ${(m.tags ?? []).map(words).join(' ')} `;
+  let best = 0;
+  terms.forEach((t, i) => {
+    const rank = terms.length - i;
+    if (name.includes(` ${t} `) || name.includes(` ${t.replace(/ /g, '')} `)) best = Math.max(best, 10 * rank);
+    else if (t.split(' ').every((w) => name.includes(` ${w} `))) best = Math.max(best, 7 * rank);
+    else if (tags.includes(` ${t} `)) best = Math.max(best, 3 * rank);
+  });
+  // chairs are not tables and tables are not chairs, whatever the tags say
+  if (/table|desk|nightstand|console|cabinet|commode|shelf|shelves|bed|stove/.test(subtype + ' ' + terms.join(' ')) && /\b(chair|stool|sofa)\b/.test(name)) best = 0;
+  if (/chair|stool|sofa/.test(subtype) && /\b(table|desk)\b/.test(name)) best = 0;
+  return best;
+}
+
+export function pickFreeModel(list: FreeModelCandidate[], subtype: string): FreeModelCandidate | null {
+  let top: FreeModelCandidate | null = null, topScore = 0;
+  for (const m of list) {
+    const s = scoreFreeModel(m, subtype);
+    if (s > topScore || (s === topScore && s > 0 && top && m.id < top.id)) { top = m; topScore = s; }
+  }
+  return top;
+}
+
+/**
+ * A glTF with its shape only: images, textures and samplers removed, every part given one
+ * neutral finish, and buffers pointing at their absolute address.
+ */
+export function shapeOnlyGltf(gltf: any, baseUrl: string): any {
+  const out = { ...gltf };
+  delete out.images; delete out.textures; delete out.samplers;
+  // one light, matte, neutral finish (as the built-in stand-ins); the render takes its look
+  // from the product photo or the paint scheme, not from the model
+  out.materials = [{ name: 'neutral', pbrMetallicRoughness: { baseColorFactor: [0.85, 0.83, 0.8, 1], metallicFactor: 0, roughnessFactor: 0.8 } }];
+  out.meshes = (gltf.meshes ?? []).map((m: any) => ({ ...m, primitives: (m.primitives ?? []).map((p: any) => ({ ...p, material: 0 })) }));
+  out.buffers = (gltf.buffers ?? []).map((b: any) => ({ ...b, uri: b.uri && !/^(data:|https?:)/.test(b.uri) ? new URL(b.uri, baseUrl).toString() : b.uri }));
+  if (Array.isArray(out.extensionsUsed)) out.extensionsUsed = out.extensionsUsed.filter((e: string) => !/texture|material/i.test(e));
+  if (Array.isArray(out.extensionsRequired)) out.extensionsRequired = out.extensionsRequired.filter((e: string) => !/texture|material/i.test(e));
+  return out;
+}
+
+/** Pieces the built-in library has no model for; they look for a free one. */
+export const FREE_MODEL_GAPS = new Set(['meeting-table', 'cabinet', 'pedestal', 'bench']);
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The model sized to the piece's outline and turned to its front, as an item asset. */
+export function fitFreeModel(
+  piece: { widthM: number; depthM: number; heightM?: number; angle: number; facing?: number },
+  model: FreeModel,
+): { asset: Record<string, unknown>; rotationY: number } {
+  const [natW, natH, natD] = model.dimensionsM;
+  const swap = natD > natW * 1.15 && piece.widthM >= piece.depthM;
+  // the outline decides width and depth; the piece's own height (when the reader gives one)
+  // decides height, so a tall chest found for a desk pedestal is cut down to pedestal height
+  const rw = clamp((swap ? piece.depthM : piece.widthM) / Math.max(natW, 0.1), 0.2, 3);
+  const rd = clamp((swap ? piece.widthM : piece.depthM) / Math.max(natD, 0.1), 0.2, 3);
+  const rh = piece.heightM && piece.heightM > 0.2 ? clamp(piece.heightM / Math.max(natH, 0.1), 0.25, 2.5) : 1;
+  const hasFacing = typeof piece.facing === 'number' && Number.isFinite(piece.facing);
+  const rotationY = r3(hasFacing ? Math.PI / 2 - (piece.facing as number) : -piece.angle + (swap ? Math.PI / 2 : 0));
+  return {
+    rotationY,
+    asset: {
+      id: `free-${model.id}`,
+      category: 'furniture',
+      name: model.name,
+      src: model.src,
+      thumbnail: `https://cdn.polyhaven.com/asset_img/thumbs/${model.id}.png?width=256`,
+      dimensions: [r3(natW * rw), r3(natH * rh), r3(natD * rd)],
+      offset: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [r3(rw), r3(rh), r3(rd)],
+    },
+  };
+}
