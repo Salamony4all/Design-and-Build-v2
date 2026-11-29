@@ -116,6 +116,51 @@ function fail(code: string, message: string, status: number, detail?: string) {
 type MupdfLib = typeof import('design-build-extraction-mupdf');
 type Pt = { x: number; y: number };
 
+/**
+ * Drops from the wall reader's walls what is no wall: where the drawing hatches its walls,
+ * short ones drawn as two bare lines (a counter, a hob, a breakfast bar), and anywhere, a
+ * tight box round a label (a room or door tag). Their lines go back to the furniture readers.
+ * Windows and doors are still read against every wall (`full`, so they come out as before);
+ * a wall that holds a door (`keep`) stays whatever it looks like, and windows in a dropped wall
+ * (`gone`) are left out. Never fatal: on any failure every wall stays.
+ */
+function dropWallsNotWalls(
+  lib: Pick<MupdfLib, 'wallsNotWalls' | 'furnitureTextsFromStructuredText'>,
+  pureResult: any,
+  vectors: any[],
+  page: any,
+  keep: ReadonlySet<string> = new Set(),
+): { full: any; gone: Set<string> } {
+  const full = { ...pureResult, accepted: pureResult.accepted };
+  const none = { full, gone: new Set<string>() };
+  try {
+    if (pureResult.scaleSource === 'fallback' || !(pureResult.scaleMmPerPt > 0)) return none;
+    const accepted: any[] = pureResult.accepted ?? [];
+    const index: number[] = [];
+    const walls: { a: Pt; b: Pt; t?: number }[] = [];
+    accepted.forEach((w, i) => {
+      if (!w?.centerline?.a || !w?.centerline?.b) return;
+      index.push(i);
+      walls.push({ a: w.centerline.a, b: w.centerline.b, t: w.thickness });
+    });
+    let texts: any[] = [];
+    try {
+      texts = lib.furnitureTextsFromStructuredText(page.toStructuredText('preserve-whitespace').asJSON());
+    } catch {
+      texts = [];
+    }
+    const drop = lib.wallsNotWalls(walls, vectors, pureResult.scaleMmPerPt / 1000, texts);
+    if (!drop.size) return none;
+    const at = new Set([...drop.keys()].map((k) => index[k]).filter((i) => !keep.has(String(accepted[i].physicalWallId ?? accepted[i].id))));
+    if (!at.size) return none;
+    const gone = new Set<string>([...at].map((i) => String(accepted[i].physicalWallId ?? accepted[i].id)));
+    pureResult.accepted = accepted.filter((_, i) => !at.has(i));
+    return { full, gone };
+  } catch {
+    return none;
+  }
+}
+
 function buildClaimedVectorIds(
   pureResult: any,
   curvedWalls: any[] = [],
@@ -415,7 +460,7 @@ export async function POST(req: NextRequest) {
     req.headers.get('accept')?.includes('text/event-stream');
 
   try {
-    const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls } = await import('design-build-extraction-mupdf');
+    const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
     const curvedLib = { detectCurvedWalls, curvedWallPieces, curvedBandUnder, documentFrameFromPure, arcWalls };
     const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure };
     // Glass partitions are walls too: wall completion must not lay solid copies over them.
@@ -453,6 +498,23 @@ export async function POST(req: NextRequest) {
           const annotationCaptureMs = Date.now() - tAnn0;
 
           const pureResult = wallRaw.pureResult;
+          // doors are read first, against every wall: a wall that holds one stays
+          let earlyDoorResult: MuPdfPureDoorResult | null = null;
+          try {
+            earlyDoorResult = runDoorPipeline({
+              vectors: captured.vectors,
+              wallResult: pureResult,
+              pageBoundsMupdf,
+              annotations: annCapture.annotations,
+              annotationIndex: annCapture.index,
+              annotationCaptureMs,
+            }, PURE_DOOR_DEFAULTS, false) as MuPdfPureDoorResult;
+          } catch (de) {
+            console.warn('[MuPdfRoute Stream] door extraction warning:', de);
+          }
+          const doorHosts = new Set((earlyDoorResult?.accepted ?? []).map((a) => String(a.selectedPhysicalWallId ?? '')));
+          const { full: wallsForOpenings, gone: notWalls } = dropWallsNotWalls({ wallsNotWalls, furnitureTextsFromStructuredText }, pureResult, captured.vectors as any[], page, doorHosts);
+          if (notWalls.size) console.log(`[MuPdfRoute Stream] dropped ${notWalls.size} walls that are furniture or label boxes`);
           const geometryHash = acceptedGeometryHash(pureResult.accepted);
           const evidenceHash = acceptedEvidenceHash(pureResult.accepted);
           const result = toExtractionResult(pureResult, { fileName });
@@ -578,15 +640,18 @@ export async function POST(req: NextRequest) {
 
           // STAGE 2: Window extraction
           let windowSpecs: import('@/features/window-pilot/install-pilot-windows').LiveWindowContract[] = [];
+          // every window read, in kept walls or not: what furniture may not take
+          let windowLines: { provenance: { sourcePrimitiveIds: string[] } }[] = [];
           let windowAudit: any = null;
           try {
             const winResult = runWindowPipeline({
               vectors: captured.vectors,
-              wallResult: pureResult,
+              wallResult: wallsForOpenings,
               pageBoundsMupdf,
             }, PURE_WINDOW_DEFAULTS, false) as MuPdfPureWindowResult;
             const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-            const accepted = winResult.accepted ?? [];
+            windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: r.sourceSegmentIds ?? [] } }));
+            const accepted = (winResult.accepted ?? []).filter((r) => !notWalls.has(String(r.selectedPhysicalWallId ?? '')));
             windowSpecs = accepted.map((r) => {
               const from = r.wallLocalInterval?.from ?? 0;
               const to = r.wallLocalInterval?.to ?? 0;
@@ -643,16 +708,10 @@ export async function POST(req: NextRequest) {
           let doorAudit: any = null;
           let doorManifest: any = undefined;
           try {
-            const doorResult = runDoorPipeline({
-              vectors: captured.vectors,
-              wallResult: pureResult,
-              pageBoundsMupdf,
-              annotations: annCapture.annotations,
-              annotationIndex: annCapture.index,
-              annotationCaptureMs,
-            }, PURE_DOOR_DEFAULTS, false) as MuPdfPureDoorResult;
+            const doorResult = earlyDoorResult;
+            if (!doorResult) throw new Error('door extraction failed');
             const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-            const acceptedDoors = doorResult.accepted ?? [];
+            const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
             doorSpecs = acceptedDoors.map((a) => {
               const from = a.wallLocalInterval?.from ?? 0;
               const to = a.wallLocalInterval?.to ?? 0;
@@ -754,8 +813,10 @@ export async function POST(req: NextRequest) {
 
           // STAGE 5 CHUNK: furniture, fittings and fixtures from the drawing's furniture layers
           // (or unclaimed interior blocks on layerless drawings; runs after walls, windows and doors).
-          const claimedForFurniture = buildClaimedVectorIds(pureResult, curved.walls, windowSpecs, doorSpecs);
-          const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, pureResult, curved.facingWalls, claimedForFurniture);
+          // furniture reads against every wall the wall reader found (its own readers set aside
+          // what is furniture), so a dropped tag or bar never comes back as a piece
+          const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
+          const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture);
           if (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0) {
             await sendChunk({ type: 'stage-furniture', furniture });
           }
@@ -817,6 +878,23 @@ export async function POST(req: NextRequest) {
     // out of scope / trusted). Windows below REUSE the vectors captured above so
     // the geometric window pipeline never re-opens or re-parses the PDF.
     const pureResult = wallRaw.pureResult;
+    // doors are read first, against every wall: a wall that holds one stays
+    let earlyDoorResult: MuPdfPureDoorResult | null = null;
+    try {
+      earlyDoorResult = runDoorPipeline({
+        vectors: captured.vectors,
+        wallResult: pureResult,
+        pageBoundsMupdf,
+        annotations: annCapture.annotations,
+        annotationIndex: annCapture.index,
+        annotationCaptureMs,
+      }, PURE_DOOR_DEFAULTS, false) as MuPdfPureDoorResult;
+    } catch (de) {
+      console.warn('[MuPdfRoute] door extraction failed:', de);
+    }
+    const doorHosts = new Set((earlyDoorResult?.accepted ?? []).map((a) => String(a.selectedPhysicalWallId ?? '')));
+    const { full: wallsForOpenings, gone: notWalls } = dropWallsNotWalls({ wallsNotWalls, furnitureTextsFromStructuredText }, pureResult, captured.vectors as any[], page, doorHosts);
+    if (notWalls.size) console.log(`[MuPdfRoute] dropped ${notWalls.size} walls that are furniture or label boxes`);
     const lineageStore = wallRaw.lineageStore;
     const tWallMs = Date.now() - tPdf0;
 
@@ -834,6 +912,8 @@ export async function POST(req: NextRequest) {
 
     // --- Single-pass window extraction (reuses captured vectors) -------------
     let windowSpecs: import('@/features/window-pilot/install-pilot-windows').LiveWindowContract[] = [];
+    // every window read, in kept walls or not: what furniture may not take
+    let windowLines: { provenance: { sourcePrimitiveIds: string[] } }[] = [];
     let windowAudit: any = null;
     let winResult: MuPdfPureWindowResult | null = null;
     const tWin0 = Date.now();
@@ -841,11 +921,12 @@ export async function POST(req: NextRequest) {
       console.log('[MuPdfRoute] Running companion window extractor from captured vectors (single-pass)...');
       winResult = runWindowPipeline({
         vectors: captured.vectors,
-        wallResult: pureResult,
+        wallResult: wallsForOpenings,
         pageBoundsMupdf,
       }, PURE_WINDOW_DEFAULTS, false) as MuPdfPureWindowResult;
       const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-      const accepted = winResult.accepted ?? [];
+      windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: r.sourceSegmentIds ?? [] } }));
+      const accepted = (winResult.accepted ?? []).filter((r) => !notWalls.has(String(r.selectedPhysicalWallId ?? '')));
       windowSpecs = accepted.map((r) => {
         const from = r.wallLocalInterval?.from ?? 0;
         const to = r.wallLocalInterval?.to ?? 0;
@@ -902,16 +983,10 @@ export async function POST(req: NextRequest) {
     const tDoor0 = Date.now();
     try {
       console.log('[MuPdfRoute] Running companion door extractor from captured vectors (single-pass)...');
-      doorResult = runDoorPipeline({
-        vectors: captured.vectors,
-        wallResult: pureResult,
-        pageBoundsMupdf,
-        annotations: annCapture.annotations,
-        annotationIndex: annCapture.index,
-        annotationCaptureMs,
-      }, PURE_DOOR_DEFAULTS, false) as MuPdfPureDoorResult;
+      doorResult = earlyDoorResult;
+      if (!doorResult) throw new Error('door extraction failed');
       const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-      const acceptedDoors = doorResult.accepted ?? [];
+      const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
       doorSpecs = acceptedDoors.map((a) => {
         const from = a.wallLocalInterval?.from ?? 0;
         const to = a.wallLocalInterval?.to ?? 0;
@@ -1162,8 +1237,10 @@ export async function POST(req: NextRequest) {
 
     // Curved walls, glass partitions and pods; straight copies of them are dropped.
     const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
-    const claimedForFurniture = buildClaimedVectorIds(pureResult, curved.walls, windowSpecs, doorSpecs, columnContracts);
-    const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, pureResult, curved.facingWalls, claimedForFurniture);
+    // furniture reads against every wall the wall reader found (its own readers set aside
+    // what is furniture), so a dropped tag or bar never comes back as a piece
+    const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts);
+    const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture);
     const wallsResult = curved.dropWallIds.size
       ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
       : result;

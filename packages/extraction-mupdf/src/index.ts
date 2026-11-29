@@ -88,6 +88,8 @@ export type { FurnitureSubtype, PieceSubPart, RoomContext, SubPartRole, SymbolFi
 export { residualScene, penKey, wallFaceLines, drawnText, RESIDUAL_DEFAULTS } from './furniture-residual';
 export { readSpaceFurniture, spaceLabels, SPACE_DEFAULTS } from './furniture-spaces';
 export type { ReadSpace, SpaceFix, SpaceInput, SpacePiece, SpaceReadResult } from './furniture-spaces';
+export { wallsNotWalls } from './wall-cleanup';
+export type { CleanupReason, CleanupText, CleanupWall } from './wall-cleanup';
 export type { ResidualConfig, ResidualInput, ResidualScene, ResidualText, ResidualVector } from './furniture-residual';
 export {
   readSymbols,
