@@ -3519,6 +3519,16 @@ button.db-render-strip:disabled { cursor: default; }
 
 .db-export { width: 340px; }
 .db-export.is-wide { width: 420px; }
+/* Above phone width the rail and the build card stop above the prompt bar, so
+   on laptops they never cover its right end (Export and send). They scroll
+   inside. Phones keep their own sheet sizes. */
+@media (min-width: 721px) {
+  .db-export { max-height: calc(100% - 80px - var(--db-dock-top, 76px) - 12px); }
+  .db-bc { max-height: calc(100% - 76px - var(--db-dock-top, 76px) - 12px); }
+}
+@media (min-width: 721px) and (max-width: 1180px) {
+  .db-export, .db-bc { max-height: calc(100% - 122px - var(--db-dock-top, 76px) - 12px); }
+}
 .db-export-head { align-items: flex-start; gap: 8px; }
 .db-export-head h4 { font-size: 15px; font-weight: 800; }
 .db-export__sub { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
