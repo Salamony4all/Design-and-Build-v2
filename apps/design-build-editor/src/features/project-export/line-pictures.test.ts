@@ -53,6 +53,21 @@ describe('linesWithProducts', () => {
     expect(out.rows.map((r) => r.brand)).toEqual(['Contract Specification', 'Contract Specification']);
   });
 
+  it('draws a round table from above rather than show a square-cornered catalogue table', () => {
+    const nodes = {
+      t: item('t', { typeId: 'rt', kind: 'table', subtype: 'dining-table', shape: 'round', sizeM: [1.6, 1.6] }, { thumbnail: THUMB }),
+      p: item('p', { typeId: 'pl', kind: 'plant', subtype: 'plant', shape: 'round', sizeM: [0.7, 0.7] }, { thumbnail: THUMB }),
+    };
+    const out = linesWithProducts(nodes, [row('1.07', 'Round Dining Table', ['type:rt']), row('1.17', 'Floor Planter', ['type:pl'])]);
+    const table = out.pictures.get('1.07')!;
+    expect(table.map((p) => p.kind)).toEqual(['outline', 'model']);
+    const ring = (table[0] as { outline: [number, number][] }).outline;
+    expect(ring).toHaveLength(48);
+    expect(Math.hypot(...ring[0])).toBeCloseTo(0.8);
+    // A planter's own model view is the better picture.
+    expect(out.pictures.get('1.17')!.map((p) => p.kind)).toEqual(['model']);
+  });
+
   it('has no picture for a line with no pieces in the model', () => {
     const out = linesWithProducts({}, [row('3.02', 'FL-POR-01 — Floor', [], 'fitout')]);
     expect(out.pictures.get('3.02')).toEqual([]);

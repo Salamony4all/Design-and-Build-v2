@@ -101,10 +101,29 @@ function outlineOf(node: AnyNode): [number, number][] | null {
   return pts.map(([x, y]) => [x - cx, y - cy]);
 }
 
+/** A round table drawn from above: catalogue tables are square-cornered, so their view would mislead. */
+function roundTableOutline(node: AnyNode): [number, number][] | null {
+  const meta = node.metadata && typeof node.metadata === 'object' ? (node.metadata as AnyNode) : null;
+  if (!meta || (meta.shape !== 'round' && meta.shape !== 'circle')) return null;
+  const kind = String(meta.kind ?? '');
+  const subtype = String(meta.subtype ?? '');
+  if (kind !== 'table' && kind !== 'side-table' && !/table/.test(subtype)) return null;
+  const size = Array.isArray(meta.sizeM) ? (meta.sizeM as unknown[]) : [];
+  const rx = Number(size[0]) / 2;
+  const ry = Number(size[1] ?? size[0]) / 2;
+  if (!(rx > 0) || !(ry > 0)) return null;
+  return Array.from({ length: 48 }, (_, i): [number, number] => {
+    const a = (i / 48) * Math.PI * 2;
+    return [rx * Math.cos(a), ry * Math.sin(a)];
+  });
+}
+
 /** Where a line's picture can come from, best first: the product's photo, the model's view, the outline. */
 export function pictureSources(pieces: readonly AnyNode[], product: PlacedProduct | null): PictureSource[] {
   const out: PictureSource[] = [];
   if (product?.imageUrl) out.push({ kind: 'photo', url: product.imageUrl });
+  const round = pieces.map(roundTableOutline).find(Boolean);
+  if (round) out.push({ kind: 'outline', outline: round });
   for (const p of pieces) {
     const thumb = text((p.asset as AnyNode | undefined)?.thumbnail);
     // Catalogue models carry a picture of themselves; built pieces only a placeholder (data:).
