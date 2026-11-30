@@ -8,6 +8,7 @@ import {
   testOpenAiCompatibleConnection,
   loadRegistry,
   getApiKey,
+  getProvider,
 } from 'design-build-provider-registry';
 import { safeBaseUrl } from '@/features/providers/request-provider';
 
@@ -31,15 +32,22 @@ export async function POST(req: NextRequest) {
   //   1. Explicit key supplied in this request (Add mode / freshly typed).
   //   2. A stored provider's persisted key (Edit mode — client sends '' to
   //      mean "keep current", so we resolve it from the registry).
-  //   3. Environment fallback (GEMINI_API_KEY / GOOGLE_API_KEY).
+  //   3. Environment fallback (GEMINI_API_KEY / GOOGLE_API_KEY), for a Gemini
+  //      check only: the server's own key is never sent to an address the
+  //      request names.
   // A blank key reaching Google yields HTTP 403 "unregistered callers", so we
   // must never pass an empty string to the provider SDK.
   let apiKey = body?.apiKey ? String(body.apiKey) : '';
   if (!apiKey && body?.providerId) {
-    const stored = getApiKey(loadRegistry(), String(body.providerId));
-    if (stored && stored !== '__SERVER_RESOLVED_FROM_ENV__') apiKey = stored;
+    const state = loadRegistry();
+    const saved = getProvider(state, String(body.providerId));
+    const stored = getApiKey(state, String(body.providerId));
+    // A saved key is only sent where that provider points.
+    const trim = (u: string | undefined) => (u ?? '').replace(/\/+$/, '');
+    const sameEndpoint = providerType === 'gemini' ? saved?.providerType === 'gemini' : !!saved && trim(saved.baseUrl) === trim(baseUrl);
+    if (stored && stored !== '__SERVER_RESOLVED_FROM_ENV__' && sameEndpoint) apiKey = stored;
   }
-  if (!apiKey) apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY ?? '';
+  if (!apiKey && providerType === 'gemini') apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY ?? '';
 
   try {
     if (providerType === 'gemini') {

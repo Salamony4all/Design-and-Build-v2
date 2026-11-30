@@ -39,6 +39,19 @@ export async function testGeminiConnection(apiKey: string): Promise<TestConnecti
   }
 }
 
+/**
+ * Anthropic's own API. Its chat endpoint takes the OpenAI form (Bearer key), but its model
+ * list is the native one: the key goes as x-api-key with a version header, and a Bearer
+ * key alone gets 400.
+ */
+export function isAnthropicApi(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
 export async function testOpenAiCompatibleConnection(
   baseUrl: string,
   apiKey: string,
@@ -46,8 +59,11 @@ export async function testOpenAiCompatibleConnection(
 ): Promise<TestConnectionResult> {
   try {
     const base = baseUrl.replace(/\/$/, '');
-    const res = await fetch(`${base}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}`, ...(headers ?? {}) },
+    const anthropic = isAnthropicApi(base);
+    const res = await fetch(anthropic ? `${base}/models?limit=100` : `${base}/models`, {
+      headers: anthropic
+        ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', ...(headers ?? {}) }
+        : { Authorization: `Bearer ${apiKey}`, ...(headers ?? {}) },
     });
     if (!res.ok) {
       // Many OpenAI-compatible servers don't implement /models — that's fine;

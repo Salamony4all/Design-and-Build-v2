@@ -102,6 +102,19 @@ const PRESETS: PresetOption[] = [
     keyHint: 'Starts with AIza…',
   },
   {
+    // Claude through Anthropic's OpenAI-compatible endpoint: reads plans and checks the
+    // furniture; renders still need Gemini.
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    type: 'openai-compatible',
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-5-5',
+    icon: '◇',
+    note: 'Reads plans and checks furniture',
+    keyUrl: 'https://platform.claude.com/settings/keys',
+    keyHint: 'Starts with sk-ant-…',
+  },
+  {
     id: 'openai',
     name: 'OpenAI',
     type: 'openai-compatible',
