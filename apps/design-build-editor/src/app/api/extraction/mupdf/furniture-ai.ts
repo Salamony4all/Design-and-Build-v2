@@ -32,6 +32,23 @@ export interface FurnitureCheckReport {
   skipped?: 'nothing to ask' | 'timed out' | 'failed';
   /** Some groups of questions went unanswered, and why (the others were applied). */
   partial?: 'timed out' | 'failed';
+  /** The provider refused the key, when its message says why: so the user knows what to fix. */
+  refused?: CheckRefusal;
+}
+
+/** Why a provider refused a request: the key's spending cap or credit is used up, it is out of quota or rate limited, or the key was not accepted. */
+export type CheckRefusal = 'spending cap' | 'quota' | 'key';
+
+/**
+ * The refusal a provider's error message names, if any. A spending cap or an empty credit
+ * balance does not clear by asking again; a quota message may be a per-minute limit, which
+ * does ("billing" alone says neither: rate limit messages mention it too).
+ */
+export function refusalOf(message: string): CheckRefusal | null {
+  if (/spend(ing)? cap|insufficient[_ ]quota|credit balance|out of credits?/i.test(message)) return 'spending cap';
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(message)) return 'quota';
+  if (/api[_ ]?key not valid|API_KEY_INVALID|invalid[_ ]api[_ ]key|incorrect api key|PERMISSION_DENIED|unauthenticated|unauthori[sz]ed|\b401\b/i.test(message)) return 'key';
+  return null;
 }
 
 /** Side of one crop, pixels: small enough to cost the least a model charges for an image. */
@@ -204,12 +221,13 @@ export async function checkFurnitureWithAi(args: {
     };
     const started = Date.now();
     // A provider that is busy or rate limited (several requests go out at once) is asked
-    // once more after a moment, if there is time.
+    // once more after a moment, if there is time; a spending cap is not asked again.
     const once = async () => {
       try {
         return await runtime.generate(request);
       } catch (e) {
-        const busy = /429|RESOURCE_EXHAUSTED|rate.?limit|quota|503|UNAVAILABLE|overloaded/i.test(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        const busy = /429|RESOURCE_EXHAUSTED|rate.?limit|quota|503|UNAVAILABLE|overloaded/i.test(message) && refusalOf(message) !== 'spending cap';
         if (!busy || ac.signal.aborted || Date.now() - started > timeoutMs - 15000) throw e;
         await new Promise((r) => setTimeout(r, 1500 + Math.random() * 1500));
         return runtime.generate(request);
@@ -217,12 +235,13 @@ export async function checkFurnitureWithAi(args: {
     };
     try {
       const answer = await Promise.race([once(), late]);
-      return { verdicts: lib.parseFurnitureCheck(answer.text, group.map((c) => c.id)), problem: null as null | 'timed out' | 'failed' };
+      return { verdicts: lib.parseFurnitureCheck(answer.text, group.map((c) => c.id)), problem: null as null | 'timed out' | 'failed', refused: null as CheckRefusal | null };
     } catch (e) {
       const timedOut = ac.signal.aborted;
+      const message = e instanceof Error ? e.message : String(e);
       // The provider's message only, with anything key-like taken out.
-      if (!timedOut) console.warn('[MuPdfRoute] furniture check failed:', (e instanceof Error ? e.message : String(e)).replace(/(key=|api[_-]?key["':\s]+)[^&\s"',}]+/gi, '$1hidden').slice(0, 300));
-      return { verdicts: [], problem: timedOut ? ('timed out' as const) : ('failed' as const) };
+      if (!timedOut) console.warn('[MuPdfRoute] furniture check failed:', message.replace(/(key=|api[_-]?key["':\s]+)[^&\s"',}]+/gi, '$1hidden').slice(0, 300));
+      return { verdicts: [], problem: timedOut ? ('timed out' as const) : ('failed' as const), refused: timedOut ? null : refusalOf(message) };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -233,9 +252,10 @@ export async function checkFurnitureWithAi(args: {
   const withGuess = replies.filter((_, i) => i % 2 === 0).flatMap((r) => r.verdicts);
   const blind = replies.filter((_, i) => i % 2 === 1).flatMap((r) => r.verdicts);
   const verdicts = lib.combineCheckVerdicts(cands, withGuess, blind);
+  const refused = replies.find((r) => r.refused)?.refused;
   if (!verdicts.length) {
     const problem = replies.find((r) => r.problem)?.problem ?? 'failed';
-    return { ...found, check: report({ asked: cands.length, skipped: problem }) };
+    return { ...found, check: report({ asked: cands.length, skipped: problem, ...(refused ? { refused } : {}) }) };
   }
   const out = lib.applyFurnitureCheck(found.pieces, cands, verdicts, mPerPt);
   const said = new Map(verdicts.map((v) => [v.id, v]));
@@ -254,5 +274,5 @@ export async function checkFurnitureWithAi(args: {
     confidence: said.get(c.id)?.confidence ?? null,
   }));
   const partial = replies.find((r) => r.problem)?.problem;
-  return { pieces: out.pieces, types: out.types, check: report({ asked: cands.length, answered: verdicts.length, changes: out.changes, answers, ...(partial ? { partial } : {}) }) };
+  return { pieces: out.pieces, types: out.types, check: report({ asked: cands.length, answered: verdicts.length, changes: out.changes, answers, ...(partial ? { partial } : {}), ...(partial && refused ? { refused } : {}) }) };
 }

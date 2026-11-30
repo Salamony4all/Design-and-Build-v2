@@ -39,8 +39,13 @@ export interface ExtractionRun {
 
 /** Sends one stage of the answer to everyone following the read, and records it. */
 export type Emit = (chunk: unknown) => Promise<void>;
-/** Reads the drawing, stage by stage. Resolves true when it ended with a model. */
-export type Produce = (emit: Emit) => Promise<boolean>;
+/**
+ * Reads the drawing, stage by stage. Resolves true when it ended with a model, false when it
+ * failed, and 'unkept' when it ended with a model that a failed outside service left short
+ * (the AI furniture check did not answer): that read is not kept either, so the same file
+ * sent again is asked again.
+ */
+export type Produce = (emit: Emit) => Promise<boolean | 'unkept'>;
 
 export interface RunStoreOptions {
   /** How long a finished read is kept (ms). */
@@ -174,6 +179,7 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
       defer(() => {
         void (async () => {
           let ok = false;
+          let keep = false;
           let release: (() => void) | null = null;
           try {
             const place = take();
@@ -182,7 +188,9 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
               await emit({ type: 'stage-progress', message: 'Waiting for the drawing read before this one' });
               await place.turn;
             }
-            ok = (await produce(emit)) === true;
+            const result = await produce(emit);
+            ok = result === true || result === 'unkept';
+            keep = result === true;
           } catch (e) {
             try {
               await emit({ type: 'error', error: e instanceof Error ? e.message : String(e) });
@@ -196,8 +204,9 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
           run.finishedAt = now();
           tell(run, null);
           run.listeners.clear();
-          // A read that failed is not kept: the next request reads the drawing again.
-          if (!ok) runs.delete(key);
+          // A read that failed, or that a failed service left short, is not kept: the next
+          // request reads the drawing again.
+          if (!keep) runs.delete(key);
           else prune();
           settle();
         })();

@@ -151,6 +151,24 @@ describe('extraction runs', () => {
     expect(calls).toBe(2); // the drawing is read again
   });
 
+  it('does not keep a read that a failed service left short, though it ended with a model', async () => {
+    const store = createExtractionRunStore({ defer: (fn) => fn() });
+    let calls = 0;
+    const unchecked = async (emit: Emit) => {
+      calls++;
+      await emit({ type: 'stage-furniture', check: { skipped: 'failed', refused: 'spending cap' } });
+      await emit({ type: 'stage-complete', ok: true });
+      return 'unkept' as const;
+    };
+    const first = store.open('k', unchecked);
+    expect(types(await readAll(streamRun(first.run, OPEN)))).toEqual(['stage-open', 'stage-furniture', 'stage-complete']);
+    await first.run.finished;
+    expect(first.run.ok).toBe(true);
+    expect(store.get('k')).toBeUndefined();
+    expect(store.open('k', unchecked).state).toBe('new');
+    expect(calls).toBe(2); // asked again, not replayed
+  });
+
   it('reports a read that throws as an error line and does not keep it', async () => {
     const store = createExtractionRunStore({ defer: (fn) => fn() });
     const { run } = store.open('k', async (emit) => {

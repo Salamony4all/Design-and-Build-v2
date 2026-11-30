@@ -11,15 +11,26 @@ export interface FurnitureCheckNoteInput {
   changes: { action: string; from?: string; to?: string; count: number }[];
   skipped?: string;
   partial?: string;
+  /** Why the provider refused the key, when it said ('spending cap', 'quota', 'key'). */
+  refused?: string;
 }
 
 const words = (s?: string) => (s ?? 'piece').replace(/-/g, ' ');
 
+const KEEP = 'so the furniture keeps the names read from the drawing.';
+
+/** The provider's refusal in the user's terms: what to fix. */
+const REFUSED: Record<string, string> = {
+  'spending cap': `The AI furniture check was refused: your AI key has reached its spending cap or run out of credit, ${KEEP} Raise the cap with your AI provider to use it.`,
+  quota: `The AI furniture check was refused: your AI key is out of quota or rate limited for now, ${KEEP}`,
+  key: `The AI furniture check was refused: your AI key was not accepted, ${KEEP}`,
+};
+
 /** What the check changed, or why it changed nothing; null when there was nothing to ask. */
 export function describeFurnitureCheck(r?: FurnitureCheckNoteInput | null): string | null {
   if (!r || r.skipped === 'nothing to ask') return null;
-  if (r.skipped === 'timed out') return 'The AI furniture check took too long, so the furniture keeps the names read from the drawing.';
-  if (r.skipped || r.answered === 0) return 'The AI furniture check did not answer, so the furniture keeps the names read from the drawing.';
+  if (r.skipped === 'timed out') return `The AI furniture check took too long, ${KEEP}`;
+  if (r.skipped || r.answered === 0) return (r.refused && REFUSED[r.refused]) || `The AI furniture check did not answer, ${KEEP}`;
   const n = r.partial ? r.answered : r.asked;
   const types = `${n} furniture ${n === 1 ? 'type' : 'types'}${r.partial ? ` of ${r.asked}` : ''}`;
   if (!r.changes.length) return `AI checked ${types} and agreed with the names read from the drawing.`;

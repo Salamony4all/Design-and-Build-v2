@@ -297,7 +297,7 @@ async function furnitureFor(
       });
       found = { ...read, pieces: checked.pieces, types: checked.types };
       check = checked.check;
-      console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped})` : ''}.`);
+      console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped}${check.refused ? `: ${check.refused}` : ''})` : ''}.`);
     }
     if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...none, layers: found.layers, ...(check ? { check } : {}) };
     const frameIn = lib.documentFrameFromPure(pureResult);
@@ -903,7 +903,10 @@ export async function POST(req: NextRequest) {
             ok: true,
             timings: { totalMs: Date.now() - t0 },
           });
-          return true;
+          // A read whose AI furniture check went unanswered, in whole or in part, is not kept:
+          // the same drawing sent again (once the user has fixed the key, say) is asked again.
+          const check = (furniture as { check?: FurnitureCheckReport }).check;
+          return check && (check.skipped === 'failed' || check.skipped === 'timed out' || check.partial) ? 'unkept' : true;
         } catch (streamErr) {
           console.error('[MuPdfRoute Stream] internal error:', streamErr);
           await sendChunk({ type: 'error', error: streamErr instanceof Error ? streamErr.message : String(streamErr) });

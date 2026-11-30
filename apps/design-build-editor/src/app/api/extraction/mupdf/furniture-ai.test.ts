@@ -10,7 +10,7 @@ import {
   pickCheckCandidates,
 } from 'design-build-extraction-mupdf';
 import type { AiModelRuntime, ModelRequest } from 'design-build-extraction-ai';
-import { checkFurnitureWithAi, renderCheckImage } from './furniture-ai';
+import { checkFurnitureWithAi, refusalOf, renderCheckImage } from './furniture-ai';
 
 const lib = { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts };
 
@@ -120,7 +120,36 @@ describe('AI furniture check in the extraction route', () => {
     const broken = fakeRuntime(async () => { throw new Error('quota exceeded for key=abc123'); });
     const failed = await checkFurnitureWithAi({ lib, mupdf, page, found: { pieces, types }, dropped: [], mPerPt: M_PER_PT, runtime: broken, modelId: 'm' });
     expect(failed.pieces).toBe(pieces);
-    expect(failed.check.skipped).toBe('failed');
+    expect(failed.check).toMatchObject({ skipped: 'failed', refused: 'quota' });
+    const other = fakeRuntime(async () => { throw new Error('socket hang up'); });
+    const unknown = await checkFurnitureWithAi({ lib, mupdf, page, found: { pieces, types }, dropped: [], mPerPt: M_PER_PT, runtime: other, modelId: 'm' });
+    expect(unknown.check.skipped).toBe('failed');
+    expect(unknown.check.refused).toBeUndefined();
+  });
+
+  it('does not ask again past a spending cap, and says why', async () => {
+    const page = samplePage();
+    const pieces = [deskPiece()];
+    const types = groupFurnitureTypes(pieces);
+    const runtime = fakeRuntime(async () => {
+      throw new Error('{"error":{"code":429,"message":"Your project has exceeded its monthly spending cap.","status":"RESOURCE_EXHAUSTED"}}');
+    });
+    const out = await checkFurnitureWithAi({ lib, mupdf, page, found: { pieces, types }, dropped: [], mPerPt: M_PER_PT, runtime, modelId: 'm' });
+    expect(runtime.requests).toHaveLength(2); // the two askings, neither repeated
+    expect(out.pieces).toBe(pieces);
+    expect(out.check).toMatchObject({ asked: 1, answered: 0, skipped: 'failed', refused: 'spending cap' });
+  });
+
+  it('names the provider’s refusals', () => {
+    expect(refusalOf('Your project has exceeded its monthly spending cap.')).toBe('spending cap');
+    expect(refusalOf('429 insufficient_quota: You exceeded your current quota, please check your plan and billing details.')).toBe('spending cap');
+    expect(refusalOf('Your credit balance is too low to access the API')).toBe('spending cap');
+    // a per-minute limit mentions quota and billing too, and clears by itself
+    expect(refusalOf('You exceeded your current quota, please check your plan and billing details.')).toBe('quota');
+    expect(refusalOf('429 RESOURCE_EXHAUSTED: Resource has been exhausted (e.g. check quota).')).toBe('quota');
+    expect(refusalOf('API key not valid. Please pass a valid API key.')).toBe('key');
+    expect(refusalOf('401 Incorrect API key provided')).toBe('key');
+    expect(refusalOf('socket hang up')).toBeNull();
   });
 
   it('asks a large sheet in parallel groups and keeps the answers of the groups that reply', async () => {

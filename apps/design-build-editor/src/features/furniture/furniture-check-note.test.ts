@@ -13,6 +13,15 @@ describe('AI furniture check note', () => {
     expect(describeFurnitureCheck({ asked: 9, answered: 0, changes: [] })).toMatch(/did not answer/);
   });
 
+  it('says what to fix when the provider refused the key', () => {
+    expect(describeFurnitureCheck({ asked: 13, answered: 0, changes: [], skipped: 'failed', refused: 'spending cap' })).toBe(
+      'The AI furniture check was refused: your AI key has reached its spending cap or run out of credit, so the furniture keeps the names read from the drawing. Raise the cap with your AI provider to use it.',
+    );
+    expect(describeFurnitureCheck({ asked: 13, answered: 0, changes: [], skipped: 'failed', refused: 'quota' })).toMatch(/out of quota or rate limited/);
+    expect(describeFurnitureCheck({ asked: 13, answered: 0, changes: [], skipped: 'failed', refused: 'key' })).toMatch(/key was not accepted/);
+    expect(describeFurnitureCheck({ asked: 13, answered: 0, changes: [], skipped: 'failed', refused: 'something new' })).toMatch(/did not answer/);
+  });
+
   it('says the check agreed', () => {
     expect(describeFurnitureCheck({ asked: 1, answered: 1, changes: [] })).toBe('AI checked 1 furniture type and agreed with the names read from the drawing.');
   });
