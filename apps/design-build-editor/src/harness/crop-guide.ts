@@ -71,3 +71,41 @@ export async function cropGuideToRoi(
     return undefined;
   }
 }
+
+/**
+ * Client-only: the first page of a PDF drawn as a PNG data URL, its long side at
+ * most `maxEdgePx` (2x at most), on white. The AI reader's Guide for a PDF upload:
+ * the model read the same page drawn as a picture on the server, and the Guide
+ * needs browser-decodable raster bytes (never a raw PDF in a texture loader).
+ * Undefined when the page cannot be drawn.
+ */
+export async function renderPdfFirstPage(pdfBytes: Uint8Array, maxEdgePx = 3072): Promise<string | undefined> {
+  try {
+    const pdfjs = await import('pdfjs-dist');
+    const workerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url);
+    (pdfjs as unknown as { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = workerUrl.href;
+
+    const loadingTask = pdfjs.getDocument({ data: pdfBytes.slice() });
+    const doc = await loadingTask.promise;
+    const page = await doc.getPage(1);
+    const natural = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, maxEdgePx / Math.max(natural.width, natural.height, 1));
+    const viewport = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { await loadingTask.destroy(); return undefined; }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+
+    const dataUrl = canvas.toDataURL('image/png');
+    await loadingTask.destroy();
+    return dataUrl;
+  } catch (e) {
+    console.warn('[renderPdfFirstPage] failed:', e);
+    return undefined;
+  }
+}

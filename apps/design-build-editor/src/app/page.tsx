@@ -1398,7 +1398,13 @@ export default function Home() {
             // unknown bytes to image/png.
             const guideBytes = extractionBytesRef.current;
             const verifier = await import('@/harness/verified-image');
-            const verified = verifier.createVerifiedImageDataUrl(guideBytes, undefined);
+            let verified = verifier.createVerifiedImageDataUrl(guideBytes, undefined);
+            // A PDF read by AI: its first page drawn as the Guide picture (the page the model read).
+            if (!verified.ok && verified.reason === 'PDF_NOT_RASTERIZED' && guideBytes?.length) {
+              const { renderPdfFirstPage } = await import('@/harness/crop-guide');
+              const pageUrl = await renderPdfFirstPage(guideBytes);
+              if (pageUrl) verified = { ok: true, dataUrl: pageUrl, mime: 'image/png' };
+            }
             let guideDataUrl: string | undefined;
             if (verified.ok) {
               guideDataUrl = verified.dataUrl;
@@ -2709,11 +2715,16 @@ export default function Home() {
 
     // AI-native Guide: the uploaded plan image (PNG/JPEG) — verify the ACTUAL
     // byte signature and reject anything that isn't a browser-decodable raster
-    // (never default unknown bytes to image/png). A PDF here is impossible (AI mode
-    // only accepts raster images), but the verifier keeps the contract uniform.
+    // (never default unknown bytes to image/png). A PDF (AI mode takes PDFs too) is
+    // drawn as a picture first: its first page, the page the model read.
     const { createVerifiedImageDataUrl, autoCropDrawing } = await import('@/harness/verified-image');
     const { computeBuildingFrame } = await import('@/harness/building-frame');
-    const guideVerified = createVerifiedImageDataUrl(bytes, undefined);
+    let guideVerified = createVerifiedImageDataUrl(bytes, undefined);
+    if (!guideVerified.ok && guideVerified.reason === 'PDF_NOT_RASTERIZED' && bytes?.length) {
+      const { renderPdfFirstPage } = await import('@/harness/crop-guide');
+      const pageUrl = await renderPdfFirstPage(bytes);
+      if (pageUrl) guideVerified = { ok: true, dataUrl: pageUrl, mime: 'image/png' };
+    }
     const rawGuideUrl = guideVerified.ok ? guideVerified.dataUrl : undefined;
     const croppedGuide = rawGuideUrl ? await autoCropDrawing(rawGuideUrl) : { dataUrl: rawGuideUrl };
     const guideDataUrl = croppedGuide.dataUrl;
