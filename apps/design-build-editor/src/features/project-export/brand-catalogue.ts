@@ -27,6 +27,7 @@ export interface CatalogueProduct {
   sub_category?: string | null;
   description?: string | null;
   image_url?: string | null;
+  official_url?: string | null;
   verified?: boolean | null;
   hybrid_score?: number | null;
 }
@@ -116,19 +117,14 @@ export function cleanModel(model: string): string {
 export function pickProduct(products: readonly CatalogueProduct[], trait: LineTrait, row: StandaloneBoqRow): CatalogueProduct | null {
   const query = trait.subtype ? PRODUCT_QUERIES[trait.subtype] : undefined;
   if (!query) return null;
-  const round = trait.shape === 'round' || trait.shape === 'circle';
-  const lShaped = trait.shape === 'l-shape' || trait.subtype === 'l-sofa';
   const prefer = preferFor(row);
   let best: CatalogueProduct | null = null;
   let bestScore = -Infinity;
   for (const p of products) {
     if (!p.image_url || !p.product_id) continue;
+    if (!fits({ model: p.model, category: p.sub_category ?? undefined, description: p.description ?? undefined, hints: urlHints(p.official_url) }, query, trait)) continue;
     const description = p.description ?? '';
-    const words = `${p.model} ${p.sub_category ?? ''} ${description.split('.')[0]}`;
-    if (!query.must.every((m) => m.test(words)) || query.not?.test(words)) continue;
     const text = `${p.model} ${description}`;
-    if (round && !ROUND.test(text)) continue;
-    if (!lShaped && L_SHAPED.test(p.model)) continue;
     const score =
       (p.hybrid_score ?? 0) +
       (prefer?.test(text) ? 0.3 : 0) +
@@ -140,6 +136,44 @@ export function pickProduct(products: readonly CatalogueProduct[], trait: LineTr
     }
   }
   return best;
+}
+
+/**
+ * A product's own words against a line's rule: the item named, nothing contrary (in its words or
+ * the `hints`, such as its page address), round for round, straight for straight.
+ */
+function fits(p: { model: string; category?: string; description?: string; hints?: string }, query: ProductQuery, trait: LineTrait): boolean {
+  const description = p.description ?? '';
+  const words = `${p.model} ${p.category ?? ''} ${description.split('.')[0]}`;
+  if (!query.must.every((m) => m.test(words)) || query.not?.test(`${words} ${p.hints ?? ''}`)) return false;
+  const round = trait.shape === 'round' || trait.shape === 'circle';
+  const lShaped = trait.shape === 'l-shape' || trait.subtype === 'l-sofa';
+  if (round && !ROUND.test(`${p.model} ${description}`)) return false;
+  if (!lShaped && L_SHAPED.test(p.model)) return false;
+  return true;
+}
+
+/**
+ * True when a product (BOQ Flow's match for a line) is the line's item by the rules `pickProduct`
+ * uses: BOQ Flow's matcher can fall back to anything in its budget (a school desk for a bed, an
+ * outdoor coffee table for a bedside table). Lines of a kind with no rule pass.
+ */
+export function productFitsLine(
+  product: { model: string; category?: string; description?: string; productUrl?: string },
+  trait: LineTrait | undefined,
+): boolean {
+  const query = trait?.subtype ? PRODUCT_QUERIES[trait.subtype] : undefined;
+  if (!trait || !query) return true;
+  return fits({ ...product, hints: urlHints(product.productUrl) }, query, trait);
+}
+
+/** The words of a product page's address, which often say what the name does not ("…-sofa-garden-outside-steel"). */
+function urlHints(url: string | null | undefined): string {
+  try {
+    return url ? new URL(url).pathname.replace(/[-_/.]+/g, ' ') : '';
+  } catch {
+    return '';
+  }
 }
 
 /** Bespoke joinery: the fabrication catalogue's entry for the item's kind and shape. */
@@ -193,6 +227,28 @@ async function rest<T>(cfg: Config, path: string, init?: RequestInit): Promise<T
     return r.ok ? ((await r.json()) as T) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Fills in the brand-database id of matched products that came without one (BOQ Flow's older
+ * cached matches), found by their picture's address, so their pictures load through the app.
+ */
+export async function resolveCatalogueIds(matches: ReadonlyMap<string, { product: { productId?: string; imageUrl?: string } }>): Promise<void> {
+  const cfg = config();
+  if (!cfg) return;
+  const missing = [...matches.values()].filter((m) => !m.product.productId && m.product.imageUrl && !/\.supabase\.co\/storage\//i.test(m.product.imageUrl));
+  const urls = [...new Set(missing.map((m) => m.product.imageUrl as string))].slice(0, 80);
+  const idOf = new Map<string, string>();
+  await Promise.all(
+    urls.map(async (url) => {
+      const rows = await rest<{ id: string }[]>(cfg, `catalog_products?select=id&image_url=eq.${encodeURIComponent(url)}&limit=1`);
+      if (rows?.[0]?.id && isCatalogueId(rows[0].id)) idOf.set(url, rows[0].id);
+    }),
+  );
+  for (const m of missing) {
+    const id = idOf.get(m.product.imageUrl as string);
+    if (id) m.product.productId = id;
   }
 }
 

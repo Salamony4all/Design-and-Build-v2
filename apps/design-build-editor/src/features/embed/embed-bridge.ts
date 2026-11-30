@@ -72,6 +72,8 @@ export interface EmbedProduct {
   finishes?: { role: string; code?: string; name: string; hex: string }[];
   /** A custom item: the drawn furniture type it stands in for (from `furniture-ready`). */
   typeId?: string;
+  /** Design & Build's own BOQ line matched by BOQ Flow: the drawn types the line counts. */
+  typeIds?: string[];
 }
 
 export type ParentMessage =

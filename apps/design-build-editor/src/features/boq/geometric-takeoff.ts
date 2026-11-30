@@ -74,6 +74,8 @@ export interface StandaloneBoqRow {
    * furniture types, `sub:<subtype>` for sanitary fittings (wc, basin, shower, bathtub, urinal).
    */
   tagKeys?: string[];
+  /** Where the line's product and price come from when not the takeoff (BOQ Flow's match). */
+  source?: string;
 }
 
 const r2 = (v: number): number => Math.round((Number.isFinite(v) ? v : 0) * 100) / 100;

@@ -55,7 +55,16 @@ import { validateStructuralScene, type StructuralValidationResult } from '@/harn
 import { projectLabelFromFiles } from '@/components/dynamic-project-label';
 import { validateEvent } from 'design-build-extraction-ai';
 import type { BuildStage, ProgressiveBuildEvent, FurnitureCandidate } from 'design-build-extraction-ai';
-import { ExportRail, filterCommercialNodes } from '@/features/project-export/ExportRail';
+import { ExportRail, filterCommercialNodes, type BoqFlowMatchState } from '@/features/project-export/ExportRail';
+import {
+  applyMatch as applyBoqFlowMatch,
+  batchRows as boqFlowBatchRows,
+  furnishProducts as boqFlowFurnishProducts,
+  joineryFits as boqFlowJoineryFits,
+  matchWithBoqFlow,
+  type BoqFlowLineMatch,
+  type BudgetTier,
+} from '@/features/boqflow/boqflow-match';
 import { runStandaloneExport, type StandaloneExportKind, type StandaloneRenderEntry } from '@/features/project-export/standalone-export-suite';
 import { computeSceneGeometricTakeoff, synthesizeStandaloneBoqFromTakeoff, type GeometricTakeoff, type StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
 import type { ProjectPlanMetaInput } from '@/features/project-export/dynamic-project-planner';
@@ -3575,11 +3584,16 @@ export default function Home() {
   const [standaloneRenders, setStandaloneRenders] = useState<StandaloneRenderEntry[]>([]);
   const [standaloneTakeoff, setStandaloneTakeoff] = useState<GeometricTakeoff | null>(null);
   const [standaloneBoq, setStandaloneBoq] = useState<StandaloneBoqRow[]>([]);
+  const projectMetaRef = useRef<ProjectPlanMetaInput & { company?: string }>({});
   const [projectMeta, setProjectMeta] = useState<ProjectPlanMetaInput & { company?: string }>({
     company: 'Design & Build Studio',
     currency: 'OMR',
     vatPercent: 5,
   });
+  projectMetaRef.current = projectMeta;
+  // BOQ Flow's matches for this plan's BOQ lines (by line id), in the budget tier they were made in.
+  const boqFlowRef = useRef<{ plan: string; tier: BudgetTier; matches: Map<string, BoqFlowLineMatch> } | null>(null);
+  const [boqFlowState, setBoqFlowState] = useState<BoqFlowMatchState>({ busy: false, tier: 'mid' });
   const [exportBusy, setExportBusy] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -3978,7 +3992,12 @@ export default function Home() {
       const plan = String(DIAG.uploadedFileName ?? '');
       if (boqEditsRef.current.plan !== plan) boqEditsRef.current = { plan, rows: new Map() };
       const edits = boqEditsRef.current.rows;
-      const rows = synthesizeStandaloneBoqFromTakeoff(takeoff).map((row) => {
+      const matched = boqFlowRef.current?.plan === plan ? boqFlowRef.current : null;
+      const currency = projectMetaRef.current.currency || 'OMR';
+      const rows = synthesizeStandaloneBoqFromTakeoff(takeoff).map((synth) => {
+        // BOQ Flow's product and price for the line, then the user's own quantity and rate on top
+        const m = matched?.matches.get(synth.id);
+        const row = m ? applyBoqFlowMatch(synth, m, currency) : synth;
         const edit = edits.get(row.id);
         if (!edit) return row;
         const qty = edit.qty ?? row.qty;
@@ -3997,6 +4016,69 @@ export default function Home() {
     setStandaloneTakeoff(current.takeoff);
     setStandaloneBoq(current.rows);
   }, [currentStandaloneBoq]);
+
+  /**
+   * BOQ Flow's brand matching from here: the BOQ's lines go to BOQ Flow's matcher (the one its own
+   * tables use) in the chosen budget tier; each matched line takes the product's brand, model and
+   * price, and the model's pieces the product with its picture (so renders and every document
+   * show it). Needs the account both apps share; runs on the user's own Gemini key when kept here.
+   */
+  const handleBoqFlowMatch = useCallback(async (tier: BudgetTier) => {
+    if (boqFlowState.busy) return;
+    const current = currentStandaloneBoq();
+    if (!current) return;
+    const rows = boqFlowBatchRows(current.rows);
+    if (!rows.length) {
+      setBoqFlowState({ busy: false, tier, error: 'There are no BOQ lines to match yet.' });
+      return;
+    }
+    const auth = await import('@/features/auth/auth-session');
+    const token = await auth.accessToken();
+    if (!token) {
+      setBoqFlowState({ busy: false, tier, error: 'Sign in first: BOQ Flow matches for your account (the same as in BOQ Flow).' });
+      auth.openSignIn('Sign in to match real products with BOQ Flow');
+      return;
+    }
+    const { geminiKey } = await import('@/features/providers/browser-provider-store');
+    setBoqFlowState({ busy: true, tier, done: 0, total: rows.length });
+    try {
+      const matches = await matchWithBoqFlow(rows, {
+        tier,
+        token,
+        geminiKey: geminiKey(),
+        onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
+      });
+      // BOQ Flow's matcher can fall back to anything in its budget: a match stays only when it is the line's item.
+      const { productFitsLine, resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
+      const { linesWithProducts } = await import('@/features/project-export/line-pictures');
+      const sceneNodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
+      const { traits } = linesWithProducts(sceneNodes, current.rows);
+      let declined = 0;
+      for (const row of current.rows) {
+        const m = matches.get(row.id);
+        if (!m || row.division === 'fitout') continue;
+        const product = { model: m.product.model ?? '', category: m.product.category, description: m.product.description, productUrl: m.product.productUrl };
+        const fits = row.division === 'joinery' ? boqFlowJoineryFits(row, m.product) : productFitsLine(product, traits.get(row.sn));
+        if (!fits) {
+          matches.delete(row.id);
+          declined++;
+        }
+      }
+      await resolveCatalogueIds(matches);
+      boqFlowRef.current = { plan: String(DIAG.uploadedFileName ?? ''), tier, matches };
+      // The model: each matched product on the drawn types its line counts.
+      const next = currentStandaloneBoq();
+      const products = next ? boqFlowFurnishProducts(next.rows, matches, window.location.origin) : [];
+      embedProductsRef.current = products;
+      await furnishWithProducts();
+      computeAndSyncStandaloneTakeoff();
+      setBoqFlowState({ busy: false, tier, matched: matches.size, declined, total: rows.length, placed: products.length });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBoqFlowState({ busy: false, tier, error: message });
+      if ((e as { code?: string })?.code === 'sign-in') auth.openSignIn('Sign in to match real products with BOQ Flow');
+    }
+  }, [boqFlowState.busy, currentStandaloneBoq, computeAndSyncStandaloneTakeoff, furnishWithProducts]);
   // The open export panel follows the model while it is still being built (doors, windows and
   // furniture arrive after the walls).
   const exportSceneCount = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
@@ -4805,6 +4887,8 @@ export default function Home() {
         exportStatus={exportStatus}
         exportError={exportError}
         busy={exportBusy}
+        boqFlow={boqFlowState}
+        onBoqFlowMatch={(tier) => void handleBoqFlowMatch(tier)}
       />
       )}
 

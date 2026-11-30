@@ -6,7 +6,9 @@
 
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
 import { itemKeys } from './annotated-plan';
-import { catalogueImageUrl, isCatalogueId, type LineTrait } from './brand-catalogue';
+import { CARD_PICTURE_SHARE, catalogueImageUrl, isCatalogueId, type LineTrait } from './brand-catalogue';
+
+const CARD_PICTURE = /\/(fitout-v2|fabrication)\//i;
 
 type AnyNode = Record<string, unknown>;
 
@@ -127,7 +129,9 @@ export function pictureSources(pieces: readonly AnyNode[], product: PlacedProduc
   const out: PictureSource[] = [];
   // A brand-database product: its picture through the app first (most brand sites do not let a page read their images).
   if (product && isCatalogueId(product.id)) out.push({ kind: 'photo', url: catalogueImageUrl(product.id) });
-  if (product?.imageUrl) out.push({ kind: 'photo', url: product.imageUrl });
+  // BOQ Flow's fit-out and fabrication cards carry labels and a caption under the picture.
+  if (product?.imageUrl && CARD_PICTURE.test(product.imageUrl)) out.push({ kind: 'reference', url: product.imageUrl, keepTop: CARD_PICTURE_SHARE });
+  else if (product?.imageUrl) out.push({ kind: 'photo', url: product.imageUrl });
   const round = pieces.map(roundTableOutline).find(Boolean);
   if (round) out.push({ kind: 'outline', outline: round });
   for (const p of pieces) {

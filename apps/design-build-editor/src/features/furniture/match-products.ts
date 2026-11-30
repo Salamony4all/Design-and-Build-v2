@@ -38,6 +38,8 @@ export interface MatchProduct {
   finishes?: { role: string; code?: string; name: string; hex: string }[];
   /** A custom item set on one drawn type (its pieces take it, whatever their kind). */
   typeId?: string;
+  /** A product for the drawn types a BOQ line counts (Design & Build's own lines matched by BOQ Flow). */
+  typeIds?: string[];
 }
 
 export interface ProductMatch {
@@ -207,20 +209,23 @@ export function matchProducts(pieces: MatchPiece[], products: MatchProduct[]): M
   const placed = new Map<string, ProductMatch>();
   for (const p of products) placed.set(p.id, { productId: p.id, qty: Math.max(1, p.qty), placed: 0, typeIds: [] });
   const usedTypes = new Set<string>();
-  // Items set on a drawn type by hand (custom pieces with their own picture) take it first.
+  // Items set on drawn types (a custom piece with its own picture, or a line's own types) take them first.
   for (const product of products) {
-    const t = product.typeId ? types.get(product.typeId) : undefined;
-    if (!t || usedTypes.has(t.typeId)) continue;
-    const m = placed.get(product.id)!;
-    usedTypes.add(t.typeId);
-    m.typeIds.push(t.typeId);
-    m.placed += t.pieceIds.length;
-    for (const id of t.pieceIds) byPiece[id] = product.id;
+    const wanted = [...(product.typeId ? [product.typeId] : []), ...(product.typeIds ?? [])];
+    for (const typeId of wanted) {
+      const t = types.get(typeId);
+      if (!t || usedTypes.has(t.typeId)) continue;
+      const m = placed.get(product.id)!;
+      usedTypes.add(t.typeId);
+      m.typeIds.push(t.typeId);
+      m.placed += t.pieceIds.length;
+      for (const id of t.pieceIds) byPiece[id] = product.id;
+    }
   }
 
   const candidates: { score: number; product: MatchProduct; type: TypeGroup }[] = [];
   for (const product of products) {
-    if (product.typeId || product.placeable3D === false) continue;
+    if (product.typeId || product.typeIds?.length || product.placeable3D === false) continue;
     const text = `${product.category ?? ''} ${product.description}`;
     // The line's own words first (the BOQ text), then its catalogue category, then structured designBuildKind.
     const kind = resolveProductKind(product);

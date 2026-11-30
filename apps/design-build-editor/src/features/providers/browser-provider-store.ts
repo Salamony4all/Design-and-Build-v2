@@ -372,6 +372,20 @@ function toBase64(s: string): string {
 }
 
 /**
+ * This browser's Gemini key (the render pick, then the extraction pick, then any Gemini
+ * provider kept here), or ''. BOQ Flow's matcher takes it so its calls run on the user's key.
+ */
+export function geminiKey(): string {
+  if (!hasBrowserStore()) return '';
+  const st = loadBrowserRegistry();
+  const byId = (id?: string) => (id ? st.providers.find((x) => x.id === id) : undefined);
+  const p = [byId(st.activeRenderProvider?.providerId), byId(st.activeExtractionModel?.providerId), ...st.providers].find(
+    (x): x is StoredProvider => !!x && x.enabled && x.providerType === 'gemini' && apiKeyOf(x).length > 0,
+  );
+  return p ? apiKeyOf(p) : '';
+}
+
+/**
  * Header carrying this browser's provider (and its key) for one request. Empty
  * when the provider for the slot is kept by a local dev server instead, which
  * then uses its own registry exactly as before.

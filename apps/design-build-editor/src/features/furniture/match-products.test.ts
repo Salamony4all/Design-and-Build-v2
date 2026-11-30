@@ -79,6 +79,19 @@ describe('matchProducts', () => {
     expect(r.unplacedProductIds).toEqual(['lost']);
   });
 
+  it('puts a line matched by BOQ Flow on exactly the drawn types it counts', () => {
+    const r = matchProducts(pieces, [
+      { id: 'arcos', description: 'Lounge Armchair, ~840 × 800 mm', qty: 18, typeIds: ['ft_tub'] },
+      { id: 'table', description: 'Round Dining Table, Ø 1580 mm', qty: 6, typeIds: ['ft_table', 'ft_missing'] },
+      { id: 'sofa', description: 'Lounge chair', qty: 5 },
+    ]);
+    expect(r.byPiece.c0).toBe('arcos');
+    expect(r.byPiece.t6).toBe('table');
+    expect(r.products.find((m) => m.productId === 'table')).toMatchObject({ placed: 6, typeIds: ['ft_table'] });
+    // the open line cannot take the chairs a matched line already holds
+    expect(Object.entries(r.byPiece).filter(([, id]) => id === 'sofa').every(([pid]) => !pid.startsWith('c'))).toBe(true);
+  });
+
   it('never gives one drawn type to two lines', () => {
     const r = matchProducts(pieces, [
       { id: 'a', description: 'Lounge chair', qty: 18 },

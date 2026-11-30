@@ -7,6 +7,7 @@ import {
   fabricationSkuFor,
   isCatalogueId,
   pickProduct,
+  productFitsLine,
   type CatalogueProduct,
   type LineTrait,
 } from './brand-catalogue';
@@ -30,6 +31,7 @@ describe('pickProduct', () => {
       product(3, 'Club armchair', { hybrid_score: 0.7, image_url: null }),
       product(4, 'Arcos - Lounge armchair #1462883', { hybrid_score: 0.6 }),
       product(5, 'Bergere', { hybrid_score: 0.5, verified: true }),
+      product(6, 'Lounge armchair', { hybrid_score: 0.95, official_url: 'https://www.example.com/p/lounge-armchair-garden-outdoor-teak/' }),
     ];
     expect(pickProduct(products, trait('armchair'), row('1.01', 'Lounge Armchair'))?.product_id).toBe(ID(4));
   });
@@ -60,6 +62,18 @@ describe('pickProduct', () => {
     expect(pickProduct(desks, trait('desk', 'l-shape', 'desk'), row('1.08', 'L-Shaped Desk'))?.product_id).toBe(ID(1));
     const tables = [product(1, 'AMARA Dining Table', { description: 'AMARA Dining Table (AI Suggested)', hybrid_score: 1 }), product(2, 'Dining Table - 2', { hybrid_score: 0.9 })];
     expect(pickProduct(tables, trait('dining-table', 'rect', 'table'), row('1.02', 'Dining Table'))?.product_id).toBe(ID(2));
+  });
+});
+
+describe('productFitsLine', () => {
+  it('keeps a BOQ Flow match only when it is the line item', () => {
+    expect(productFitsLine({ model: 'Bonita Outdoor Coffee Table', category: 'Coffee Tables' }, trait('bedside-table', 'rect', 'table'))).toBe(false);
+    expect(productFitsLine({ model: 'School Desk 01' }, trait('single-bed', 'rect', 'bed'))).toBe(false);
+    expect(productFitsLine({ model: 'Two seats sofa', category: 'Sofas', productUrl: 'https://www.emu.it/en/p/two-seats-sofa-garden-outside-steel-athena-3417/' }, trait('sofa'))).toBe(false);
+    expect(productFitsLine({ model: 'Fe2 H160 L80 Wardrobe Cabinet #1199739', category: 'Storage And Shelves' }, trait('wardrobe', 'rect', 'storage'))).toBe(true);
+    expect(productFitsLine({ model: 'To Coffee Round Coffee Table', category: 'Coffee Tables' }, trait('coffee-table', 'round', 'table'))).toBe(true);
+    expect(productFitsLine({ model: 'Anything' }, trait('kiosk', 'rect', 'joinery'))).toBe(true);
+    expect(productFitsLine({ model: 'Anything' }, undefined)).toBe(true);
   });
 });
 

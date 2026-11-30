@@ -292,8 +292,11 @@ async function loadPictures(snap: ReturnType<typeof resolveSnapshotData>): Promi
  */
 async function applyBrandCatalogue(snap: ReturnType<typeof resolveSnapshotData>): Promise<void> {
   let picks: Awaited<ReturnType<typeof brandCatalogue>>;
+  // Lines BOQ Flow matched keep their product (fit-out lines still take the catalogue's picture).
+  const skip = new Set(snap.placed);
+  for (const r of snap.boqRows) if (r.division !== 'fitout' && /BOQ Flow/.test(r.source ?? '')) skip.add(r.sn);
   try {
-    picks = await brandCatalogue(snap.boqRows, snap.traits, snap.placed);
+    picks = await brandCatalogue(snap.boqRows, snap.traits, skip);
   } catch (e) {
     console.warn('[export] brand catalogue', e);
     return;
@@ -303,7 +306,7 @@ async function applyBrandCatalogue(snap: ReturnType<typeof resolveSnapshotData>)
     const pick = picks.get(row.sn);
     if (!pick) return row;
     const sources = snap.pictureSources.get(row.sn) ?? [];
-    snap.productSource.set(row.sn, pick.note);
+    if (!row.source) snap.productSource.set(row.sn, pick.note);
     if (pick.kind === 'product') {
       snap.pictureSources.set(row.sn, [{ kind: 'proposed', url: catalogueImageUrl(pick.productId) }, ...sources]);
       snap.proposed++;
@@ -460,6 +463,9 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
 
   const productSource = new Map<string, string>();
   for (const sn of lines.products.keys()) productSource.set(sn, 'Placed from BOQ Flow (matched product)');
+  for (const row of lines.rows) if (row.source) productSource.set(row.sn, row.source);
+  /** Lines whose product and price BOQ Flow matched (furniture, joinery and fit-out). */
+  const boqFlowLines = lines.rows.filter((r) => /BOQ Flow/.test(r.source ?? '')).length;
   return {
     safeNodes,
     takeoff,
@@ -470,6 +476,7 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
     productSource,
     /** Lines whose brand and model were proposed from the brand catalogue. */
     proposed: 0,
+    boqFlowLines,
     title,
     slug: safeSlug(title),
     company,
@@ -608,7 +615,9 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
   [
     'Notes',
     'Quantities are measured from the 3D model built from the drawing; the last column gives each line\'s basis. Pieces of one kind within 10% in size share a line.',
-    `Rates set by the takeoff are indicative budget rates for planning (${snap.currency}); replace them with supplier prices before issue.`,
+    snap.boqFlowLines
+      ? `Products and rates on ${snap.boqFlowLines} lines were matched by BOQ Flow (each line's MAS says where its rate comes from); the other rates are the takeoff's indicative planning rates (${snap.currency}). Confirm with suppliers before issue.`
+      : `Rates set by the takeoff are indicative budget rates for planning (${snap.currency}); replace them with supplier prices before issue.`,
     'Line refs match the tags on Drawings/Annotated_Plan.png and every submittal.',
     ...(snap.proposed ? ['Brand products on furniture lines are proposed from the BOQ Flow brand catalogue by item type: confirm or replace them before ordering.'] : []),
   ].forEach((text, k) => {
@@ -816,7 +825,9 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
   let y = lastY(doc, 200) + 6;
   y = drawNotes(doc, y, 'Notes & assumptions', [
     'Quantities are measured from the 3D model built from the drawing; each line in the Detailed BOQ states its basis. Pieces of one kind within 10% in size share a line.',
-    `Rates set by the takeoff are indicative budget rates for planning, in ${snap.currency}; replace them with supplier prices before this BOQ is issued for pricing or contract.`,
+    snap.boqFlowLines
+      ? `Products and rates on ${snap.boqFlowLines} lines were matched by BOQ Flow: catalogue prices where the brand lists one, otherwise BOQ Flow's market benchmark, fabrication or fit-out rates, other currencies converted at fixed rates. The other rates are indicative planning rates, in ${snap.currency}. Confirm all with suppliers before this BOQ is issued for contract.`
+      : `Rates set by the takeoff are indicative budget rates for planning, in ${snap.currency}; replace them with supplier prices before this BOQ is issued for pricing or contract.`,
     'Heights, specifications and finishes not shown on the drawing are assumed (standard ceiling and wall heights, the finishes named per line).',
     ...(snap.proposed ? ['Brand products on furniture lines are proposed from the BOQ Flow brand catalogue by item type: confirm or replace them before ordering.'] : []),
     'Excluded unless listed: structural works, MEP services other than the sanitary fittings and displays listed, authority fees, and loose items not drawn.',

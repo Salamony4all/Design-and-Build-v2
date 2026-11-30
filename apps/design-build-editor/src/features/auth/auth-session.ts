@@ -73,6 +73,18 @@ export function authClient(): Promise<SupabaseClient> {
 
 export const currentUser = (): User | null => user;
 
+/** The signed-in user's access token, or null. BOQ Flow's API takes it (the two apps share accounts). */
+export async function accessToken(): Promise<string | null> {
+  if (!authConfigured()) return null;
+  try {
+    const c = await authClient();
+    const { data } = await c.auth.getSession();
+    return data?.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Calls `fn(user)` now and on every change; returns how to stop. */
 export function onUserChange(fn: (u: User | null) => void): () => void {
   listeners.add(fn);

@@ -28,6 +28,13 @@ describe('linesWithProducts', () => {
     expect(out.pictures.get('1.01')?.map((p) => p.kind)).toEqual(['photo', 'model']);
   });
 
+  it('keeps the picture part of a BOQ Flow catalogue card placed on a line', () => {
+    const card = 'https://abc.supabase.co/storage/v1/object/public/product-images/fabrication/fab-bnq-03.png';
+    const nodes = { a: item('a', { typeId: 'bnq', kind: 'sofa', subtype: 'curved-sofa', product: product('boqflow-std_b', { imageUrl: card }) }) };
+    const out = linesWithProducts(nodes, [row('2.01', 'Curved Banquette', ['type:bnq'], 'joinery')]);
+    expect(out.pictures.get('2.01')?.[0]).toEqual({ kind: 'reference', url: card, keepTop: 0.65 });
+  });
+
   it('fetches a brand-database product picture through the app first, and says what each line counts', () => {
     const id = '0b7e3f9a-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
     const nodes = {
