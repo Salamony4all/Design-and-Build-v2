@@ -31,6 +31,10 @@ export interface CatalogueProduct {
   official_url?: string | null;
   verified?: boolean | null;
   hybrid_score?: number | null;
+  /** What BOQ Flow's catalogue says the product is, in these same item names (task-chair, double-bed …). */
+  item_type?: string | null;
+  /** Its top's shape when the catalogue knows it (round, oval, l …). */
+  item_shape?: string | null;
 }
 
 export interface FabricationItem {
@@ -60,6 +64,8 @@ interface ProductQuery {
 
 const OUTDOOR = 'outdoor|garden|outside|terrace|kids?\\b|child|junior|school|classroom';
 const not = (words: string) => new RegExp(words, 'i');
+/** Garden, terrace and school pieces: never for these interiors, whatever item they are. */
+const OUTSIDE_USE = not(OUTDOOR);
 
 /** Loose furniture: what to search the brand products for, and how to tell a right answer. */
 export const PRODUCT_QUERIES: Record<string, ProductQuery> = {
@@ -101,6 +107,12 @@ const SHAPED_ITEMS = new Set(['dining-table', 'meeting-table', 'coffee-table', '
 const ROUNDISH = /\bround(ed)?\b|circular|\btub\b|\boval\b|360/i;
 const drawnRound = (trait: LineTrait): boolean => trait.shape === 'round' || trait.shape === 'circle';
 
+/** Items the catalogue files under another name that are the same thing (a side chair is a dining chair). */
+const SAME_ITEM: Record<string, string[]> = { chair: ['chair', 'dining-chair'], 'dining-chair': ['dining-chair', 'chair'] };
+
+/** The catalogue item tags that are the line's item. */
+export const itemKindsFor = (subtype: string): string[] => SAME_ITEM[subtype] ?? [subtype];
+
 /** Words that make one right answer better than another (a two-seat sofa). */
 function preferFor(row: StandaloneBoqRow): RegExp | null {
   const seats = /(\d)-Seat Sofa/.exec(row.model);
@@ -133,9 +145,14 @@ export function pickProduct(products: readonly CatalogueProduct[], trait: LineTr
   const roundSeat = drawnRound(trait) && !SHAPED_ITEMS.has(trait.subtype ?? '');
   let best: CatalogueProduct | null = null;
   let bestScore = -Infinity;
+  const kinds = itemKindsFor(trait.subtype ?? '');
   for (const p of products) {
     if (!p.image_url || !p.product_id) continue;
-    if (!fits({ model: p.model, category: p.sub_category ?? undefined, description: p.description ?? undefined, hints: urlHints(p.official_url) }, query, trait)) continue;
+    const words = { model: p.model, category: p.sub_category ?? undefined, description: p.description ?? undefined, hints: urlHints(p.official_url), itemShape: p.item_shape ?? undefined };
+    // a product the catalogue tags as the item needs only the right shape (and to be for indoors); an untagged one, its own words
+    const tagged = !!p.item_type && kinds.includes(p.item_type);
+    if (p.item_type && !tagged) continue;
+    if (!(tagged ? taggedFits(words, trait) : fits(words, query, trait))) continue;
     const description = p.description ?? '';
     const text = `${p.model} ${description}`;
     const score =
@@ -156,28 +173,42 @@ export function pickProduct(products: readonly CatalogueProduct[], trait: LineTr
  * A product's own words against a line's rule: the item named, nothing contrary (in its words or
  * the `hints`, such as its page address), a round table for a round one, straight for straight.
  */
-function fits(p: { model: string; category?: string; description?: string; hints?: string }, query: ProductQuery, trait: LineTrait): boolean {
+function fits(p: { model: string; category?: string; description?: string; hints?: string; itemShape?: string }, query: ProductQuery, trait: LineTrait): boolean {
   const description = p.description ?? '';
   const words = `${p.model} ${p.category ?? ''} ${description.split('.')[0]}`;
   if (!query.must.every((m) => m.test(words)) || query.not?.test(`${words} ${p.hints ?? ''}`)) return false;
+  return shapeFits(p, trait);
+}
+
+/** A product tagged as the line's item: for indoors, and of the drawn shape. */
+function taggedFits(p: { model: string; category?: string; description?: string; hints?: string; itemShape?: string }, trait: LineTrait): boolean {
+  const words = `${p.model} ${p.category ?? ''} ${(p.description ?? '').split('.')[0]} ${p.hints ?? ''}`;
+  return !OUTSIDE_USE.test(words) && shapeFits(p, trait);
+}
+
+/** A round table takes a round product; a straight line no L-shaped one (by its words or the catalogue's shape tag). */
+function shapeFits(p: { model: string; description?: string; itemShape?: string }, trait: LineTrait): boolean {
   const round = drawnRound(trait) && SHAPED_ITEMS.has(trait.subtype ?? '');
   const lShaped = trait.shape === 'l-shape' || trait.subtype === 'l-sofa';
-  if (round && !ROUND.test(`${p.model} ${description}`)) return false;
-  if (!lShaped && L_SHAPED.test(p.model)) return false;
+  if (round && p.itemShape !== 'round' && !ROUND.test(`${p.model} ${p.description ?? ''}`)) return false;
+  if (!lShaped && (p.itemShape === 'l' || L_SHAPED.test(p.model))) return false;
   return true;
 }
 
 /**
- * True when a product (BOQ Flow's match for a line) is the line's item by the rules `pickProduct`
- * uses: BOQ Flow's matcher can fall back to anything in its budget (a school desk for a bed, an
- * outdoor coffee table for a bedside table). Lines of a kind with no rule pass.
+ * True when a product (BOQ Flow's match for a line) is the line's item. BOQ Flow tags its catalogue
+ * with these same item names and keeps to the drawn item: when it says it matched the item
+ * (`itemFit`), only the shape and that it is not a garden or school piece are checked here. An answer without it is checked by the rules
+ * `pickProduct` uses (the product's own words). Lines of a kind with no rule pass.
  */
 export function productFitsLine(
-  product: { model: string; category?: string; description?: string; productUrl?: string },
+  product: { model: string; category?: string; description?: string; productUrl?: string; itemShape?: string },
   trait: LineTrait | undefined,
+  itemFit?: 'exact' | 'near',
 ): boolean {
   const query = trait?.subtype ? PRODUCT_QUERIES[trait.subtype] : undefined;
   if (!trait || !query) return true;
+  if (itemFit) return taggedFits({ ...product, hints: urlHints(product.productUrl) }, trait);
   return fits({ ...product, hints: urlHints(product.productUrl) }, query, trait);
 }
 
@@ -296,17 +327,19 @@ export function loadCatalogueBrands(): Promise<CatalogueBrand[]> {
 
 const searches = new Map<string, Promise<CatalogueProduct[]>>();
 
-function searchProducts(cfg: Config, q: string): Promise<CatalogueProduct[]> {
-  let job = searches.get(q);
+/** The brand products for a search, only of the given item tags when given. */
+function searchProducts(cfg: Config, q: string, kinds?: string[]): Promise<CatalogueProduct[]> {
+  const key = `${q}|${kinds?.join(',') ?? ''}`;
+  let job = searches.get(key);
   if (!job) {
     job = rest<CatalogueProduct[]>(cfg, 'rpc/match_products_hybrid', {
       method: 'POST',
-      body: JSON.stringify({ query_text: q, match_count: 20 }),
+      body: JSON.stringify({ query_text: q, match_count: 20, ...(kinds?.length ? { filter_item_types: kinds } : {}) }),
     }).then((rows) => {
-      if (!rows) searches.delete(q); // a failed search is tried again next time
+      if (!rows) searches.delete(key); // a failed search is tried again next time
       return rows ?? [];
     });
-    searches.set(q, job);
+    searches.set(key, job);
   }
   return job;
 }
@@ -335,7 +368,9 @@ export async function brandCatalogue(
       const query = trait?.subtype ? PRODUCT_QUERIES[trait.subtype] : undefined;
       if (!trait || !query) return;
       const prefer = trait.shape === 'round' || trait.shape === 'circle' ? `round ${query.q}` : query.q;
-      const found = pickProduct(await searchProducts(cfg, prefer), trait, row) ?? (prefer !== query.q ? pickProduct(await searchProducts(cfg, query.q), trait, row) : null);
+      // only products the catalogue tags as the drawn item
+      const kinds = itemKindsFor(trait.subtype ?? '');
+      const found = pickProduct(await searchProducts(cfg, prefer, kinds), trait, row) ?? (prefer !== query.q ? pickProduct(await searchProducts(cfg, query.q, kinds), trait, row) : null);
       if (!found) return;
       out.set(row.sn, {
         kind: 'product',

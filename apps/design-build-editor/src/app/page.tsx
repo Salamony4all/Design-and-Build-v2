@@ -4067,8 +4067,8 @@ export default function Home() {
       } else if (row.division === 'joinery') {
         fits = boqFlowJoineryFits(row, m.product);
       } else {
-        const product = { model: m.product.model ?? '', category: m.product.category, description: m.product.description, productUrl: m.product.productUrl };
-        fits = productFitsLine(product, traits.get(row.sn));
+        const product = { model: m.product.model ?? '', category: m.product.category, description: m.product.description, productUrl: m.product.productUrl, itemShape: m.product.itemShape };
+        fits = productFitsLine(product, traits.get(row.sn), m.itemFit);
       }
       if (!fits) {
         matches.delete(row.id);
@@ -4095,7 +4095,10 @@ export default function Home() {
   const startBoqFlowRun = useCallback(async () => {
     const current = currentStandaloneBoq();
     if (!current) return null;
-    const rows = boqFlowBatchRows(current.rows);
+    // each furniture line says the item drawn (task chair, round meeting table …): BOQ Flow keeps to it
+    const { linesWithProducts } = await import('@/features/project-export/line-pictures');
+    const sceneNodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
+    const rows = boqFlowBatchRows(current.rows, linesWithProducts(sceneNodes, current.rows).traits);
     if (!rows.length) {
       setBoqFlowState((s) => ({ ...s, busy: false, error: 'There are no BOQ lines to match yet.' }));
       return null;
@@ -4149,7 +4152,8 @@ export default function Home() {
         const declined = await keepFittingMatches(current.rows, matches);
         await resolveCatalogueIds(matches);
         results[tier] = matches;
-        stats[tier] = { matched: matches.size, total: rows.length, declined, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length };
+        const near = [...matches.values()].filter((m) => m.itemFit === 'near').length;
+        stats[tier] = { matched: matches.size, total: rows.length, declined, near, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length };
       }
       // the budget ticked last stays ticked (Mid the first time)
       const active: BudgetTier = prev && prev.active !== 've' ? prev.active : 'mid';
@@ -4185,7 +4189,8 @@ export default function Home() {
       const lanes = { branded: 0, detected: 0, partner: 0, chosen: 0 };
       for (const m of matches.values()) if (m.lane) lanes[m.lane]++;
       boqFlowRef.current = { plan, active: 've', results: { ...(prev?.results ?? {}), ve: matches } };
-      const stats = { matched: matches.size, total: rows.length, declined, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length, ...lanes };
+      const near = [...matches.values()].filter((m) => m.itemFit === 'near').length;
+      const stats = { matched: matches.size, total: rows.length, declined, near, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length, ...lanes };
       setBoqFlowState((s) => ({ busy: 'switching', active: 've', results: { ...(prev ? s.results : {}), ve: stats }, error: null }));
       await furnishBoqFlowOption();
       setBoqFlowState((s) => ({ ...s, busy: false }));

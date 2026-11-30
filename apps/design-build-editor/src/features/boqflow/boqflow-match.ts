@@ -13,6 +13,7 @@
 // `matchWithBoqFlow` and `valueEngineerWithBoqFlow` are the requests.
 
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
+import type { LineTrait } from '../project-export/brand-catalogue';
 
 export type BudgetTier = 'budgetary' | 'mid' | 'high';
 
@@ -47,6 +48,10 @@ export interface BoqFlowProduct {
   priceSource?: string;
   productUrl?: string;
   category?: string;
+  /** What BOQ Flow's catalogue says the product is, in Design & Build's item names (task-chair, double-bed …). */
+  itemType?: string;
+  /** Its top's shape when the catalogue knows it (round, oval, l …). */
+  itemShape?: string;
 }
 
 /**
@@ -64,6 +69,13 @@ export interface BoqFlowLineMatch {
   product: BoqFlowProduct;
   /** Value Engineered only: how the brand was chosen. */
   lane?: VeLane;
+  /**
+   * BOQ Flow matched the line's item: 'exact' (the line's own item) or 'near' (the closest item its
+   * catalogue has, as in a visitor chair for a task chair when the tier has no task chair).
+   */
+  itemFit?: 'exact' | 'near';
+  /** BOQ Flow's own words on a closest alternative ("Closest alternative: no mid task chair in the catalogue"). */
+  note?: string;
 }
 
 /** One line in the form BOQ Flow's matchers take. */
@@ -73,6 +85,38 @@ export interface BatchRow {
   qty: number;
   unit: string;
   scope: 'Furniture' | 'Custom Fabrication' | 'Fitout';
+  /** Loose furniture: the item drawn, in the item names BOQ Flow's catalogue is tagged with. */
+  itemType?: string;
+  /** The drawn top's shape when it matters (round, oval, curved, l). */
+  itemShape?: string;
+  /** The seats the drawing gives (a 3-seat sofa). */
+  seats?: number;
+}
+
+/**
+ * Design & Build's furniture items that BOQ Flow's catalogue is tagged with (the same names in
+ * both apps), so BOQ Flow searches only products of the drawn item.
+ */
+export const SHARED_ITEM_TYPES: ReadonlySet<string> = new Set([
+  'armchair', 'sofa', 'l-sofa', 'chair', 'dining-chair', 'task-chair', 'stool', 'bench',
+  'dining-table', 'meeting-table', 'coffee-table', 'side-table', 'bedside-table', 'desk', 'workstation',
+  'pedestal', 'single-bed', 'double-bed', 'wardrobe', 'cabinet', 'credenza', 'shelving', 'plant',
+]);
+
+const SHAPE_WORD: Record<string, string> = { round: 'round', circle: 'round', oval: 'oval', curved: 'curved', 'l-shape': 'l' };
+
+/** What a furniture line tells BOQ Flow about its item: the drawn item, its shape and its seats. */
+export function lineItemFields(row: StandaloneBoqRow, trait: LineTrait | undefined): Pick<BatchRow, 'itemType' | 'itemShape' | 'seats'> {
+  const out: Pick<BatchRow, 'itemType' | 'itemShape' | 'seats'> = {};
+  const type = trait?.subtype && SHARED_ITEM_TYPES.has(trait.subtype) ? trait.subtype : undefined;
+  if (!type) return out;
+  // a desk drawn as an L is an L-shaped desk (a desk with its return) in BOQ Flow's catalogue
+  out.itemType = type === 'desk' && trait?.shape === 'l-shape' ? 'l-desk' : type;
+  const shape = trait ? SHAPE_WORD[trait.shape] : undefined;
+  if (shape) out.itemShape = shape;
+  const seats = /(\d+)[- ](?:seat|seater|person|pax)\b/i.exec(row.model);
+  if (seats && Number(seats[1]) > 0) out.seats = Number(seats[1]);
+  return out;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -111,8 +155,11 @@ export function joineryFits(row: StandaloneBoqRow, product: BoqFlowProduct): boo
   return true;
 }
 
-/** The lines BOQ Flow can match, in its batch form. */
-export function batchRows(rows: readonly StandaloneBoqRow[]): BatchRow[] {
+/**
+ * The lines BOQ Flow can match, in its batch form. With the lines' drawn traits, loose furniture
+ * also says its item, shape and seats, and BOQ Flow keeps to that item.
+ */
+export function batchRows(rows: readonly StandaloneBoqRow[], traits?: ReadonlyMap<string, LineTrait>): BatchRow[] {
   const out: BatchRow[] = [];
   for (const r of rows) {
     if (!(Number(r.qty) > 0) || isUnnamed(r)) continue;
@@ -123,7 +170,9 @@ export function batchRows(rows: readonly StandaloneBoqRow[]): BatchRow[] {
       const name = r.model.replace(/^[A-Z]{2,4}(?:[- ][A-Z0-9]+)+\s*—\s*/, '');
       out.push({ id: r.id, description: `${r.code} ${name}. ${r.description}`.slice(0, 320), qty: r.qty, unit, scope: 'Fitout' });
     } else {
-      out.push({ id: r.id, description: r.description.slice(0, 320), qty: r.qty, unit, scope: r.division === 'joinery' ? 'Custom Fabrication' : 'Furniture' });
+      const scope = r.division === 'joinery' ? 'Custom Fabrication' : 'Furniture';
+      const item = scope === 'Furniture' ? lineItemFields(r, traits?.get(r.sn)) : {};
+      out.push({ id: r.id, description: r.description.slice(0, 320), qty: r.qty, unit, scope, ...item });
     }
   }
   return out;
@@ -167,8 +216,13 @@ export function readMatch(rowId: string, option: MatchOption, entry: unknown): B
     ...(text(p.priceSource, 60) ? { priceSource: text(p.priceSource, 60) } : {}),
     ...(text(p.productUrl, 2000) && /^https?:\/\//i.test(String(p.productUrl)) ? { productUrl: text(p.productUrl, 2000) } : {}),
     ...(text(p.subCategory) || text(p.mainCategory) ? { category: text(p.subCategory) || text(p.mainCategory) } : {}),
+    ...(text(p.itemType, 40) ? { itemType: text(p.itemType, 40) } : {}),
+    ...(text(p.itemShape, 20) ? { itemShape: text(p.itemShape, 20) } : {}),
   };
-  return { rowId, option, source: text(e.source, 60) ?? '', product };
+  const itemFit = e.itemFit === 'exact' || e.itemFit === 'near' ? e.itemFit : undefined;
+  // a closest alternative says so: the Value Engineer in its own note, the batch at the head of its reasoning
+  const note = itemFit === 'near' ? text(e.matchNote, 160) || text(String(p.logic ?? '').split('. ')[0], 160) : undefined;
+  return { rowId, option, source: text(e.source, 60) ?? '', product, ...(itemFit ? { itemFit } : {}), ...(note ? { note } : {}) };
 }
 
 /**
@@ -250,6 +304,7 @@ export function applyMatch(row: StandaloneBoqRow, match: BoqFlowLineMatch, curre
     return { ...row, ...priced, source: `BOQ Flow fit-out catalogue ${p.code}, ${how}${priceNote}` };
   }
   const brand = row.division === 'joinery' ? p.brand || 'Custom Fabrication' : p.brand || row.brand;
+  const near = match.itemFit === 'near' ? `; ${match.note ? match.note.charAt(0).toLowerCase() + match.note.slice(1) : 'closest alternative to the item'}` : '';
   const how = ve
     ? `Value engineered by BOQ Flow${row.division === 'joinery' ? ' (fabrication catalogue)' : match.lane ? ` (${LANE_NOTE[match.lane]})` : ''}`
     : `Matched by BOQ Flow (${tierLabel(match.option as BudgetTier).toLowerCase()} tier)`;
@@ -258,7 +313,7 @@ export function applyMatch(row: StandaloneBoqRow, match: BoqFlowLineMatch, curre
     brand,
     model: cleanModel(p.model || p.name || row.model) || row.model,
     ...priced,
-    source: `${how}${priceNote}`,
+    source: `${how}${near}${priceNote}`,
   };
 }
 
@@ -458,7 +513,15 @@ export interface VeRequest {
  * chosen for all furniture or for its category, else is auto detected.
  */
 export function veRequest(row: BatchRow, choice: VeChoice): VeRequest {
-  const base = { description: row.description, qty: row.qty, unit: row.unit, scope: row.scope };
+  const base = {
+    description: row.description,
+    qty: row.qty,
+    unit: row.unit,
+    scope: row.scope,
+    ...(row.itemType ? { itemType: row.itemType } : {}),
+    ...(row.itemShape ? { itemShape: row.itemShape } : {}),
+    ...(row.seats ? { seats: row.seats } : {}),
+  };
   if (row.scope === 'Furniture') {
     if (choice.mode === 'brand' && choice.brand?.trim()) {
       return { path: '/api/ve-match', body: { ...base, brand: choice.brand.trim() }, chosen: true };

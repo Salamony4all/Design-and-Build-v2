@@ -72,6 +72,69 @@ describe('lines for BOQ Flow', () => {
   });
 });
 
+describe('the drawn item for BOQ Flow', () => {
+  const trait = (subtype: string, shape = 'rect') => ({ kind: 'x', subtype, shape, widthM: 1, depthM: 1 });
+
+  it('tells BOQ Flow the drawn item, its shape and seats, for loose furniture only', () => {
+    const rows = [
+      row('std_a', 'furniture', 'Lounge Armchair'),
+      row('std_t', 'furniture', 'Meeting Table'),
+      row('std_s', 'furniture', '3-Seat Sofa'),
+      row('std_d', 'furniture', 'Desk'),
+      row('std_b', 'joinery', 'Curved Banquette Seating'),
+      row('std_k', 'furniture', 'Kiosk'),
+    ];
+    const traits = new Map([
+      ['std_a', trait('armchair', 'round')],
+      ['std_t', trait('meeting-table', 'circle')],
+      ['std_s', trait('sofa')],
+      ['std_d', trait('desk', 'l-shape')],
+      ['std_b', trait('banquette', 'curved')],
+      ['std_k', trait('kiosk')],
+    ]);
+    const out = new Map(batchRows(rows, traits).map((r) => [r.id, r]));
+    expect(out.get('std_a')).toMatchObject({ itemType: 'armchair', itemShape: 'round' });
+    expect(out.get('std_t')).toMatchObject({ itemType: 'meeting-table', itemShape: 'round' });
+    expect(out.get('std_s')).toMatchObject({ itemType: 'sofa', seats: 3 });
+    expect(out.get('std_s')).not.toHaveProperty('itemShape');
+    expect(out.get('std_d')).toMatchObject({ itemType: 'l-desk', itemShape: 'l' });
+    expect(out.get('std_b')).not.toHaveProperty('itemType');
+    expect(out.get('std_k')).not.toHaveProperty('itemType');
+  });
+
+  it("reads BOQ Flow's item answer: what the product is, and a closest alternative's note", () => {
+    const exact = readMatch('a', 'mid', { status: 'success', itemFit: 'exact', product: { model: 'Kav', itemType: 'armchair', itemShape: 'round' } });
+    expect(exact).toMatchObject({ itemFit: 'exact', product: { itemType: 'armchair', itemShape: 'round' } });
+    expect(exact).not.toHaveProperty('note');
+    const near = readMatch('a', 'budgetary', {
+      status: 'success',
+      itemFit: 'near',
+      product: { model: 'Daisy', logic: 'Closest alternative: no budgetary task chair in the catalogue. Picked for its swivel base' },
+    });
+    expect(near?.note).toBe('Closest alternative: no budgetary task chair in the catalogue');
+    const ve = readMatch('a', 've', { status: 'success', itemFit: 'near', matchNote: 'Closest alternative: no task chair in the catalogue', product: { model: 'Daisy' } });
+    expect(ve?.note).toBe('Closest alternative: no task chair in the catalogue');
+    expect(readMatch('a', 'mid', { status: 'success', itemFit: 'maybe', product: { model: 'X' } })).not.toHaveProperty('itemFit');
+  });
+
+  it('says in the line when the product is the closest alternative to the item', () => {
+    const m: BoqFlowLineMatch = {
+      ...match('std_t', { brand: 'B&T Design', model: 'Daisy Sled #20327574', price: 50, currency: 'OMR', priceSource: 'scraped_retail' }),
+      itemFit: 'near',
+      note: 'Closest alternative: no mid task chair in the catalogue',
+    };
+    expect(applyMatch(row('std_t', 'furniture', 'Task Chair'), m, 'OMR').source).toBe(
+      'Matched by BOQ Flow (mid tier); closest alternative: no mid task chair in the catalogue; catalogue price',
+    );
+  });
+
+  it('passes the drawn item to the Value Engineer, whatever the brand choice', () => {
+    const line: BatchRow = { id: 'a', description: 'Task chair', qty: 4, unit: 'Nos', scope: 'Furniture', itemType: 'task-chair', itemShape: 'round', seats: 1 };
+    expect(veRequest(line, { mode: 'auto' }).body).toMatchObject({ itemType: 'task-chair', itemShape: 'round', seats: 1 });
+    expect(veRequest(line, { mode: 'brand', brand: 'Sedus Stoll' }).body).toMatchObject({ brand: 'Sedus Stoll', itemType: 'task-chair' });
+  });
+});
+
 describe('joineryFits', () => {
   it('keeps a fabrication entry only when it is the joinery item', () => {
     const kiosk = row('std_k', 'joinery', 'Retail Kiosk');

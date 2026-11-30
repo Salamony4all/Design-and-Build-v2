@@ -27,6 +27,8 @@ export interface BoqFlowOptionResult {
   declined: number;
   /** Products put on the model's pieces when the option is ticked. */
   placed: number;
+  /** Lines given BOQ Flow's closest alternative (its catalogue has none of the item in the option). */
+  near?: number;
   /** Value Engineered: lines whose brand the line names, BOQ Flow's AI detected, BOQ Flow's category partner gave, or the user chose. */
   branded?: number;
   detected?: number;
@@ -294,6 +296,7 @@ export function BoqFlowCard({ state, totals, currency, disabled, onMatchBudgets,
                 .filter(Boolean)
                 .join(', ')}`
             : ''}
+          {active.near ? ` · ${active.near} closest alternative${active.near === 1 ? '' : 's'} (none of the item in the catalogue)` : ''}
           {active.declined ? ` · ${active.declined} left out (not the item; the catalogue proposes one)` : ''}
           {active.total - active.matched - active.declined > 0 ? ` · ${active.total - active.matched - active.declined} with nothing found` : ''}
         </p>

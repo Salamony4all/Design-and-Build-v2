@@ -96,6 +96,38 @@ describe('productFitsLine', () => {
   });
 });
 
+describe("pickProduct with BOQ Flow's item tags", () => {
+  it('takes a product tagged as the item on its tag, and never one tagged as another item', () => {
+    const zaza = product(1, 'Zaza Chair', { sub_category: 'Executive Chairs', item_type: 'task-chair', hybrid_score: 0.6 });
+    const lounge = product(2, 'Lamy Swivel Office chair', { item_type: 'armchair', hybrid_score: 0.9 });
+    expect(pickProduct([lounge, zaza], trait('task-chair'), row('1.01', 'Task Chair'))?.product_id).toBe(ID(1));
+    // a side chair is a dining chair; an untagged product still answers by its own words
+    const side = product(3, 'Daisy Sled', { sub_category: 'Chairs', description: 'Chairs. Daisy is an ideal chair.', item_type: 'chair' });
+    expect(pickProduct([side], trait('dining-chair'), row('1.02', 'Dining Chair'))?.product_id).toBe(ID(3));
+    expect(pickProduct([product(4, 'Dining chair Amore', { sub_category: 'Chairs' })], trait('dining-chair'), row('1.03', 'Dining Chair'))?.product_id).toBe(ID(4));
+  });
+});
+
+describe("productFitsLine with BOQ Flow's item tags", () => {
+  it("trusts BOQ Flow's match to the drawn item and checks only the shape", () => {
+    // "Executive Chairs" names no task chair word, but BOQ Flow tagged it a task chair and matched it to the item
+    const zaza = { model: 'Zaza Chair', category: 'Executive Chairs' };
+    expect(productFitsLine(zaza, trait('task-chair'))).toBe(false);
+    expect(productFitsLine(zaza, trait('task-chair'), 'exact')).toBe(true);
+    expect(productFitsLine(zaza, trait('task-chair'), 'near')).toBe(true);
+    // a round meeting table still takes a round product: by its words or the catalogue's shape tag
+    const air = { model: 'Air Meeting Tables #20264034', category: 'Meeting Tables' };
+    expect(productFitsLine(air, trait('meeting-table', 'round', 'table'), 'exact')).toBe(false);
+    expect(productFitsLine({ ...air, itemShape: 'round' }, trait('meeting-table', 'round', 'table'), 'exact')).toBe(true);
+    // a straight desk takes no L-shaped one
+    expect(productFitsLine({ model: 'Pyramid Desk', itemShape: 'l' }, trait('desk', 'rect', 'table'), 'exact')).toBe(false);
+    expect(productFitsLine({ model: 'Pyramid Desk', itemShape: 'l' }, trait('desk', 'l-shape', 'table'), 'exact')).toBe(true);
+    // still never a garden piece for these interiors
+    const garden = { model: 'Two seats sofa', category: 'Sofas', productUrl: 'https://www.emu.it/en/p/two-seats-sofa-garden-outside-steel-athena-3417/' };
+    expect(productFitsLine(garden, trait('sofa'), 'exact')).toBe(false);
+  });
+});
+
 describe('catalogue helpers', () => {
   it('cleans catalogue model names', () => {
     expect(cleanModel('Arcos - Lounge armchair #1462883')).toBe('Arcos Lounge armchair');
