@@ -74,6 +74,10 @@ describe('planLayout', () => {
     expect(tall.key).toHaveLength(50);
     expect(tall.height).toBeGreaterThanOrEqual(188 + 50 * 26);
     expect(tall.width).toBeGreaterThan(tall.originX + 10 * tall.scale + 760);
+    // Without the key (a slide sets it as text) the plan is only as large as the drawing.
+    const bare = planLayout(crowd, many, { keyWidthPx: 0, headerPx: 0 })!;
+    expect(bare.width).toBe(tall.width - 760);
+    expect(bare.height).toBeLessThan(tall.height);
   });
 
   it('turns a piece the way its model is built', () => {

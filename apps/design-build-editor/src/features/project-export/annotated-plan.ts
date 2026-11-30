@@ -286,8 +286,8 @@ export function planLayout(nodes: Record<string, unknown>, rows: readonly Standa
 
   return {
     width: Math.round(originX + drawW + margin + keyWidth),
-    // Tall enough for the drawing and for every line of the key beside it.
-    height: Math.round(Math.max(originY + drawH + margin + footer, KEY_TOP + key.length * keyLineHeight(key.length) + 40)),
+    // Tall enough for the drawing and for every line of the key beside it (when there is one).
+    height: Math.round(Math.max(originY + drawH + margin + footer, keyWidth > 0 ? KEY_TOP + key.length * keyLineHeight(key.length) + 40 : 0)),
     scale,
     originX,
     originY,
@@ -304,13 +304,18 @@ const DIVISION_COLOURS: Record<string, { fill: string; stroke: string }> = {
   none: { fill: '#F1F5F9', stroke: '#94A3B8' },
 };
 
-/** Draws the annotated plan; undefined when the model has no walls or no canvas is available. */
+/**
+ * Draws the annotated plan; undefined when the model has no walls or no canvas is available.
+ * `forSlide` draws the plan alone (no title bar, no key), for a slide that sets the key as text.
+ */
 export function renderAnnotatedPlanPng(
   nodes: Record<string, unknown>,
   rows: readonly StandaloneBoqRow[],
   meta: { title: string; date: string },
+  opts: { forSlide?: boolean } = {},
 ): string | undefined {
-  const lay = planLayout(nodes, rows);
+  const slide = opts.forSlide === true;
+  const lay = planLayout(nodes, rows, slide ? { keyWidthPx: 0, headerPx: 0 } : {});
   if (!lay || typeof document === 'undefined') return undefined;
   const canvas = document.createElement('canvas');
   canvas.width = lay.width;
@@ -322,15 +327,17 @@ export function renderAnnotatedPlanPng(
   g.fillRect(0, 0, lay.width, lay.height);
 
   // Title block
-  g.fillStyle = '#0F172A';
-  g.fillRect(0, 0, lay.width, 86);
-  g.fillStyle = '#FFFFFF';
-  g.font = 'bold 34px Arial, sans-serif';
-  g.fillText('ANNOTATED PLAN — FURNITURE KEYED TO THE BOQ', 40, 52);
-  g.fillStyle = '#CBD5E1';
-  g.font = '20px Arial, sans-serif';
-  const sub = `${meta.title}  ·  ${meta.date}`;
-  g.fillText(sub, lay.width - 40 - g.measureText(sub).width, 52);
+  if (!slide) {
+    g.fillStyle = '#0F172A';
+    g.fillRect(0, 0, lay.width, 86);
+    g.fillStyle = '#FFFFFF';
+    g.font = 'bold 34px Arial, sans-serif';
+    g.fillText('ANNOTATED PLAN — FURNITURE KEYED TO THE BOQ', 40, 52);
+    g.fillStyle = '#CBD5E1';
+    g.font = '20px Arial, sans-serif';
+    const sub = `${meta.title}  ·  ${meta.date}`;
+    g.fillText(sub, lay.width - 40 - g.measureText(sub).width, 52);
+  }
 
   // Walls
   g.lineCap = 'round';
@@ -396,6 +403,8 @@ export function renderAnnotatedPlanPng(
   g.fillRect(lay.originX, by, barM * lay.scale, 8);
   g.font = '18px Arial, sans-serif';
   g.fillText(`${barM} m`, lay.originX + barM * lay.scale + 12, by + 9);
+
+  if (slide) return canvas.toDataURL('image/png');
 
   // Key
   const kx = lay.width - KEY_WIDTH + 10;

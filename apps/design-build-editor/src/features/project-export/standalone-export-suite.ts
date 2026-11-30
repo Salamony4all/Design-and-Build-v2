@@ -555,7 +555,10 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
   autoTable(doc, {
     startY: lastY(doc, 110) + 8,
     theme: 'grid',
-    margin: { left: 14, right: 14 },
+    margin: { left: 14, right: 14, top: 22 },
+    didDrawPage: (data: { pageNumber: number }) => {
+      if (data.pageNumber > 1) continuation(doc, 'BOQ SUMMARY');
+    },
     styles: { fontSize: 7.6, cellPadding: 1.8, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK), overflow: 'linebreak', valign: 'middle' },
     headStyles: { fillColor: rgb(NAVY), textColor: 255, fontStyle: 'bold' },
     head: [['Ref', 'Item', 'Brand', 'Qty', 'Unit', 'Rate', 'Amount']],
@@ -1019,7 +1022,7 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
 
 async function makePresentationBlob(
   snap: ReturnType<typeof resolveSnapshotData>,
-  views: { overview?: string; annotated?: string },
+  views: { overview?: string; annotated?: string; annotatedSlide?: string },
   renders: StandaloneRenderEntry[],
 ): Promise<{ pptx: Blob; pdf: Blob | null }> {
   const PptxGenJS = (await import('pptxgenjs')).default;
@@ -1068,14 +1071,28 @@ async function makePresentationBlob(
     });
   }
 
-  // The plan, every piece tagged with its BOQ line
+  // The plan, every piece tagged with its BOQ line, the key beside it as text
   if (views.annotated) {
     const s = pres.addSlide();
     s.addText('Furniture Layout, Keyed to the BOQ', { x: 0.5, y: 0.35, w: 12, h: 0.55, fontSize: 22, bold: true, color: NAVY });
-    const j = await imageToJpegData(views.annotated, 2400);
+    const key = planLayout(snap.safeNodes, snap.boqRows)?.key ?? [];
+    const keyed = Boolean(views.annotatedSlide && key.length);
+    const j = await imageToJpegData(keyed ? views.annotatedSlide! : views.annotated, 2400);
     if (j?.dataUrl) {
-      const f = containBox(j.width, j.height, { x: 0.4, y: 1.05, w: 12.5, h: 6.15 });
+      const f = containBox(j.width, j.height, keyed ? { x: 0.4, y: 1.05, w: 8.0, h: 6.15 } : { x: 0.4, y: 1.05, w: 12.5, h: 6.15 });
       s.addImage({ data: j.dataUrl, ...f });
+    }
+    if (keyed) {
+      const lines = key.map((k) => `${k.ref}  ${k.label}  ×${k.qty}`);
+      const two = lines.length > 28;
+      const perCol = two ? Math.ceil(lines.length / 2) : lines.length;
+      const cols = two ? [lines.slice(0, perCol), lines.slice(perCol)] : [lines];
+      const fontSize = lines.length > 64 ? 6 : two ? 7.5 : 9.5;
+      cols.forEach((col, c) => {
+        s.addText(col.map((text) => ({ text, options: { breakLine: true } })), {
+          x: 8.6 + c * 2.2, y: 1.1, w: two ? 2.15 : 4.3, h: 6.1, fontSize, color: INK, valign: 'top', margin: 0,
+        });
+      });
     }
   }
 
@@ -1178,11 +1195,14 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   progress(`Preparing ${kind}…`, 0.08);
 
   const snap = resolveSnapshotData(ctx);
-  const views: { overview?: string; plain?: string; annotated?: string } = await captureSceneViews(ctx.viewerHandle);
+  const views: { overview?: string; plain?: string; annotated?: string; annotatedSlide?: string } = await captureSceneViews(ctx.viewerHandle);
   const renders = ctx.renders || [];
   if (kind === 'Design & Build Presentation' || kind === 'Drawing Package' || kind === 'Full Design & Build Package') {
     try {
       views.annotated = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, { title: snap.title, date: snap.dateStr });
+      if (kind !== 'Drawing Package') {
+        views.annotatedSlide = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, { title: snap.title, date: snap.dateStr }, { forSlide: true });
+      }
     } catch (e) {
       console.warn('[export] annotated plan', e);
     }
