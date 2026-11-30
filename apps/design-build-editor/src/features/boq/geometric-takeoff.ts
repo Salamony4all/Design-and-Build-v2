@@ -37,6 +37,8 @@ export interface GeometricTakeoff {
     wc: number;
     basin: number;
     shower: number;
+    bathtub: number;
+    urinal: number;
   };
   furnitureGroups: {
     typeId: string;
@@ -67,6 +69,11 @@ export interface StandaloneBoqRow {
   finishes: { role: string; code: string; name: string; hex: string }[];
   dimensionsMm?: string;
   leadTimeDays?: number;
+  /**
+   * What this line counts in the model, for the annotated plan: `type:<typeId>` for drawn
+   * furniture types, `sub:<subtype>` for sanitary fittings (wc, basin, shower, bathtub, urinal).
+   */
+  tagKeys?: string[];
 }
 
 const r2 = (v: number): number => Math.round((Number.isFinite(v) ? v : 0) * 100) / 100;
@@ -127,6 +134,8 @@ export function computeSceneGeometricTakeoff(
   let wcCount = 0;
   let basinCount = 0;
   let showerCount = 0;
+  let bathtubCount = 0;
+  let urinalCount = 0;
 
   const wallTypes = new Map<string, { glass: boolean }>();
 
@@ -235,16 +244,16 @@ export function computeSceneGeometricTakeoff(
     depthM: number,
   ) => {
     const key = `${typeId}|${kind}|${subtype || ''}`;
-    if (subtype === 'wc' || (kind === 'sanitary' && /wc/i.test(subtype || ''))) wcCount++;
-    else if (subtype === 'shower') showerCount++;
-    else if (kind === 'sanitary') basinCount++;
+    if (kind === 'sanitary' || SANITARY_SUBTYPES.has(subtype || '')) {
+      const fitting = sanitaryFitting(subtype);
+      if (fitting === 'wc') wcCount++;
+      else if (fitting === 'shower') showerCount++;
+      else if (fitting === 'bathtub') bathtubCount++;
+      else if (fitting === 'urinal') urinalCount++;
+      else basinCount++;
+    }
 
-    const isJoinery =
-      kind === 'joinery' ||
-      shape === 'curved' ||
-      shape === 'l-shape' ||
-      subtype === 'reception-counter' ||
-      ((kind === 'storage' || kind === 'desk') && widthM > 2.4);
+    const isJoinery = isJoineryPiece(kind, subtype, shape, widthM);
 
     const g = groups.get(key);
     if (!g) {
@@ -316,87 +325,359 @@ export function computeSceneGeometricTakeoff(
       wc: wcCount,
       basin: basinCount,
       shower: showerCount,
+      bathtub: bathtubCount,
+      urinal: urinalCount,
     },
     furnitureGroups,
   };
 }
 
+// ------------------------------------------------------------------ Item rules
+// One table says what each drawn piece is in a BOQ: its name, finishes, whether it is
+// bespoke joinery, its place in the list and an indicative budget rate. The rates are
+// planning figures for a standalone package (no supplier prices yet), not quotations.
+
+type FinishSet = StandaloneBoqRow['finishes'];
+
+const FINISHES: Record<string, FinishSet> = {
+  upholstered: [
+    { role: 'Upholstery', code: 'Warm Stone #253', name: 'Commercial contract fabric', hex: '#B8B2A6' },
+    { role: 'Frame / Base', code: 'RAL 7021', name: 'Anthracite steel', hex: '#2E3234' },
+  ],
+  banquette: [
+    { role: 'Upholstery', code: 'Warm Stone #253', name: 'Commercial contract fabric', hex: '#B8B2A6' },
+    { role: 'Plinth & Frame', code: 'Natural Oak Veneer', name: 'Crown cut oak', hex: '#C6A478' },
+  ],
+  table: [
+    { role: 'Top', code: 'Natural Oak Veneer', name: 'Crown cut oak', hex: '#C6A478' },
+    { role: 'Base', code: 'RAL 7021', name: 'Anthracite steel', hex: '#2E3234' },
+  ],
+  bed: [
+    { role: 'Headboard', code: 'Warm Stone #253', name: 'Commercial contract fabric', hex: '#B8B2A6' },
+    { role: 'Base & Legs', code: 'Natural Oak', name: 'Solid oak', hex: '#C6A478' },
+  ],
+  storage: [
+    { role: 'Carcass & Doors', code: 'Light Oak Laminate', name: 'Matt HPL', hex: '#D9C4A3' },
+    { role: 'Handles', code: 'Brushed Stainless', name: 'Stainless steel', hex: '#B7BDC4' },
+  ],
+  joinery: [
+    { role: 'Primary Surface', code: 'Natural Oak Veneer', name: 'Crown cut oak', hex: '#C6A478' },
+    { role: 'Accent / Plinth', code: 'RAL 9005', name: 'Matt black steel', hex: '#191A1C' },
+  ],
+  counter: [
+    { role: 'Worktop', code: 'Quartz White', name: 'Engineered quartz', hex: '#EDEBE6' },
+    { role: 'Fronts', code: 'Natural Oak Veneer', name: 'Crown cut oak', hex: '#C6A478' },
+  ],
+  slats: [
+    { role: 'Slats', code: 'Natural Oak Veneer', name: 'Crown cut oak', hex: '#C6A478' },
+    { role: 'Fixings', code: 'RAL 9005', name: 'Matt black steel', hex: '#191A1C' },
+  ],
+  plant: [
+    { role: 'Planter', code: 'Charcoal Fibreglass', name: 'Matt finish', hex: '#3A3D40' },
+    { role: 'Planting', code: 'Preserved Foliage', name: 'Low maintenance', hex: '#5B7A4A' },
+  ],
+  av: [
+    { role: 'Display', code: 'Black Bezel', name: 'Commercial LED panel', hex: '#111214' },
+    { role: 'Bracket', code: 'Black Steel', name: 'Low-profile wall mount', hex: '#2A2C2F' },
+  ],
+  steel: [{ role: 'Body', code: 'AISI 304', name: 'Satin stainless steel', hex: '#C9CED3' }],
+  art: [
+    { role: 'Artwork', code: 'Framed Print', name: 'To be selected', hex: '#D6D3CE' },
+    { role: 'Frame', code: 'RAL 9005', name: 'Matt black', hex: '#191A1C' },
+  ],
+  standard: [{ role: 'Finish', code: 'Manufacturer Standard', name: 'To be confirmed', hex: '#94A3B8' }],
+};
+
+interface ItemSpec {
+  name: string | ((w: number, d: number, round: boolean) => string);
+  finish: keyof typeof FINISHES;
+  /** Indicative budget rate for one piece of the given size (metres). */
+  rate: (w: number, d: number) => number;
+  joinery?: boolean;
+  /** Place within its division (lower first). */
+  order: number;
+  code: string;
+}
+
+const round5 = (v: number): number => Math.round(v / 5) * 5;
+const fixed = (v: number) => (): number => v;
+const perM = (r: number, min: number) => (w: number): number => Math.max(min, round5(r * w));
+const perM2 = (r: number, base: number, min: number) => (w: number, d: number): number => Math.max(min, round5(base + r * w * d));
+
+const sofaName = (w: number): string => {
+  const seats = Math.max(2, Math.round((w - 0.25) / 0.62));
+  return seats >= 5 ? 'Large Sofa' : `${seats}-Seat Sofa`;
+};
+const roundable = (name: string) => (_w: number, _d: number, round: boolean): string => (round ? `Round ${name}` : name);
+
+const SPECS: Record<string, ItemSpec> = {
+  // seating
+  sofa: { name: sofaName, finish: 'upholstered', rate: perM(260, 420), order: 10, code: 'FFE-SOFA' },
+  'l-sofa': { name: 'L-Shaped Modular Sofa', finish: 'upholstered', rate: fixed(1350), order: 10, code: 'FFE-SOFA' },
+  armchair: { name: 'Lounge Armchair', finish: 'upholstered', rate: fixed(190), order: 11, code: 'FFE-SEAT' },
+  'task-chair': { name: 'Task Chair', finish: 'upholstered', rate: fixed(140), order: 12, code: 'FFE-SEAT' },
+  'dining-chair': { name: 'Dining Chair', finish: 'upholstered', rate: fixed(70), order: 13, code: 'FFE-SEAT' },
+  chair: { name: 'Side Chair', finish: 'upholstered', rate: fixed(75), order: 14, code: 'FFE-SEAT' },
+  stool: { name: 'Bar Stool', finish: 'upholstered', rate: fixed(60), order: 15, code: 'FFE-SEAT' },
+  bench: { name: 'Bench Seat', finish: 'upholstered', rate: perM(220, 260), order: 16, code: 'FFE-SEAT' },
+  // tables
+  'dining-table': { name: roundable('Dining Table'), finish: 'table', rate: perM2(180, 120, 220), order: 20, code: 'FFE-TABL' },
+  'meeting-table': { name: roundable('Meeting Table'), finish: 'table', rate: perM2(260, 150, 450), order: 21, code: 'FFE-TABL' },
+  'coffee-table': { name: roundable('Coffee Table'), finish: 'table', rate: perM2(90, 110, 140), order: 22, code: 'FFE-TABL' },
+  'side-table': { name: roundable('Side Table'), finish: 'table', rate: fixed(85), order: 23, code: 'FFE-SIDE' },
+  'bedside-table': { name: 'Bedside Table', finish: 'storage', rate: fixed(80), order: 24, code: 'FFE-SIDE' },
+  // desks
+  desk: { name: 'Office Desk', finish: 'table', rate: perM(140, 220), order: 30, code: 'FFE-DESK' },
+  workstation: { name: 'Workstation Desk', finish: 'table', rate: perM(150, 260), order: 31, code: 'FFE-DESK' },
+  pedestal: { name: 'Mobile Pedestal', finish: 'storage', rate: fixed(110), order: 32, code: 'FFE-STOR' },
+  // beds
+  'single-bed': { name: 'Single Bed', finish: 'bed', rate: fixed(240), order: 40, code: 'FFE-BED' },
+  'double-bed': { name: 'Double Bed', finish: 'bed', rate: fixed(420), order: 41, code: 'FFE-BED' },
+  // storage
+  wardrobe: { name: 'Wardrobe', finish: 'storage', rate: perM(320, 260), order: 50, code: 'FFE-STOR' },
+  cabinet: { name: 'Storage Cabinet', finish: 'storage', rate: perM(280, 200), order: 51, code: 'FFE-STOR' },
+  credenza: { name: 'Credenza', finish: 'storage', rate: perM(240, 220), order: 52, code: 'FFE-STOR' },
+  shelving: { name: 'Shelving Unit', finish: 'storage', rate: perM(160, 140), order: 53, code: 'FFE-STOR' },
+  // everything else that stands loose
+  plant: { name: 'Floor Planter with Foliage', finish: 'plant', rate: (w, d) => (Math.max(w, d) > 1.0 ? 160 : 85), order: 60, code: 'FFE-PLNT' },
+  'wall-art': { name: 'Wall Art', finish: 'art', rate: fixed(90), order: 61, code: 'FFE-ART' },
+  appliance: { name: 'Appliance', finish: 'standard', rate: fixed(300), order: 70, code: 'FFE-APPL' },
+  equipment: { name: 'Equipment Item', finish: 'standard', rate: fixed(250), order: 71, code: 'FFE-EQUI' },
+  'ss-worktop': { name: 'Stainless Steel Wall Worktop', finish: 'steel', rate: perM(260, 300), order: 72, code: 'FFE-KITC' },
+  'prep-table': { name: 'Stainless Steel Prep Table', finish: 'steel', rate: fixed(240), order: 73, code: 'FFE-KITC' },
+  'cooking-range': { name: 'Commercial Cooking Range', finish: 'steel', rate: fixed(1600), order: 74, code: 'FFE-KITC' },
+  'sink-unit': { name: 'Stainless Steel Sink Unit', finish: 'steel', rate: fixed(380), order: 75, code: 'FFE-KITC' },
+  refrigeration: { name: 'Commercial Refrigeration Unit', finish: 'steel', rate: fixed(1200), order: 76, code: 'FFE-KITC' },
+  'extract-hood': { name: 'Kitchen Extract Hood', finish: 'steel', rate: perM(950, 950), order: 77, code: 'FFE-KITC' },
+  // bespoke joinery
+  'reception-counter': { name: 'Reception Counter', finish: 'counter', rate: perM(650, 1200), joinery: true, order: 10, code: 'FAB-CTR' },
+  'bar-counter': { name: 'Bar Counter', finish: 'counter', rate: perM(550, 1000), joinery: true, order: 11, code: 'FAB-CTR' },
+  'retail-kiosk': { name: 'Retail Kiosk', finish: 'joinery', rate: fixed(1800), joinery: true, order: 20, code: 'FAB-KSK' },
+  'curved-sofa': { name: 'Curved Banquette Seating', finish: 'banquette', rate: perM(520, 900), joinery: true, order: 30, code: 'FAB-BNQ' },
+  banquette: { name: 'Fixed Banquette Seating', finish: 'banquette', rate: perM(420, 600), joinery: true, order: 31, code: 'FAB-BNQ' },
+  booth: { name: 'Seating Booth', finish: 'banquette', rate: fixed(1400), joinery: true, order: 32, code: 'FAB-BNQ' },
+  'slat-screen': { name: 'Decorative Slat Screen', finish: 'slats', rate: perM(280, 400), joinery: true, order: 40, code: 'FAB-SCR' },
+  'feature-screen': { name: 'Feature Screen', finish: 'slats', rate: perM(280, 400), joinery: true, order: 41, code: 'FAB-SCR' },
+  'feature-column': { name: 'Feature Column Cladding', finish: 'joinery', rate: fixed(1200), joinery: true, order: 42, code: 'FAB-COL' },
+  'kitchen-counter': { name: 'Kitchen Counter Run', finish: 'counter', rate: perM(300, 450), joinery: true, order: 50, code: 'FAB-KIT' },
+  island: { name: 'Kitchen Island', finish: 'counter', rate: fixed(1300), joinery: true, order: 51, code: 'FAB-KIT' },
+  joinery: { name: 'Bespoke Joinery Unit', finish: 'joinery', rate: perM(480, 480), joinery: true, order: 70, code: 'FAB-JOIN' },
+};
+
+/** Pieces read without a subtype fall back to their kind. */
+const KIND_SPECS: Record<string, ItemSpec> = {
+  seat: SPECS.chair,
+  sofa: SPECS.sofa,
+  table: { name: roundable('Table'), finish: 'table', rate: perM2(180, 120, 200), order: 25, code: 'FFE-TABL' },
+  'side-table': SPECS['side-table'],
+  desk: SPECS.desk,
+  bed: { name: 'Bed', finish: 'bed', rate: fixed(300), order: 42, code: 'FFE-BED' },
+  storage: { name: 'Storage Unit', finish: 'storage', rate: perM(260, 200), order: 54, code: 'FFE-STOR' },
+  plant: SPECS.plant,
+  joinery: SPECS.joinery,
+  equipment: SPECS.equipment,
+};
+
+const FALLBACK_SPEC: ItemSpec = { name: 'Furniture Item', finish: 'standard', rate: fixed(150), order: 90, code: 'FFE-MISC' };
+
+/** A screen wider than this is a partition or feature screen, not one display. */
+const SCREEN_MAX_DISPLAY_M = 2.3;
+/** Built-in runs: storage or desks longer than this are joinery. */
+const BUILT_IN_RUN_M = 2.4;
+
+const SANITARY_SUBTYPES = new Set(['wc', 'basin', 'shower', 'bathtub', 'urinal']);
+
+function sanitaryFitting(subtype: string | undefined): 'wc' | 'basin' | 'shower' | 'bathtub' | 'urinal' {
+  if (subtype === 'wc' || /\bwc\b/i.test(subtype || '')) return 'wc';
+  if (subtype === 'shower' || subtype === 'bathtub' || subtype === 'urinal') return subtype;
+  return 'basin';
+}
+
+function isScreen(kind: string, subtype?: string): boolean {
+  return subtype === 'screen' || (kind === 'screen' && !subtype);
+}
+
+/** Bespoke joinery: counters, kiosks, banquettes, screens, built-in runs. Beds and tables never. */
+export function isJoineryPiece(kind: string, subtype: string | undefined, shape: string, widthM: number): boolean {
+  if (kind === 'joinery') return true;
+  if (isScreen(kind, subtype)) return widthM > SCREEN_MAX_DISPLAY_M;
+  const spec = subtype ? SPECS[subtype] : undefined;
+  if (spec?.joinery) return true;
+  if ((kind === 'storage' || kind === 'desk') && widthM > BUILT_IN_RUN_M) return true;
+  if (!spec && kind === 'sofa' && shape === 'curved') return true;
+  return false;
+}
+
+/** Nominal 16:9 display size (inches) from its drawn width. */
+export function displayInches(widthM: number): number {
+  const raw = widthM / 0.02214;
+  const sizes = [32, 43, 50, 55, 65, 75, 85, 98];
+  return sizes.reduce((best, s) => (Math.abs(s - raw) < Math.abs(best - raw) ? s : best), sizes[0]);
+}
+
+const DISPLAY_RATES: Record<number, number> = { 32: 160, 43: 200, 50: 230, 55: 280, 65: 380, 75: 560, 85: 780, 98: 1600 };
+
+interface ResolvedItem {
+  spec: ItemSpec;
+  division: StandaloneBoqRow['division'];
+  /** Same key, near-identical size: one BOQ line. */
+  key: string;
+  display?: number;
+}
+
+function resolveItem(g: GeometricTakeoff['furnitureGroups'][number]): ResolvedItem {
+  if (isScreen(g.kind, g.subtype)) {
+    if (g.widthM > SCREEN_MAX_DISPLAY_M) return { spec: SPECS['feature-screen'], division: 'joinery', key: 'joinery|feature-screen' };
+    const inches = displayInches(g.widthM);
+    const spec: ItemSpec = {
+      name: `Wall-Mounted Display, ${inches}"`,
+      finish: 'av',
+      rate: fixed(DISPLAY_RATES[inches] ?? 380),
+      order: 90,
+      code: 'MEP-AV-01',
+    };
+    return { spec, division: 'fitout', key: `fitout|display|${inches}`, display: inches };
+  }
+  const base = (g.subtype && SPECS[g.subtype]) || KIND_SPECS[g.kind] || FALLBACK_SPEC;
+  const joinery = isJoineryPiece(g.kind, g.subtype, g.shape, g.widthM);
+  const division: StandaloneBoqRow['division'] = joinery ? 'joinery' : 'furniture';
+  // A loose piece built in as a run (a 3 m credenza, a long desk) becomes joinery under its own name.
+  const spec: ItemSpec = joinery && !base.joinery
+    ? {
+        ...base,
+        name: typeof base.name === 'string' ? `Built-in ${base.name}` : base.name,
+        finish: base.finish === 'storage' ? 'joinery' : base.finish,
+        joinery: true,
+        order: 60 + (base.order % 10),
+        code: 'FAB-JOIN',
+      }
+    : base;
+  const isRound = g.shape === 'round' || g.shape === 'circle';
+  const subject = g.subtype || g.kind;
+  const roundTag = typeof spec.name === 'function' && isRound ? '|round' : '';
+  return { spec, division, key: `${division}|${subject}${roundTag}` };
+}
+
+const mm = (m: number): number => Math.round(m * 1000);
+
+function sizeText(c: { minW: number; maxW: number; minD: number; maxD: number }, round: boolean): string {
+  const span = (a: number, b: number) => (mm(b) - mm(a) >= 30 ? `${mm(a)}–${mm(b)}` : `${mm((a + b) / 2)}`);
+  if (round && Math.abs(c.maxW - c.maxD) < 0.05 && Math.abs(c.minW - c.minD) < 0.05) return `Ø ${span(c.minW, c.maxW)} mm`;
+  return `~${span(c.minW, c.maxW)} × ${span(c.minD, c.maxD)} mm`;
+}
+
+const DIVISION_INDEX: Record<StandaloneBoqRow['division'], number> = { furniture: 1, joinery: 2, fitout: 3 };
+
 /**
  * Generates a standalone measured BOQ (Furniture, Custom Joinery, and Fit-Out surfaces)
  * from the 3D scene takeoff when Design & Build is used outside BOQFLOW.
+ *
+ * Pieces of one kind whose sizes differ by no more than 10% (or 80 mm) share a line;
+ * lines are ordered by kind within each division and numbered 1.01, 1.02 … 2.01 … 3.01.
  */
 export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): StandaloneBoqRow[] {
-  const rows: StandaloneBoqRow[] = [];
-  let sn = 1;
+  interface Cluster {
+    item: ResolvedItem;
+    count: number;
+    sumW: number;
+    sumD: number;
+    minW: number;
+    maxW: number;
+    minD: number;
+    maxD: number;
+    round: boolean;
+    typeIds: Set<string>;
+  }
+  const clusters: Cluster[] = [];
+  const within = (v: number, mean: number) => Math.abs(v - mean) <= Math.max(0.08, 0.1 * mean);
 
-  // Division 1 & 2: Extracted Furniture & Bespoke Joinery
-  for (const g of takeoff.furnitureGroups) {
-    if (g.kind === 'sanitary') continue; // counted cleanly in Fit-Out MEP-SAN section
-    const wMm = Math.round(g.widthM * 1000);
-    const dMm = Math.round(g.depthM * 1000);
-    const nameMap: Record<string, string> = {
-      armchair: 'Lounge Armchair',
-      chair: 'Side Chair',
-      'task-chair': 'Task / Swivel Chair',
-      'dining-chair': 'Dining / Meeting Chair',
-      'bedside-table': 'Bedside Table',
-      pedestal: 'Mobile Desk Pedestal',
-      workstation: 'Bench Workstation (back-to-back desks)',
-      'ss-worktop': 'Stainless Steel Wall Worktop',
-      'prep-table': 'Stainless Steel Prep Table',
-      'cooking-range': 'Commercial Cooking Range',
-      'sink-unit': 'Stainless Steel Sink Unit',
-      refrigeration: 'Commercial Refrigeration Unit',
-      'extract-hood': 'Kitchen Extract Hood',
-      appliance: 'Kitchen Appliance',
-      stool: 'Bar / Counter Stool',
-      'l-sofa': 'L-Shaped Lounge Sofa',
-      'curved-sofa': 'Curved Acoustic Sofa / Banquette',
-      bench: 'Built-In Bench / Banquette',
-      desk: 'Office Workstation / Desk',
-      'reception-counter': 'Bespoke Reception Counter',
-      'coffee-table': 'Low Coffee Table',
-      'meeting-table': 'Conference / Meeting Table',
-      'side-table': 'Round Side Table',
-      credenza: 'Credenza / Low Storage',
-      cabinet: 'Full-Height Storage / Cabinetry',
-      wardrobe: 'Built-In Wardrobe / Locker Bank',
-      screen: '65" 4K Wall-Mounted LED Display',
-      plant: 'Interior Floor Planter & Foliage',
-    };
-    const label = nameMap[g.subtype || g.kind] || `${g.kind.charAt(0).toUpperCase()}${g.kind.slice(1)} Unit`;
-    const isAv = g.kind === 'screen';
-    const rate = isAv ? 420 : g.isJoinery ? 480 : g.kind === 'sofa' ? 620 : g.kind === 'desk' || g.kind === 'table' ? 290 : g.kind === 'plant' ? 85 : 210;
-    const division: StandaloneBoqRow['division'] = isAv ? 'fitout' : g.isJoinery ? 'joinery' : 'furniture';
+  const groups = takeoff.furnitureGroups
+    .filter((g) => g.kind !== 'sanitary' && !SANITARY_SUBTYPES.has(g.subtype || ''))
+    .slice()
+    .sort((a, b) => b.count - a.count || b.widthM * b.depthM - a.widthM * a.depthM);
+
+  for (const g of groups) {
+    const item = resolveItem(g);
+    let best: Cluster | null = null;
+    let bestDist = Infinity;
+    for (const c of clusters) {
+      if (c.item.key !== item.key) continue;
+      const mw = c.sumW / c.count;
+      const md = c.sumD / c.count;
+      if (!within(g.widthM, mw) || !within(g.depthM, md)) continue;
+      const dist = Math.abs(g.widthM - mw) + Math.abs(g.depthM - md);
+      if (dist < bestDist) {
+        best = c;
+        bestDist = dist;
+      }
+    }
+    const round = g.shape === 'round' || g.shape === 'circle';
+    if (!best) {
+      clusters.push({
+        item,
+        count: g.count,
+        sumW: g.widthM * g.count,
+        sumD: g.depthM * g.count,
+        minW: g.widthM,
+        maxW: g.widthM,
+        minD: g.depthM,
+        maxD: g.depthM,
+        round,
+        typeIds: new Set([g.typeId]),
+      });
+      continue;
+    }
+    best.count += g.count;
+    best.sumW += g.widthM * g.count;
+    best.sumD += g.depthM * g.count;
+    best.minW = Math.min(best.minW, g.widthM);
+    best.maxW = Math.max(best.maxW, g.widthM);
+    best.minD = Math.min(best.minD, g.depthM);
+    best.maxD = Math.max(best.maxD, g.depthM);
+    best.round = best.round && round;
+    best.typeIds.add(g.typeId);
+  }
+
+  // Order: division, then the item's place in the list, then the larger size first.
+  clusters.sort((a, b) =>
+    DIVISION_INDEX[a.item.division] - DIVISION_INDEX[b.item.division]
+    || a.item.spec.order - b.item.spec.order
+    || (b.sumW * b.sumD) / (b.count * b.count) - (a.sumW * a.sumD) / (a.count * a.count));
+
+  const rows: StandaloneBoqRow[] = [];
+  for (const c of clusters) {
+    const { spec, division } = c.item;
+    const w = c.sumW / c.count;
+    const d = c.sumD / c.count;
+    const label = typeof spec.name === 'function' ? spec.name(w, d, c.round) : spec.name;
+    const rate = spec.rate(w, d);
+    const isAv = division === 'fitout';
+    const size = sizeText(c, c.round);
     rows.push({
-      id: `std_${sn}_${g.typeId}`,
-      sn: String(sn++),
-      code: isAv ? 'MEP-AV-01' : g.isJoinery ? 'FAB-JOIN-01' : `FFE-${String(g.kind).toUpperCase().slice(0, 4)}`,
+      id: `std_${spec.code}_${[...c.typeIds][0]}`,
+      sn: '',
+      code: spec.code,
       division,
-      category: division === 'joinery' ? 'Custom Joinery & Fabrication' : division === 'fitout' ? 'Electrical & Mechanical (MEP)' : 'Loose Furniture & FF&E',
-      brand: division === 'joinery' ? 'Custom Fabrication' : isAv ? 'FitOut V2' : 'Contract Specification',
-      model: isAv ? 'MEP-AV-01' : label,
-      description: `${label} (~${wMm} × ${dMm} mm) — Extracted from 3D plan (${g.shape})`,
-      qty: g.count,
+      category: division === 'joinery' ? 'Custom Joinery & Fabrication' : isAv ? 'Electrical & Mechanical (MEP)' : 'Loose Furniture & FF&E',
+      brand: division === 'joinery' ? 'Custom Fabrication' : isAv ? 'AV Supplier' : 'Contract Specification',
+      model: label,
+      description: `${label}, ${size}`,
+      qty: c.count,
       unit: 'Nos',
       rate,
-      amount: r2(g.count * rate),
-      basis: `${g.count} × ${g.kind} (${g.widthM} × ${g.depthM} m) measured in 3D scene`,
-      dimensionsMm: `${wMm}x${dMm}mm`,
+      amount: r2(c.count * rate),
+      basis: `${c.count} measured in the 3D model (${size.replace(/^~/, '')})`,
+      dimensionsMm: `${mm(w)}x${mm(d)}mm`,
       leadTimeDays: division === 'joinery' ? 21 : 14,
-      finishes: division === 'joinery'
-        ? [
-            { role: 'Primary Surface', code: 'Natural Oak Veneer', name: 'Crown Cut Oak', hex: '#C6A478' },
-            { role: 'Accent / Plinth', code: 'RAL 9005', name: 'Matte Black Steel', hex: '#191A1C' },
-          ]
-        : [
-            { role: 'Upholstery / Finish', code: 'Warm Stone #253', name: 'Commercial Contract Finish', hex: '#B8B2A6' },
-            { role: 'Frame / Base', code: 'RAL 7021', name: 'Anthracite Steel', hex: '#2E3234' },
-          ],
+      finishes: FINISHES[spec.finish].map((f) => ({ ...f })),
+      tagKeys: [...c.typeIds].map((id) => `type:${id}`),
     });
   }
 
   // Division 3: Architectural Fit-Out & MEP Measured Surfaces
+  const avRows = rows.filter((r) => r.division === 'fitout');
+  const furnitureRows = rows.filter((r) => r.division !== 'fitout');
+  const fitout: StandaloneBoqRow[] = [];
   const addFitout = (
     code: string,
     model: string,
@@ -408,11 +689,12 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     basis: string,
     finishes: StandaloneBoqRow['finishes'],
     brand = 'GCC Contract Standard',
+    tagKeys?: string[],
   ) => {
     if (!(qty > 0)) return;
-    rows.push({
-      id: `std_${sn}_${code}`,
-      sn: String(sn++),
+    fitout.push({
+      id: `std_${code}`,
+      sn: '',
       code,
       division: 'fitout',
       category,
@@ -426,6 +708,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
       basis,
       leadTimeDays: 10,
       finishes,
+      ...(tagKeys ? { tagKeys } : {}),
     });
   };
 
@@ -437,7 +720,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     1,
     'LS',
     650,
-    '1 Lot per measured project floor plate',
+    '1 lot for the measured floor plate',
     [{ role: 'HSE / Sign-Off', code: 'CAR + HSE', name: 'Approved Compliance Pack', hex: '#475569' }],
     'GCC Contract Standard',
   );
@@ -449,7 +732,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.netFloorAreaM2,
     'Sqm',
     18,
-    `3D Slab Area = ${takeoff.netFloorAreaM2} m²`,
+    `3D slab area ${takeoff.netFloorAreaM2} m²`,
     [
       { role: 'Field Tile / Carpet', code: 'RAK Atlas Warm', name: 'Warm Limestone Matt', hex: '#D8CFC2' },
       { role: 'Grout / Trim', code: 'RAL 7035', name: 'Light Grey Epox', hex: '#CBD0D3' },
@@ -464,7 +747,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.ceilingAreaM2,
     'Sqm',
     14,
-    `Reflected Ceiling = ${takeoff.ceilingAreaM2} m²`,
+    `Reflected ceiling ${takeoff.ceilingAreaM2} m²`,
     [{ role: 'Ceiling Board', code: 'Knauf GKB 12.5', name: 'Matte Pure White', hex: '#F5F5F3' }],
     'Knauf',
   );
@@ -476,7 +759,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.solidWallNetPaintAreaM2,
     'Sqm',
     5.5,
-    `${takeoff.solidWallLengthLm} lm solid walls less openings`,
+    `${takeoff.solidWallLengthLm} lm of solid walls, less openings`,
     [{ role: 'Wall Paint', code: 'Jotun 9918', name: 'Classic White Matt', hex: '#F2F1EC' }],
     'Jotun',
   );
@@ -488,7 +771,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.glassPartitionAreaM2,
     'Sqm',
     68,
-    `${takeoff.glassPartitionLengthLm} lm extracted glass walls`,
+    `${takeoff.glassPartitionLengthLm} lm of glass walls`,
     [
       { role: 'Glazing', code: 'Clear Low-Iron', name: '12mm Tempered Clear', hex: '#CFE8EC' },
       { role: 'Track Frame', code: 'RAL 9005', name: 'Anodized Matte Black', hex: '#18191B' },
@@ -503,7 +786,7 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.skirtingLengthLm,
     'Lm',
     4.5,
-    `${takeoff.skirtingLengthLm} lm perimeter net of doors`,
+    `${takeoff.skirtingLengthLm} lm of wall perimeter, less doors`,
     [{ role: 'Skirting Profile', code: 'ALU-BLK-100', name: 'Brushed Anthracite', hex: '#2B2F36' }],
     'Gulf Extrusions',
   );
@@ -515,40 +798,88 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.doors.total,
     'Nos',
     220,
-    `${takeoff.doors.total} extracted DoorNodes (${takeoff.doors.podGlass} pod/glass)`,
+    `${takeoff.doors.total} doors in the model${takeoff.doors.podGlass ? ` (${takeoff.doors.podGlass} glass or pod doors)` : ''}`,
     [
       { role: 'Door Leaf', code: 'Natural Oak', name: 'Crown Oak Veneer', hex: '#C8A679' },
       { role: 'Hardware', code: 'Dormakaba SS', name: 'Brushed Stainless Steel', hex: '#B7BDC4' },
     ],
     'Dormakaba',
   );
+  const ceramic = { role: 'Ceramic', code: 'Duravit White', name: 'Alpine Ceramic', hex: '#F7F7F5' };
+  const chrome = { role: 'Brassware', code: 'Grohe Chrome', name: 'StarLight Chrome', hex: '#C8CDD2' };
+  const san = takeoff.sanitaryCounts;
   addFitout(
     'MEP-SAN-02',
     'Commercial Wall-Hung WC Suites',
     'Sanitary & Plumbing',
     'Duravit wall-hung rimless ceramic WC pan, Geberit concealed cistern frame and brushed flush plate in wet rooms.',
-    takeoff.sanitaryCounts.wc,
+    san.wc,
     'Nos',
     240,
-    `${takeoff.sanitaryCounts.wc} WC fixtures in model`,
-    [{ role: 'Ceramic', code: 'Duravit White', name: 'Alpine Ceramic', hex: '#F7F7F5' }],
+    `${san.wc} WCs in the model`,
+    [ceramic],
     'Duravit / Geberit',
+    ['sub:wc'],
   );
   addFitout(
     'MEP-SAN-03',
-    'Countertop Wash Basins & Chrome Mixers',
+    'Wash Basins & Chrome Mixers',
     'Sanitary & Plumbing',
-    'Duravit vitreous china countertop wash basin complete with Grohe chrome mono mixer, bottle trap & angle valves.',
-    takeoff.sanitaryCounts.basin,
+    'Duravit vitreous china wash basin, wall-hung or counter-mounted as drawn, with Grohe chrome mono mixer, bottle trap & angle valves.',
+    san.basin,
     'Nos',
     165,
-    `${takeoff.sanitaryCounts.basin} wash basins in model`,
-    [
-      { role: 'Ceramic', code: 'Duravit White', name: 'Alpine Ceramic', hex: '#F7F7F5' },
-      { role: 'Brassware', code: 'Grohe Chrome', name: 'StarLight Chrome', hex: '#C8CDD2' },
-    ],
+    `${san.basin} wash basins in the model`,
+    [ceramic, chrome],
     'Duravit / Grohe',
+    ['sub:basin'],
+  );
+  addFitout(
+    'MEP-SAN-04',
+    'Shower Sets & Enclosures',
+    'Sanitary & Plumbing',
+    'Thermostatic concealed shower valve with overhead and hand shower, linear floor drain and 8mm clear tempered glass screen.',
+    san.shower ?? 0,
+    'Nos',
+    320,
+    `${san.shower ?? 0} showers in the model`,
+    [chrome, { role: 'Screen', code: 'Clear Tempered 8mm', name: 'Frameless glass', hex: '#CFE8EC' }],
+    'Grohe',
+    ['sub:shower'],
+  );
+  addFitout(
+    'MEP-SAN-05',
+    'Bathtubs & Bath Mixers',
+    'Sanitary & Plumbing',
+    'Built-in acrylic bathtub with panel, thermostatic bath-shower mixer, waste and overflow.',
+    san.bathtub ?? 0,
+    'Nos',
+    480,
+    `${san.bathtub ?? 0} bathtubs in the model`,
+    [{ role: 'Bath', code: 'White Acrylic', name: 'Gloss white', hex: '#F7F7F5' }, chrome],
+    'Duravit / Grohe',
+    ['sub:bathtub'],
+  );
+  addFitout(
+    'MEP-SAN-06',
+    'Wall-Hung Urinals',
+    'Sanitary & Plumbing',
+    'Vitreous china wall-hung urinal with concealed flush valve and divider screens where drawn.',
+    san.urinal ?? 0,
+    'Nos',
+    210,
+    `${san.urinal ?? 0} urinals in the model`,
+    [ceramic],
+    'Duravit / Geberit',
+    ['sub:urinal'],
   );
 
-  return rows;
+  const all = [...furnitureRows, ...fitout, ...avRows];
+  const counters: Record<string, number> = {};
+  for (const row of all) {
+    const div = DIVISION_INDEX[row.division];
+    counters[div] = (counters[div] ?? 0) + 1;
+    row.sn = `${div}.${String(counters[div]).padStart(2, '0')}`;
+  }
+  return all;
 }

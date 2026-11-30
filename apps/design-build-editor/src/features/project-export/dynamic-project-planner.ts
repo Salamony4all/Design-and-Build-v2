@@ -381,7 +381,7 @@ export function buildStandaloneProjectPlan(
   pushAct({ id: 'A28', phase: '7. Testing & Handover | التشغيل والتسليم', name: 'Close Snag List & final deep cleaning', type: 'Task', boqRef: 'Snagging', owner: 'Site Supervisor', predIds: ['A27'], predText: 'A27', startDay: snagDay, duration: Math.max(1, durationDays - snagDay), resourceId: 'R02' });
   pushAct({ id: 'A29', phase: '7. Testing & Handover | التشغيل والتسليم', name: 'Final Handover Certificate (10% Final Payment trigger)', type: 'Milestone', boqRef: 'Handover 10%', owner: `${clientName} + ${contractorName}`, predIds: ['A28'], predText: 'A28', startDay: durationDays, duration: 1, resourceId: 'R01' });
 
-  const wbsItems: ProjectPlanData['wbsItems'] = tagged.map((r, idx) => {
+  const wbsItems: ProjectPlanData['wbsItems'] = tagged.map((r) => {
     const tk = r.trade.key;
     let execActId = 'A00';
     let installActId = '';
@@ -398,7 +398,7 @@ export function buildStandaloneProjectPlan(
     const allocExec = r3(r.amount * execWeight);
     return {
       ...r,
-      wbsCode: `WBS ${idx + 1}.${r.sn}`,
+      wbsCode: `WBS ${r.sn}`,
       tradeKey: tk,
       tradeLabel: r.trade.label,
       execActId,
@@ -569,9 +569,9 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   styleHdr(wsDash.getRow(4), SLATE);
   wsDash.getRow(5).values = ['Project Name', plan.meta.title, plan.meta.projectNumber, '', 'Baseline Start Date', plan.meta.startDate, 'YYYY-MM-DD'];
   wsDash.getRow(6).values = ['Client', plan.meta.client, plan.meta.location, '', 'Status Date', new Date(), '=TODAY()'];
-  wsDash.getRow(7).values = [`Net Value (${plan.meta.currency})`, { formula: `='Scope & WBS'!J${wbsLastRow + 1}` }, 'Excl. VAT', '', 'Contract Duration (Days)', plan.meta.durationDays, 'Days'];
-  wsDash.getRow(8).values = [`VAT (${plan.meta.vatPct}%)`, { formula: `=B7*${plan.meta.vatRate}` }, 'Tax', '', 'Planned Finish Date', { formula: '=F5+F7-1' }, 'Formula'];
-  wsDash.getRow(9).values = [`Gross Total (${plan.meta.currency})`, { formula: '=B7+B8' }, 'Incl. VAT', '', 'Current Day', { formula: '=MAX(0,MIN(F7,F6-F5+1))' }, 'Day #'];
+  wsDash.getRow(7).values = [`Net Value (${plan.meta.currency})`, { formula: `'Scope & WBS'!J${wbsLastRow + 1}` }, 'Excl. VAT', '', 'Contract Duration (Days)', plan.meta.durationDays, 'Days'];
+  wsDash.getRow(8).values = [`VAT (${plan.meta.vatPct}%)`, { formula: `B7*${plan.meta.vatRate}` }, 'Tax', '', 'Planned Finish Date', { formula: 'F5+F7-1' }, 'Formula'];
+  wsDash.getRow(9).values = [`Gross Total (${plan.meta.currency})`, { formula: 'B7+B8' }, 'Incl. VAT', '', 'Current Day', { formula: 'MAX(0,MIN(F7,F6-F5+1))' }, 'Day #'];
   [wsDash.getCell('F5'), wsDash.getCell('F6'), wsDash.getCell('F7')].forEach((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: INPUT_BG } }; c.font = { bold: true, color: { argb: BLUE } }; });
   wsDash.getCell('F5').numFmt = 'yyyy-mm-dd';
   wsDash.getCell('F6').numFmt = 'yyyy-mm-dd';
@@ -579,11 +579,11 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   [wsDash.getCell('B7'), wsDash.getCell('B8'), wsDash.getCell('B9')].forEach((c) => { c.numFmt = '#,##0.00'; c.font = { bold: true }; });
   wsDash.getRow(11).values = ['EVM KPI', 'Value', 'Description', '', 'Operations KPI', 'Value', 'Target'];
   styleHdr(wsDash.getRow(11), BLUE);
-  wsDash.getRow(12).values = ['Actual %', { formula: `='Schedule & Gantt'!P${actLastRow + 1}` }, 'Weighted', '', 'Completed Acts', { formula: `=COUNTIF('Schedule & Gantt'!R6:R${actLastRow},"Completed")` }, `of ${plan.activities.length}`];
-  wsDash.getRow(13).values = ['Planned %', { formula: `=IF(B7=0,0,B15/B7)` }, 'Baseline', '', 'Delayed Acts', { formula: `=COUNTIF('Schedule & Gantt'!R6:R${actLastRow},"Delayed")` }, '0 Target'];
-  wsDash.getRow(14).values = ['SPI', { formula: '=IF(B15=0,1,B16/B15)' }, '>= 1.00', '', 'Deliverables Done', { formula: `=COUNTIF(Deliverables!K5:K${delivLastRow},"Done")` }, `of ${plan.deliverables.length}`];
-  wsDash.getRow(15).values = ['Planned Value PV', { formula: `='Schedule & Gantt'!T${actLastRow + 1}` }, 'Cumulative', '', 'Open High Risks', { formula: `=COUNTIFS(Risks!I5:I${riskLastRow},"High",Risks!K5:K${riskLastRow},"Open")` }, 'Monitor'];
-  wsDash.getRow(16).values = ['Earned Value EV', { formula: `='Schedule & Gantt'!U${actLastRow + 1}` }, 'Earned', '', 'Gross Contract', { formula: '=B9' }, plan.meta.currency];
+  wsDash.getRow(12).values = ['Actual %', { formula: `'Schedule & Gantt'!P${actLastRow + 1}` }, 'Weighted', '', 'Completed Acts', { formula: `COUNTIF('Schedule & Gantt'!R6:R${actLastRow},"Completed")` }, `of ${plan.activities.length}`];
+  wsDash.getRow(13).values = ['Planned %', { formula: `IF(B7=0,0,B15/B7)` }, 'Baseline', '', 'Delayed Acts', { formula: `COUNTIF('Schedule & Gantt'!R6:R${actLastRow},"Delayed")` }, '0 Target'];
+  wsDash.getRow(14).values = ['SPI', { formula: 'IF(B15=0,1,B16/B15)' }, '>= 1.00', '', 'Deliverables Done', { formula: `COUNTIF(Deliverables!K5:K${delivLastRow},"Done")` }, `of ${plan.deliverables.length}`];
+  wsDash.getRow(15).values = ['Planned Value PV', { formula: `'Schedule & Gantt'!T${actLastRow + 1}` }, 'Cumulative', '', 'Open High Risks', { formula: `COUNTIFS(Risks!I5:I${riskLastRow},"High",Risks!K5:K${riskLastRow},"Open")` }, 'Monitor'];
+  wsDash.getRow(16).values = ['Earned Value EV', { formula: `'Schedule & Gantt'!U${actLastRow + 1}` }, 'Earned', '', 'Gross Contract', { formula: 'B9' }, plan.meta.currency];
   wsDash.getCell('B12').numFmt = '0.0%';
   wsDash.getCell('B13').numFmt = '0.0%';
   wsDash.getCell('B14').numFmt = '0.00';
@@ -596,7 +596,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   styleHdr(wsAct.getRow(4));
   plan.actionItems.forEach((it, idx) => {
     const row = wsAct.getRow(5 + idx);
-    row.values = [it.id, '', it.action, it.owner, { formula: `='Schedule & Gantt'!K${6 + idx}` }, { formula: `='Schedule & Gantt'!L${6 + idx}` }, it.priority, { formula: `='Schedule & Gantt'!R${6 + idx}` }, { formula: `='Schedule & Gantt'!P${6 + idx}` }, it.notes];
+    row.values = [it.id, '', it.action, it.owner, { formula: `'Schedule & Gantt'!K${6 + idx}` }, { formula: `'Schedule & Gantt'!L${6 + idx}` }, it.priority, { formula: `'Schedule & Gantt'!R${6 + idx}` }, { formula: `'Schedule & Gantt'!P${6 + idx}` }, it.notes];
     row.getCell(5).numFmt = 'yyyy-mm-dd';
     row.getCell(6).numFmt = 'yyyy-mm-dd';
     row.getCell(9).numFmt = '0%';
@@ -619,11 +619,11 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   plan.wbsItems.forEach((w, idx) => {
     const r = 5 + idx;
     const row = wsWbs.getRow(r);
-    row.values = [w.wbsCode, w.code || w.sn, w.tradeLabel, w.description, w.finishSummary, w.unit, w.qty, w.execActId, w.installActId || '-', w.amount, { formula: `=IF(J${r}=0,0,'Cost, EV & S-Curve'!O${7 + idx}/J${r})` }, { formula: `=IF(K${r}>=0.99,"Completed",IF(K${r}>0,"In Progress","Not Started"))` }];
+    row.values = [w.wbsCode, w.code || w.sn, w.tradeLabel, w.description, w.finishSummary, w.unit, w.qty, w.execActId, w.installActId || '-', w.amount, { formula: `IF(J${r}=0,0,'Cost, EV & S-Curve'!O${7 + idx}/J${r})` }, { formula: `IF(K${r}>=0.99,"Completed",IF(K${r}>0,"In Progress","Not Started"))` }];
     row.getCell(10).numFmt = '#,##0.00';
     row.getCell(11).numFmt = '0%';
   });
-  wsWbs.getRow(wbsLastRow + 1).values = ['TOTAL BAC', '', '', '', '', '', '', '', '', { formula: `=SUM(J5:J${wbsLastRow})` }, '', ''];
+  wsWbs.getRow(wbsLastRow + 1).values = ['TOTAL BAC', '', '', '', '', '', '', '', '', { formula: `SUM(J5:J${wbsLastRow})` }, '', ''];
   wsWbs.getRow(wbsLastRow + 1).font = { bold: true };
   wsWbs.getRow(wbsLastRow + 1).getCell(10).numFmt = '#,##0.00';
   [12, 13, 28, 44, 34, 8, 9, 12, 12, 16, 11, 13].forEach((w, i) => { wsWbs.getColumn(i + 1).width = w; });
@@ -637,7 +637,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   plan.activities.forEach((a, idx) => {
     const r = 6 + idx;
     const row = wsSch.getRow(r);
-    row.values = [a.id, a.phase, a.name, a.type, a.boqRef, a.owner, a.predText, a.startDay, a.duration, { formula: `=H${r}+I${r}-1` }, { formula: `='Dashboard | لوحة المعلومات'!$F$5+H${r}-1` }, { formula: `='Dashboard | لوحة المعلومات'!$F$5+J${r}-1` }, '', '', { formula: `=IF(M${r}="",J${r},M${r}+IF(N${r}="",I${r},N${r})-1)` }, 0, { formula: `=MAX(0,MIN(1,('Dashboard | لوحة المعلومات'!$F$9-H${r}+1)/I${r}))` }, { formula: `=IF(P${r}>=1,"Completed",IF(OR(Q${r}>P${r}+0.0001,O${r}>J${r}),"Delayed",IF(P${r}>0,"In Progress","Not Started")))` }, { formula: `=SUMIFS('Cost, EV & S-Curve'!$K$7:$K$${costEndRow},'Cost, EV & S-Curve'!$H$7:$H$${costEndRow},A${r})+SUMIFS('Cost, EV & S-Curve'!$L$7:$L$${costEndRow},'Cost, EV & S-Curve'!$I$7:$I$${costEndRow},A${r})` }, { formula: `=S${r}*Q${r}` }, { formula: `=S${r}*P${r}` }];
+    row.values = [a.id, a.phase, a.name, a.type, a.boqRef, a.owner, a.predText, a.startDay, a.duration, { formula: `H${r}+I${r}-1` }, { formula: `'Dashboard | لوحة المعلومات'!$F$5+H${r}-1` }, { formula: `'Dashboard | لوحة المعلومات'!$F$5+J${r}-1` }, '', '', { formula: `IF(M${r}="",J${r},M${r}+IF(N${r}="",I${r},N${r})-1)` }, 0, { formula: `MAX(0,MIN(1,('Dashboard | لوحة المعلومات'!$F$9-H${r}+1)/I${r}))` }, { formula: `IF(P${r}>=1,"Completed",IF(OR(Q${r}>P${r}+0.0001,O${r}>J${r}),"Delayed",IF(P${r}>0,"In Progress","Not Started")))` }, { formula: `SUMIFS('Cost, EV & S-Curve'!$K$7:$K$${costEndRow},'Cost, EV & S-Curve'!$H$7:$H$${costEndRow},A${r})+SUMIFS('Cost, EV & S-Curve'!$L$7:$L$${costEndRow},'Cost, EV & S-Curve'!$I$7:$I$${costEndRow},A${r})` }, { formula: `S${r}*Q${r}` }, { formula: `S${r}*P${r}` }];
     row.getCell(11).numFmt = 'yyyy-mm-dd';
     row.getCell(12).numFmt = 'yyyy-mm-dd';
     row.getCell(16).numFmt = '0%';
@@ -651,7 +651,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
       }
     }
   });
-  wsSch.getRow(actLastRow + 1).values = ['TOTAL', '', 'Totals', '', '', '', '', '', plan.meta.durationDays, '', '', '', '', '', { formula: `=MAX(O6:O${actLastRow})` }, { formula: `=IF(S${actLastRow + 1}=0,0,U${actLastRow + 1}/S${actLastRow + 1})` }, { formula: `=IF(S${actLastRow + 1}=0,0,T${actLastRow + 1}/S${actLastRow + 1})` }, '', { formula: `=SUM(S6:S${actLastRow})` }, { formula: `=SUM(T6:T${actLastRow})` }, { formula: `=SUM(U6:U${actLastRow})` }];
+  wsSch.getRow(actLastRow + 1).values = ['TOTAL', '', 'Totals', '', '', '', '', '', plan.meta.durationDays, '', '', '', '', '', { formula: `MAX(O6:O${actLastRow})` }, { formula: `IF(S${actLastRow + 1}=0,0,U${actLastRow + 1}/S${actLastRow + 1})` }, { formula: `IF(S${actLastRow + 1}=0,0,T${actLastRow + 1}/S${actLastRow + 1})` }, '', { formula: `SUM(S6:S${actLastRow})` }, { formula: `SUM(T6:T${actLastRow})` }, { formula: `SUM(U6:U${actLastRow})` }];
   wsSch.getRow(actLastRow + 1).font = { bold: true };
   [7, 24, 44, 10, 14, 20, 14, 10, 10, 10, 12, 12, 10, 10, 12, 10, 10, 12, 14, 13, 13].forEach((w, i) => { wsSch.getColumn(i + 1).width = w; });
   for (let d = 1; d <= totalGanttDays; d++) wsSch.getColumn(21 + d).width = 3.2;
@@ -663,7 +663,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   plan.deliverables.forEach((d, idx) => {
     const r = 5 + idx;
     const row = wsDel.getRow(r);
-    row.values = [d.id, d.title, d.type, d.actId, d.from, d.to, { formula: `=INDEX('Schedule & Gantt'!$J$6:$J$${actLastRow},MATCH(D${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))` }, { formula: `='Dashboard | لوحة المعلومات'!$F$5+G${r}-1` }, '', 'Not Submitted', { formula: `=IF(OR(J${r}="Approved",J${r}="Received"),"Done",IF('Dashboard | لوحة المعلومات'!$F$9>G${r},"Overdue","On Track"))` }, d.note];
+    row.values = [d.id, d.title, d.type, d.actId, d.from, d.to, { formula: `INDEX('Schedule & Gantt'!$J$6:$J$${actLastRow},MATCH(D${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))` }, { formula: `'Dashboard | لوحة المعلومات'!$F$5+G${r}-1` }, '', 'Not Submitted', { formula: `IF(OR(J${r}="Approved",J${r}="Received"),"Done",IF('Dashboard | لوحة المعلومات'!$F$9>G${r},"Overdue","On Track"))` }, d.note];
     row.getCell(8).numFmt = 'yyyy-mm-dd';
   });
   [8, 42, 15, 10, 18, 18, 10, 12, 12, 14, 11, 24].forEach((w, i) => { wsDel.getColumn(i + 1).width = w; });
@@ -698,12 +698,12 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   plan.wbsItems.forEach((w, idx) => {
     const r = 7 + idx;
     const row = wsCost.getRow(r);
-    row.values = [w.code || w.sn, w.tradeLabel, w.description, w.unit, w.qty, w.rate, { formula: `=E${r}*F${r}` }, w.execActId, w.installActId || '', w.execWeight, { formula: `=G${r}*J${r}` }, { formula: `=G${r}-K${r}` }, { formula: `=IF(G${r}=0,0,O${r}/G${r})` }, { formula: `=K${r}*INDEX('Schedule & Gantt'!$Q$6:$Q$${actLastRow},MATCH(H${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))+IF(I${r}="",0,L${r}*INDEX('Schedule & Gantt'!$Q$6:$Q$${actLastRow},MATCH(I${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0)))` }, { formula: `=K${r}*INDEX('Schedule & Gantt'!$P$6:$P$${actLastRow},MATCH(H${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))+IF(I${r}="",0,L${r}*INDEX('Schedule & Gantt'!$P$6:$P$${actLastRow},MATCH(I${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0)))` }, ''];
+    row.values = [w.code || w.sn, w.tradeLabel, w.description, w.unit, w.qty, w.rate, { formula: `E${r}*F${r}` }, w.execActId, w.installActId || '', w.execWeight, { formula: `G${r}*J${r}` }, { formula: `G${r}-K${r}` }, { formula: `IF(G${r}=0,0,O${r}/G${r})` }, { formula: `K${r}*INDEX('Schedule & Gantt'!$Q$6:$Q$${actLastRow},MATCH(H${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))+IF(I${r}="",0,L${r}*INDEX('Schedule & Gantt'!$Q$6:$Q$${actLastRow},MATCH(I${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0)))` }, { formula: `K${r}*INDEX('Schedule & Gantt'!$P$6:$P$${actLastRow},MATCH(H${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0))+IF(I${r}="",0,L${r}*INDEX('Schedule & Gantt'!$P$6:$P$${actLastRow},MATCH(I${r},'Schedule & Gantt'!$A$6:$A$${actLastRow},0)))` }, ''];
     [6, 7, 11, 12, 14, 15, 16].forEach((ci) => { row.getCell(ci).numFmt = '#,##0.00'; });
     row.getCell(13).numFmt = '0%';
   });
   const totR = 7 + plan.wbsItems.length;
-  wsCost.getRow(totR).values = ['TOTAL BAC', '', '', '', '', '', { formula: `=SUM(G7:G${totR - 1})` }, '', '', '', { formula: `=SUM(K7:K${totR - 1})` }, { formula: `=SUM(L7:L${totR - 1})` }, { formula: `=IF(G${totR}=0,0,O${totR}/G${totR})` }, { formula: `=SUM(N7:N${totR - 1})` }, { formula: `=SUM(O7:O${totR - 1})` }, { formula: `=SUM(P7:P${totR - 1})` }];
+  wsCost.getRow(totR).values = ['TOTAL BAC', '', '', '', '', '', { formula: `SUM(G7:G${totR - 1})` }, '', '', '', { formula: `SUM(K7:K${totR - 1})` }, { formula: `SUM(L7:L${totR - 1})` }, { formula: `IF(G${totR}=0,0,O${totR}/G${totR})` }, { formula: `SUM(N7:N${totR - 1})` }, { formula: `SUM(O7:O${totR - 1})` }, { formula: `SUM(P7:P${totR - 1})` }];
   wsCost.getRow(totR).font = { bold: true };
   [12, 24, 38, 8, 9, 12, 14, 10, 10, 9, 12, 12, 10, 12, 12, 12].forEach((w, i) => { wsCost.getColumn(i + 1).width = w; });
 
@@ -713,7 +713,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   styleHdr(wsRisk.getRow(4), 'FF991B1B');
   plan.risks.forEach((rk, i) => {
     const r = 5 + i;
-    wsRisk.getRow(r).values = [rk.id, rk.risk, rk.category, rk.prob, rk.impact, { formula: `=D${r}*E${r}` }, { formula: `=IF(F${r}>=15,"High",IF(F${r}>=8,"Medium","Low"))` }, rk.response, rk.owner, rk.actId, 'Open'];
+    wsRisk.getRow(r).values = [rk.id, rk.risk, rk.category, rk.prob, rk.impact, { formula: `D${r}*E${r}` }, { formula: `IF(F${r}>=15,"High",IF(F${r}>=8,"Medium","Low"))` }, rk.response, rk.owner, rk.actId, 'Open'];
   });
   [8, 40, 16, 8, 8, 8, 10, 44, 20, 10, 10].forEach((w, i) => { wsRisk.getColumn(i + 1).width = w; });
 
@@ -723,7 +723,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   styleHdr(wsStk.getRow(4));
   plan.stakeholders.forEach((s, i) => {
     const r = 5 + i;
-    wsStk.getRow(r).values = [s.id, s.name, s.role, s.power, s.interest, { formula: `=IF(AND(D${r}>=4,E${r}>=4),"Manage Closely",IF(D${r}>=4,"Keep Satisfied","Keep Informed"))` }];
+    wsStk.getRow(r).values = [s.id, s.name, s.role, s.power, s.interest, { formula: `IF(AND(D${r}>=4,E${r}>=4),"Manage Closely",IF(D${r}>=4,"Keep Satisfied","Keep Informed"))` }];
   });
   [8, 36, 24, 10, 10, 18].forEach((w, i) => { wsStk.getColumn(i + 1).width = w; });
 

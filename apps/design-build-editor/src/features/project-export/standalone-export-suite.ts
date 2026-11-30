@@ -22,6 +22,7 @@ import { productRefs } from '@/features/furniture/product-refs';
 import { captureViewForRender, readPlanUnderlay } from '@/features/render/capture-view';
 import type { PlanFurniture } from '@/features/furniture/plan-furniture';
 import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
+import { planLayout, renderAnnotatedPlanPng } from './annotated-plan';
 
 export type StandaloneExportKind =
   | 'BOQ Excel'
@@ -88,6 +89,16 @@ const SOFT = 'F8FAFC';
 function clip(v: unknown, max = 90): string {
   const s = String(v ?? '').replace(/\s+/g, ' ').trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** Older takeoff rows ended their description with "— Extracted from 3D plan (shape)". */
+function cleanDescription(v: string): string {
+  return String(v ?? '').replace(/\s+—\s+Extracted from 3D plan(\s*\([^)]*\))?\s*$/i, '').trim();
+}
+
+/** A line's amount, rounded to the cent as every document and workbook shows it. */
+function lineAmount(b: StandaloneBoqRow): number {
+  return Math.round(Number(b.qty || 0) * Number(b.rate || 0) * 100) / 100;
 }
 
 function money(v: number): string {
@@ -174,7 +185,7 @@ function renderSwatchCardJpeg(row: StandaloneBoqRow): { dataUrl: string; width: 
   g.fillRect(0, 0, 480, 44);
   g.fillStyle = '#FFFFFF';
   g.font = 'bold 16px Arial, sans-serif';
-  g.fillText(clip(`${row.code} · ${row.brand}`, 40), 18, 28);
+  g.fillText(clip(`${row.sn}  ${row.model.replace(/^[A-Z]{2,4}[- ][A-Z0-9-]+ — /, '')}`, 40), 18, 28);
 
   // Large finish swatch panels
   const panelW = Math.floor((480 - 36 - (sws.length - 1) * 12) / sws.length);
@@ -195,7 +206,7 @@ function renderSwatchCardJpeg(row: StandaloneBoqRow): { dataUrl: string; width: 
 
   g.fillStyle = '#64748B';
   g.font = '12px Arial, sans-serif';
-  g.fillText(clip(`${row.model}  ·  ${row.qty} ${row.unit}  ·  ${row.basis}`, 62), 18, 272);
+  g.fillText(clip(`${row.qty} ${row.unit}  ·  ${row.brand}  ·  ${row.code}`, 62), 18, 272);
 
   return { dataUrl: canvas.toDataURL('image/jpeg', 0.9), width: 480, height: 300 };
 }
@@ -205,10 +216,19 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
   const rawNodes = (stores?.useScene.getState().nodes ?? {}) as Record<string, unknown>;
   const safeNodes = filterCommercialNodes(rawNodes);
   const takeoff = ctx.takeoff ?? computeSceneGeometricTakeoff(safeNodes, ctx.planFurniture);
-  const boqRows = (ctx.boqRows && ctx.boqRows.length ? ctx.boqRows : synthesizeStandaloneBoqFromTakeoff(takeoff)).slice();
-  // Group strictly by Division: furniture -> joinery -> fitout
+  const source = ctx.boqRows && ctx.boqRows.length ? ctx.boqRows : synthesizeStandaloneBoqFromTakeoff(takeoff);
+  // Grouped by division (furniture, joinery, fit-out) in the BOQ's own order, then numbered
+  // 1.01, 1.02 … 2.01 … 3.01 so every document lists and tags the lines alike.
   const divOrder: Record<string, number> = { furniture: 1, joinery: 2, fitout: 3 };
-  boqRows.sort((a, b) => (divOrder[a.division] ?? 9) - (divOrder[b.division] ?? 9) || a.sn.localeCompare(b.sn));
+  const counters: Record<number, number> = {};
+  const boqRows = source
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => (divOrder[a.row.division] ?? 9) - (divOrder[b.row.division] ?? 9) || a.index - b.index)
+    .map(({ row }) => {
+      const div = divOrder[row.division] ?? 9;
+      counters[div] = (counters[div] ?? 0) + 1;
+      return { ...row, sn: `${div}.${String(counters[div]).padStart(2, '0')}`, description: cleanDescription(row.description) };
+    });
 
   const refs = productRefs();
   const title = clip(ctx.projectMeta.projectName || ctx.planFileName?.replace(/\.[^.]+$/, '') || 'Design & Build Project', 72);
@@ -233,12 +253,11 @@ function downloadBlob(blob: Blob, filename: string): void {
 }
 
 async function captureSceneViews(handle: ViewerHandle | null) {
-  const out: { overview?: string; top?: string; plain?: string } = {};
+  const out: { overview?: string; plain?: string } = {};
   if (handle) {
     try {
       const ov = await captureViewForRender(handle, { frameBuilding: true, pads: true });
       out.overview = ov?.dataUrl;
-      out.top = ov?.dataUrl;
     } catch { /* ignore */ }
   }
   try {
@@ -297,7 +316,7 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
       dr.height = 21;
       r++;
     }
-    const amt = Math.round(Number(item.qty || 0) * Number(item.rate || 0) * 100) / 100;
+    const amt = lineAmount(item);
     netTotal += amt;
     const finishText = item.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join(' | ');
     const xr = ws.getRow(r);
@@ -312,10 +331,9 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
       item.qty,
       item.unit,
       item.rate,
-      { formula: `H${r}*I${r}`, result: amt },
+      { formula: `ROUND(H${r}*J${r},2)`, result: amt },
       item.basis,
     ];
-    xr.getCell(11).value = { formula: `H${r}*J${r}`, result: amt };
     xr.height = 34;
     xr.eachCell((cell, col) => {
       cell.font = { size: 9.5, color: { argb: `FF${INK}` } };
@@ -329,19 +347,36 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
 
   const vatAmt = Math.round(netTotal * (snap.vatPct / 100) * 100) / 100;
   const grandTotal = netTotal + vatAmt;
-  [
-    ['Subtotal (Excl. VAT)', netTotal],
-    [`VAT (${snap.vatPct}%)`, vatAmt],
-    [`Grand Total (${snap.currency})`, grandTotal],
-  ].forEach(([lbl, val], idx) => {
+  // Live totals: a rate or quantity changed in Excel carries through to the grand total.
+  const subRow = r + 1;
+  const totals: [string, { formula: string; result: number }][] = [
+    ['Subtotal (Excl. VAT)', { formula: `SUM(K5:K${r - 1})`, result: netTotal }],
+    [`VAT (${snap.vatPct}%)`, { formula: `ROUND(K${subRow}*${snap.vatPct / 100},2)`, result: vatAmt }],
+    [`Grand Total (${snap.currency})`, { formula: `K${subRow}+K${subRow + 1}`, result: grandTotal }],
+  ];
+  totals.forEach(([lbl, val], idx) => {
     const tr = ws.getRow(r + 1 + idx);
-    tr.getCell(10).value = String(lbl);
-    tr.getCell(11).value = Number(val);
+    tr.getCell(10).value = lbl;
+    tr.getCell(11).value = val;
     tr.getCell(11).numFmt = '#,##0.00';
     [10, 11].forEach((c) => {
       tr.getCell(c).font = { bold: true, size: idx === 2 ? 11 : 10, color: { argb: `FF${NAVY}` } };
       tr.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${SOFT}` } };
     });
+  });
+
+  const notesRow = r + 5;
+  [
+    'Notes',
+    'Quantities are measured from the 3D model built from the drawing; the last column gives each line\'s basis. Pieces of one kind within 10% in size share a line.',
+    `Rates set by the takeoff are indicative budget rates for planning (${snap.currency}); replace them with supplier prices before issue.`,
+    'Line refs match the tags on Drawings/Annotated_Plan.png and every submittal.',
+  ].forEach((text, k) => {
+    ws.mergeCells(notesRow + k, 1, notesRow + k, headers.length);
+    const c = ws.getCell(notesRow + k, 1);
+    c.value = text;
+    c.font = { size: 9, bold: k === 0, color: { argb: `FF${k === 0 ? NAVY : MUTED}` } };
+    c.alignment = { wrapText: true, vertical: 'top' };
   });
 
   ws.views = [{ state: 'frozen', ySplit: 4 }];
@@ -350,6 +385,128 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
 }
 
 // ------------------------------------------------------------------ BOQ Summary PDF
+
+type PdfDoc = InstanceType<typeof import('jspdf').jsPDF>;
+
+const lastY = (doc: PdfDoc, fallback: number): number =>
+  (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? fallback;
+
+/** Starts a new page when fewer than `need` mm are left above the bottom margin. */
+function ensureSpace(doc: PdfDoc, y: number, need: number, bottom = 14): number {
+  const H = doc.internal.pageSize.getHeight();
+  if (y + need <= H - bottom) return y;
+  doc.addPage();
+  return 18;
+}
+
+/** Every page: project and document on the left, page numbers on the right. */
+function stampPages(doc: PdfDoc, left: string): void {
+  const n = doc.getNumberOfPages();
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  for (let i = 1; i <= n; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(...rgb(MUTED));
+    doc.text(clip(left, 110), 14, H - 5);
+    doc.text(`Page ${i} of ${n}`, W - 14, H - 5, { align: 'right' });
+  }
+}
+
+/** The title of a document carried over to another page. */
+function continuation(doc: PdfDoc, title: string): number {
+  const W = doc.internal.pageSize.getWidth();
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(...rgb(NAVY));
+  doc.text(`${title} (continued)`, 14, 13);
+  doc.setDrawColor(...rgb(ACCENT));
+  doc.setLineWidth(0.6);
+  doc.line(14, 16, W - 14, 16);
+  return 22;
+}
+
+function drawSignatures(doc: PdfDoc, y: number, parties: string[]): number {
+  const W = doc.internal.pageSize.getWidth();
+  // Fits above the page footer: a summary's last page keeps its signatures when it can.
+  y = ensureSpace(doc, y, 26, 9);
+  const gap = 6;
+  const colW = (W - 28 - gap * (parties.length - 1)) / parties.length;
+  parties.forEach((party, i) => {
+    const x = 14 + i * (colW + gap);
+    doc.setDrawColor(...rgb(LINE));
+    doc.setLineWidth(0.3);
+    doc.rect(x, y, colW, 26);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...rgb(NAVY));
+    // The party's full name, set smaller to fit the box before it is cut short.
+    let size = 8;
+    doc.setFontSize(size);
+    while (size > 6.4 && doc.getTextWidth(party) > colW - 5) {
+      size -= 0.4;
+      doc.setFontSize(size);
+    }
+    let label = party;
+    while (label.length > 4 && doc.getTextWidth(label) > colW - 5) label = `${label.slice(0, -2).trimEnd()}…`;
+    doc.text(label, x + 2.5, y + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...rgb(MUTED));
+    ['Name', 'Signature', 'Date'].forEach((lbl, k) => {
+      const ly = y + 11.5 + k * 6;
+      doc.text(lbl, x + 2.5, ly);
+      doc.line(x + 20, ly + 0.6, x + colW - 3, ly + 0.6);
+    });
+  });
+  return y + 29;
+}
+
+function drawNotes(doc: PdfDoc, y: number, title: string, notes: string[]): number {
+  const W = doc.internal.pageSize.getWidth();
+  doc.setFontSize(7.6);
+  const lines = notes.map((n, i) => doc.splitTextToSize(`${i + 1}. ${n}`, W - 34) as string[]);
+  const h = 10 + lines.reduce((s, l) => s + l.length * 3.6, 0);
+  y = ensureSpace(doc, y, h + 4);
+  doc.setFillColor(...rgb(SOFT));
+  doc.setDrawColor(...rgb(LINE));
+  doc.rect(14, y, W - 28, h, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(...rgb(NAVY));
+  doc.text(title, 17, y + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(...rgb(INK));
+  let ly = y + 11;
+  for (const l of lines) {
+    doc.text(l, 17, ly);
+    ly += l.length * 3.6;
+  }
+  return y + h + 4;
+}
+
+/** Brand and model as one line, without repeating a model that is only the item's name. */
+function brandModel(b: StandaloneBoqRow): string {
+  const model = b.model.replace(/^[A-Z]{2,4}[- ][A-Z0-9-]+ — /, '');
+  return b.division === 'fitout' ? `${b.brand} · ${b.code}` : `${b.brand} · ${model}`;
+}
+
+/** The item as a client reads it: name and size for furniture, name for fit-out lines. */
+function itemText(b: StandaloneBoqRow): string {
+  return b.division === 'fitout' ? b.model.replace(/^[A-Z]{2,4}[- ][A-Z0-9-]+ — /, '') : b.description;
+}
+
+function divisionRows(snap: ReturnType<typeof resolveSnapshotData>, columns: number, row: (b: StandaloneBoqRow) => string[]) {
+  const body: unknown[] = [];
+  for (const div of DIVISIONS) {
+    const items = snap.boqRows.filter((b) => b.division === div.key);
+    if (!items.length) continue;
+    body.push([{ content: div.title.toUpperCase(), colSpan: columns, styles: { fillColor: rgb(div.accent), textColor: 255, fontStyle: 'bold' } }]);
+    for (const b of items) body.push(row(b));
+  }
+  return body;
+}
 
 async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData>): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
@@ -368,14 +525,14 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(203, 213, 225);
-  doc.text(clip(`${snap.title}${snap.client ? ` · ${snap.client}` : ''} · ${snap.dateStr}`, 90), 14, 21);
+  doc.text(clip(`${snap.title}${snap.client ? ` · ${snap.client}` : ''} · ${snap.company} · ${snap.dateStr}`, 110), 14, 21);
 
   const divTotals = DIVISIONS.map((d) => {
     const items = snap.boqRows.filter((b) => b.division === d.key);
-    const total = items.reduce((s, b) => s + Number(b.qty || 0) * Number(b.rate || 0), 0);
+    const total = items.reduce((s, b) => s + lineAmount(b), 0);
     return [d.title, String(items.length), money(total)];
   });
-  const net = snap.boqRows.reduce((s, b) => s + Number(b.qty || 0) * Number(b.rate || 0), 0);
+  const net = snap.boqRows.reduce((s, b) => s + lineAmount(b), 0);
   const vat = net * (snap.vatPct / 100);
 
   autoTable(doc, {
@@ -384,7 +541,7 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
     margin: { left: 14, right: 14 },
     styles: { fontSize: 8.5, cellPadding: 2.2, lineColor: rgb(LINE), lineWidth: 0.15, textColor: rgb(INK) },
     headStyles: { fillColor: rgb(NAVY), textColor: 255, fontStyle: 'bold' },
-    head: [['Division', 'Items', `Amount (${snap.currency})`]],
+    head: [['Division', 'Lines', `Amount (${snap.currency})`]],
     body: divTotals,
     foot: [
       ['Subtotal', String(snap.boqRows.length), money(net)],
@@ -395,32 +552,34 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
     columnStyles: { 1: { halign: 'center', cellWidth: 20 }, 2: { halign: 'right', cellWidth: 38 } },
   });
 
-  const y2 = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 110) + 8;
   autoTable(doc, {
-    startY: y2,
+    startY: lastY(doc, 110) + 8,
     theme: 'grid',
     margin: { left: 14, right: 14 },
-    styles: { fontSize: 7.4, cellPadding: 1.8, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK) },
+    styles: { fontSize: 7.6, cellPadding: 1.8, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK), overflow: 'linebreak', valign: 'middle' },
     headStyles: { fillColor: rgb(NAVY), textColor: 255, fontStyle: 'bold' },
-    head: [['Ref', 'Division / Item', 'Brand / Model', 'Qty', 'Unit', 'Rate', 'Amount']],
-    body: snap.boqRows.map((b) => [
-      b.sn,
-      `${DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? ''} — ${clip(b.description, 54)}`,
-      clip(`${b.brand} · ${b.model}`, 26),
-      String(b.qty),
-      b.unit,
-      money(b.rate),
-      money(Number(b.qty) * Number(b.rate)),
-    ]),
+    head: [['Ref', 'Item', 'Brand', 'Qty', 'Unit', 'Rate', 'Amount']],
+    body: divisionRows(snap, 7, (b) => [b.sn, itemText(b), b.brand, String(b.qty), b.unit, money(b.rate), money(lineAmount(b))]),
     columnStyles: {
       0: { cellWidth: 12, halign: 'center' },
-      3: { cellWidth: 13, halign: 'center' },
-      4: { cellWidth: 12, halign: 'center' },
-      5: { cellWidth: 20, halign: 'right' },
+      2: { cellWidth: 34 },
+      3: { cellWidth: 14, halign: 'center' },
+      4: { cellWidth: 11, halign: 'center' },
+      5: { cellWidth: 19, halign: 'right' },
       6: { cellWidth: 22, halign: 'right' },
     },
-  });
+  } as never);
 
+  let y = lastY(doc, 200) + 6;
+  y = drawNotes(doc, y, 'Notes & assumptions', [
+    'Quantities are measured from the 3D model built from the drawing; each line in the Detailed BOQ states its basis. Pieces of one kind within 10% in size share a line.',
+    `Rates set by the takeoff are indicative budget rates for planning, in ${snap.currency}; replace them with supplier prices before this BOQ is issued for pricing or contract.`,
+    'Heights, specifications and finishes not shown on the drawing are assumed (standard ceiling and wall heights, the finishes named per line).',
+    'Excluded unless listed: structural works, MEP services other than the sanitary fittings and displays listed, authority fees, and loose items not drawn.',
+    `VAT is shown at ${snap.vatPct}%. Valid for 30 days from ${snap.dateStr}.`,
+  ]);
+  drawSignatures(doc, y, [`Prepared by (${snap.company})`, 'Checked by', `Approved by${snap.client ? ` (${snap.client})` : ''}`]);
+  stampPages(doc, `${snap.title} · BOQ Summary · ${snap.dateStr}`);
   return doc.output('blob');
 }
 
@@ -429,42 +588,14 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
 async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>) {
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
-  const ctxLike = {
-    title: snap.title,
-    client: snap.client,
-    company: snap.company,
-    date: snap.dateStr,
-    project: {
-      number: snap.takeoff.netFloorAreaM2 ? `3D-${Math.round(snap.takeoff.netFloorAreaM2)}M2` : 'DB-001',
-      location: clip(snap.boqRows[0] ? 'Measured 3D Scope' : 'Project Site', 32),
-      contractor: snap.company,
-      consultant: snap.client || 'Design Consultant',
-      revision: 'Rev 00',
-    },
-    placedOf: () => 0,
-    products: snap.boqRows.map((b, i) => ({
-      sn: b.sn,
-      code: b.code,
-      brand: b.brand,
-      model: b.model,
-      skuCode: b.code,
-      description: b.description,
-      divisionTitle: DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? b.division,
-      subGroup: b.category,
-      category: b.category,
-      qty: b.qty,
-      unit: b.unit,
-      finishes: b.finishes,
-      finishSummary: b.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join(' · '),
-      location: 'Per Floor Plan',
-      sourceIndex: i,
-    })),
+  const project = {
+    contractor: snap.company,
+    consultant: 'Design Consultant',
+    client: snap.client || 'Client',
+    revision: 'Rev 00',
   };
 
-  // Reuse clean A4 submittal layouts matching BOQFLOW's submittalSuiteBuilder.js
-  const pictures = snap.boqRows.map((b) => renderSwatchCardJpeg(b));
-
-  const header = (doc: InstanceType<typeof jsPDF>, title: string, refCode: string) => {
+  const header = (doc: PdfDoc, title: string, refCode: string) => {
     const W = doc.internal.pageSize.getWidth();
     doc.setFillColor(...rgb(NAVY));
     doc.rect(0, 0, W, 28, 'F');
@@ -477,15 +608,77 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>)
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(203, 213, 225);
-    doc.text(`Ref: ${refCode}  ·  ${snap.title}  ·  ${snap.dateStr}`, W / 2, 21.5, { align: 'center' });
+    doc.text(`Ref: ${refCode}  ·  ${clip(snap.title, 60)}  ·  ${snap.dateStr}`, W / 2, 21.5, { align: 'center' });
     return 34;
   };
 
-  // MAS
+  /** Project, parties and the document's own fields, two pairs per row. */
+  const infoBlock = (doc: PdfDoc, y: number, fields: [string, string][]): number => {
+    const body: string[][] = [];
+    for (let i = 0; i < fields.length; i += 2) {
+      body.push([fields[i][0], fields[i][1], fields[i + 1]?.[0] ?? '', fields[i + 1]?.[1] ?? '']);
+    }
+    autoTable(doc, {
+      startY: y,
+      theme: 'grid',
+      margin: { left: 14, right: 14 },
+      styles: { fontSize: 7.6, cellPadding: 1.6, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK) },
+      body,
+      columnStyles: {
+        0: { fontStyle: 'bold', fillColor: rgb(SOFT), cellWidth: 30 },
+        2: { fontStyle: 'bold', fillColor: rgb(SOFT), cellWidth: 30 },
+      },
+    });
+    return lastY(doc, y + 20) + 4;
+  };
+
+  /** Ticked outcome, comments box, then the signatures. */
+  const actionBlock = (doc: PdfDoc, y: number, docTitle: string, title: string, outcomes: string[], parties: string[]): number => {
+    const W = doc.internal.pageSize.getWidth();
+    const pages = doc.getNumberOfPages();
+    y = ensureSpace(doc, y, 76);
+    if (doc.getNumberOfPages() > pages) y = continuation(doc, docTitle);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(...rgb(NAVY));
+    doc.text(title, 14, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...rgb(INK));
+    const colW = (W - 28) / outcomes.length;
+    outcomes.forEach((o, i) => {
+      const x = 14 + i * colW;
+      doc.setDrawColor(...rgb(INK));
+      doc.rect(x, y + 7, 3.4, 3.4);
+      doc.text(o, x + 5, y + 9.8);
+    });
+    y += 15;
+    doc.setDrawColor(...rgb(LINE));
+    doc.rect(14, y, W - 28, 24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...rgb(MUTED));
+    doc.text('Comments', 16.5, y + 4.5);
+    for (let k = 1; k <= 3; k++) doc.line(16.5, y + 4.5 + k * 5.6, W - 16.5, y + 4.5 + k * 5.6);
+    return drawSignatures(doc, y + 28, parties);
+  };
+
+  const pictures = snap.boqRows.map((b) => renderSwatchCardJpeg(b));
+
+  // MAS: one sheet per line
   const masDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  ctxLike.products.forEach((p, idx) => {
+  snap.boqRows.forEach((b, idx) => {
     if (idx > 0) masDoc.addPage();
-    let y = header(masDoc, 'MATERIAL APPROVAL SHEET', `MAS-${String(idx + 1).padStart(3, '0')}`);
+    const refCode = `MAS-${String(idx + 1).padStart(3, '0')}`;
+    let y = header(masDoc, 'MATERIAL APPROVAL SHEET', refCode);
+    y = infoBlock(masDoc, y, [
+      ['Project', clip(snap.title, 46)],
+      ['Submittal No.', `${refCode} · ${project.revision}`],
+      ['Client', project.client],
+      ['Date', snap.dateStr],
+      ['Consultant', project.consultant],
+      ['Contractor', project.contractor],
+    ]);
     const pic = pictures[idx];
     if (pic?.dataUrl) {
       const f = containBox(pic.width, pic.height, { x: 14, y, w: 68, h: 44 });
@@ -494,59 +687,131 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>)
     masDoc.setFont('helvetica', 'bold');
     masDoc.setFontSize(11);
     masDoc.setTextColor(...rgb(NAVY));
-    masDoc.text(clip(`${p.brand} · ${p.model}`, 44), 86, y + 8);
+    masDoc.text(masDoc.splitTextToSize(`${b.sn}  ${itemText(b)}`, 106).slice(0, 3), 86, y + 6);
     masDoc.setFont('helvetica', 'normal');
     masDoc.setFontSize(8.2);
     masDoc.setTextColor(...rgb(INK));
-    masDoc.text(masDoc.splitTextToSize(clip(p.description, 220), 106).slice(0, 4), 86, y + 15);
-    y += 50;
+    if (b.division === 'fitout') masDoc.text(masDoc.splitTextToSize(b.description, 106).slice(0, 6), 86, y + 20);
+    y += 48;
     autoTable(masDoc, {
       startY: y,
       theme: 'grid',
       margin: { left: 14, right: 14 },
-      styles: { fontSize: 8.2, cellPadding: 2, lineColor: rgb(LINE), lineWidth: 0.15, textColor: rgb(INK) },
+      styles: { fontSize: 8.2, cellPadding: 2, lineColor: rgb(LINE), lineWidth: 0.15, textColor: rgb(INK), overflow: 'linebreak' },
       headStyles: { fillColor: rgb(NAVY), textColor: 255 },
       head: [['Parameter', 'Specification']],
       body: [
-        ['BOQ Ref / Division', `${p.sn} — ${p.divisionTitle}`],
-        ['Brand & Model', `${p.brand} · ${p.model}`],
-        ['Official Finishes', p.finishSummary || 'Manufacturer Standard'],
-        ['Measured Quantity', `${p.qty} ${p.unit}`],
+        ['BOQ Ref / Division', `${b.sn} — ${DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? b.division}`],
+        ['Brand & Model', brandModel(b)],
+        ['Finishes', b.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join('\n') || 'Manufacturer standard'],
+        ['Quantity', `${b.qty} ${b.unit}`],
+        ['Location', b.tagKeys?.length && b.division !== 'fitout' ? `Tagged ${b.sn} on the annotated plan` : 'As per drawings'],
+        ['Samples / data sheets', 'Attached: [ ] sample  [ ] data sheet  [ ] shop drawing'],
       ],
       columnStyles: { 0: { fontStyle: 'bold', cellWidth: 46, fillColor: rgb(SOFT) } },
     });
+    actionBlock(masDoc, lastY(masDoc, y + 40) + 6, `MATERIAL APPROVAL SHEET · ${refCode}`, 'Consultant action', ['A  Approved', 'B  Approved as noted', 'C  Revise & resubmit', 'D  Rejected'], [
+      `Submitted by (${project.contractor})`,
+      `Reviewed by (${project.consultant})`,
+      `Approved by (${project.client})`,
+    ]);
   });
+  stampPages(masDoc, `${snap.title} · Material Approval Sheets · ${snap.dateStr}`);
 
-  // MIR, WIR, Delivery Note
-  const makeScheduleSubmittal = (title: string, codePrefix: string, statusLabel: string) => {
+  // MIR, WIR, Delivery Note: one schedule of every line
+  const makeScheduleSubmittal = (opts: {
+    title: string;
+    codePrefix: string;
+    statusLabel: string;
+    fields: [string, string][];
+    actionTitle: string;
+    outcomes: string[];
+    parties: string[];
+    footer: string;
+  }) => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    const y = header(doc, title, `${codePrefix}-001`);
+    let y = header(doc, opts.title, `${opts.codePrefix}-001`);
+    y = infoBlock(doc, y, [
+      ['Project', clip(snap.title, 46)],
+      ['Document No.', `${opts.codePrefix}-001 · ${project.revision}`],
+      ...opts.fields,
+    ]);
+    const docTitle = `${opts.title} · ${opts.codePrefix}-001`;
     autoTable(doc, {
       startY: y,
       theme: 'grid',
-      margin: { left: 12, right: 12 },
-      styles: { fontSize: 7.5, cellPadding: 1.8, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK) },
+      margin: { left: 12, right: 12, top: 22 },
+      // Later pages of a long schedule carry the document's title.
+      didDrawPage: (data: { pageNumber: number }) => {
+        if (data.pageNumber > 1) continuation(doc, docTitle);
+      },
+      styles: { fontSize: 7.4, cellPadding: 1.6, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK), overflow: 'linebreak', valign: 'middle' },
       headStyles: { fillColor: rgb(NAVY), textColor: 255, fontStyle: 'bold' },
-      head: [['Ref', 'Division', 'Brand & Model', 'Official Finishes', 'Qty', 'Unit', 'Status']],
-      body: ctxLike.products.map((p) => [
-        p.sn,
-        p.divisionTitle,
-        clip(`${p.brand} · ${p.model}`, 26),
-        clip(p.finishSummary, 32),
-        String(p.qty),
-        p.unit,
-        statusLabel,
+      head: [['Ref', 'Item', 'Brand & Model', 'Finishes', 'Qty', 'Unit', 'Status']],
+      body: divisionRows(snap, 7, (b) => [
+        b.sn,
+        itemText(b),
+        brandModel(b),
+        b.finishes.map((f) => `${f.role}: ${f.code}`).join('; '),
+        String(b.qty),
+        b.unit,
+        opts.statusLabel,
       ]),
-      columnStyles: { 0: { halign: 'center', cellWidth: 12 }, 4: { halign: 'center', cellWidth: 13 }, 5: { halign: 'center', cellWidth: 13 }, 6: { halign: 'center', cellWidth: 24 } },
-    });
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 11 },
+        1: { cellWidth: 46 },
+        2: { cellWidth: 40 },
+        4: { halign: 'center', cellWidth: 13 },
+        5: { halign: 'center', cellWidth: 11 },
+        6: { halign: 'center', cellWidth: 20 },
+      },
+    } as never);
+    actionBlock(doc, lastY(doc, 200) + 6, docTitle, opts.actionTitle, opts.outcomes, opts.parties);
+    stampPages(doc, `${snap.title} · ${opts.footer} · ${snap.dateStr}`);
     return doc.output('blob');
   };
 
   return [
     { path: 'Submittals/MAS.pdf', blob: masDoc.output('blob') },
-    { path: 'Submittals/MIR.pdf', blob: makeScheduleSubmittal('MATERIAL INSPECTION REQUEST', 'MIR', '[ ] Pass') },
-    { path: 'Submittals/WIR.pdf', blob: makeScheduleSubmittal('WORK INSPECTION REQUEST', 'WIR', '[ ] Approved') },
-    { path: 'Submittals/Delivery_Note.pdf', blob: makeScheduleSubmittal('DELIVERY NOTE', 'DN', '[ ] Good') },
+    {
+      path: 'Submittals/MIR.pdf',
+      blob: makeScheduleSubmittal({
+        title: 'MATERIAL INSPECTION REQUEST',
+        codePrefix: 'MIR',
+        statusLabel: '[ ] Pass',
+        fields: [['Inspection location', 'Site store / delivery point'], ['Inspection date & time', ''], ['Client', project.client], ['Contractor', project.contractor]],
+        actionTitle: 'Inspection result',
+        outcomes: ['Accepted', 'Accepted with comments', 'Rejected'],
+        parties: [`Contractor QA/QC (${project.contractor})`, `Inspected by (${project.consultant})`],
+        footer: 'Material Inspection Request',
+      }),
+    },
+    {
+      path: 'Submittals/WIR.pdf',
+      blob: makeScheduleSubmittal({
+        title: 'WORK INSPECTION REQUEST',
+        codePrefix: 'WIR',
+        statusLabel: '[ ] Approved',
+        fields: [['Area / level', 'As per annotated plan'], ['Inspection date & time', ''], ['Client', project.client], ['Contractor', project.contractor]],
+        actionTitle: 'Inspection result',
+        outcomes: ['Work accepted', 'Accepted with comments', 'Not accepted, re-inspect'],
+        parties: [`Requested by (${project.contractor})`, `Inspected by (${project.consultant})`],
+        footer: 'Work Inspection Request',
+      }),
+    },
+    {
+      path: 'Submittals/Delivery_Note.pdf',
+      blob: makeScheduleSubmittal({
+        title: 'DELIVERY NOTE',
+        codePrefix: 'DN',
+        statusLabel: '[ ] Good',
+        fields: [['Delivered to', 'Project site'], ['Delivery date', ''], ['Supplier', project.contractor], ['Vehicle / driver', '']],
+        actionTitle: 'Condition on receipt',
+        outcomes: ['Received in good condition', 'Received with remarks', 'Refused'],
+        parties: ['Delivered by (supplier / driver)', 'Received by (site store keeper)'],
+        footer: 'Delivery Note',
+      }),
+    },
   ];
 }
 
@@ -576,7 +841,8 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>)
     const r = 4 + i;
     const xr = ws.getRow(r);
     const finishText = b.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join(' | ');
-    xr.values = [b.sn, '', DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? b.division, b.brand, b.model, b.description, finishText, b.qty, b.unit, b.rate, Number(b.qty) * Number(b.rate)];
+    const amount = lineAmount(b);
+    xr.values = [b.sn, '', DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? b.division, b.brand, b.model, b.description, finishText, b.qty, b.unit, b.rate, { formula: `ROUND(H${r}*J${r},2)`, result: amount }];
     xr.height = 46;
     const card = renderSwatchCardJpeg(b);
     if (card.dataUrl) {
@@ -589,6 +855,19 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>)
       if (col === 10 || col === 11) cell.numFmt = '#,##0.00';
     });
   });
+  const lastRow = 3 + snap.boqRows.length;
+  const tr = ws.getRow(lastRow + 2);
+  tr.getCell(10).value = `Total (${snap.currency}, excl. VAT)`;
+  tr.getCell(11).value = {
+    formula: `SUM(K4:K${lastRow})`,
+    result: Math.round(snap.boqRows.reduce((sum, b) => sum + lineAmount(b), 0) * 100) / 100,
+  };
+  tr.getCell(11).numFmt = '#,##0.00';
+  [10, 11].forEach((c) => {
+    tr.getCell(c).font = { bold: true, size: 10, color: { argb: `FF${NAVY}` } };
+    tr.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${SOFT}` } };
+  });
+  ws.views = [{ state: 'frozen', ySplit: 3 }];
 
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -598,6 +877,7 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
   const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
   const top = (sub: string) => {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(20);
@@ -612,44 +892,125 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
     doc.line(15, 31, 65, 31);
   };
 
-  top('Mood Board & Official Finish Selections');
+  // Materials only: preliminaries carry no finish to choose.
+  const moodRows = snap.boqRows.filter((b) => !/^MOB\b/.test(b.code));
+  // Each finish once, with the lines that use it.
+  const palette = new Map<string, { role: string; code: string; name: string; hex: string; refs: string[] }>();
+  for (const b of moodRows) {
+    for (const f of b.finishes) {
+      const k = `${f.code}|${f.name}`.toLowerCase();
+      const entry = palette.get(k) ?? { role: f.role, code: f.code, name: f.name, hex: f.hex, refs: [] };
+      if (!entry.refs.includes(b.sn)) entry.refs.push(b.sn);
+      palette.set(k, entry);
+    }
+  }
+  const finishes = [...palette.values()].sort((a, b) => b.refs.length - a.refs.length);
+
+  const refsText = (refs: string[]) => (refs.length > 10 ? `${refs.slice(0, 10).join(', ')} +${refs.length - 10}` : refs.join(', '));
+  const swatchTile = (f: (typeof finishes)[number], x: number, y: number, w: number, h: number) => {
+    doc.setDrawColor(...rgb(LINE));
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, w, h, 2, 2, 'S');
+    doc.setFillColor(...rgb(f.hex));
+    doc.rect(x + 3, y + 3, w - 6, h - 27, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(...rgb(NAVY));
+    doc.text(clip(f.code, 30), x + 3, y + h - 18);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...rgb(INK));
+    doc.text(clip(`${f.role} · ${f.name}`, 40), x + 3, y + h - 12.5);
+    doc.setTextColor(...rgb(MUTED));
+    doc.text(doc.splitTextToSize(`Used on ${refsText(f.refs)}`, w - 6).slice(0, 2), x + 3, y + h - 7);
+  };
+
+  // Page 1: the model and the palette
+  top('Mood Board · Finish Palette');
+  let heroBottom = 38;
   if (heroImg) {
     const j = await imageToJpegData(heroImg, 1800);
     if (j?.dataUrl) {
-      const f = containBox(j.width, j.height, { x: 15, y: 38, w: 250, h: 185 });
+      const f = containBox(j.width, j.height, { x: 15, y: 38, w: 230, h: 175 });
       doc.addImage(j.dataUrl, 'JPEG', f.x, f.y, f.w, f.h);
+      heroBottom = f.y + f.h;
     }
   }
-  const tile = (b: StandaloneBoqRow, x: number, y: number, w: number, h: number) => {
-    doc.setDrawColor(...rgb(LINE));
-    doc.roundedRect(x, y, w, h, 2, 2, 'S');
-    const card = renderSwatchCardJpeg(b);
-    if (card.dataUrl) {
-      const f = containBox(card.width, card.height, { x: x + 2, y: y + 2, w: w - 4, h: h - 22 });
-      doc.addImage(card.dataUrl, 'JPEG', f.x, f.y, f.w, f.h);
-    }
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...rgb(INK));
-    doc.text(clip(`${b.brand} · ${b.model}`, 32), x + 3, y + h - 13);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
-    doc.setTextColor(...rgb(MUTED));
-    doc.text(`${b.qty} ${b.unit} · ${clip(b.finishes[0]?.code || 'Standard', 20)}`, x + 3, y + h - 5);
-  };
-
-  snap.boqRows.slice(0, 8).forEach((b, k) => {
-    tile(b, 275 + (k % 2) * 65, 38 + Math.floor(k / 2) * 60, 61, 56);
-  });
-
-  for (const div of DIVISIONS) {
-    const divItems = snap.boqRows.filter((b) => b.division === div.key);
-    if (!divItems.length) continue;
+  const tileW = 52;
+  const tileH = 58;
+  // Three columns beside the model, then rows of four under it while they fit.
+  const slots: [number, number][] = [];
+  for (let k = 0; k < 12; k++) slots.push([255 + (k % 3) * (tileW + 4), 38 + Math.floor(k / 3) * (tileH + 4)]);
+  for (let rowY = heroBottom + 6; rowY + tileH <= H - 12; rowY += tileH + 4) {
+    for (let c = 0; c < 4; c++) slots.push([15 + c * (tileW + 4.5), rowY]);
+  }
+  const perPage1 = Math.min(slots.length, finishes.length);
+  finishes.slice(0, perPage1).forEach((f, k) => swatchTile(f, slots[k][0], slots[k][1], tileW, tileH));
+  // More finishes than fit beside the model continue on their own page.
+  for (let start = perPage1; start < finishes.length; start += 24) {
     doc.addPage();
-    top(`Mood Board — ${div.title}`);
-    divItems.slice(0, 18).forEach((b, k) => {
-      tile(b, 15 + (k % 6) * 66, 38 + Math.floor(k / 6) * 82, 62, 78);
+    top('Mood Board · Finish Palette (continued)');
+    finishes.slice(start, start + 24).forEach((f, k) => {
+      swatchTile(f, 15 + (k % 6) * (tileW + 14), 38 + Math.floor(k / 6) * (tileH + 6), tileW + 10, tileH);
     });
+  }
+
+  // Selections: lines that share a finish set, together, in two columns.
+  const sets = new Map<string, { finishes: StandaloneBoqRow['finishes']; rows: StandaloneBoqRow[] }>();
+  for (const b of moodRows) {
+    const k = b.finishes.map((f) => `${f.role}:${f.code}`).join('|') || 'standard';
+    const s = sets.get(k) ?? { finishes: b.finishes, rows: [] };
+    s.rows.push(b);
+    sets.set(k, s);
+  }
+  doc.addPage();
+  top('Mood Board · Selections by Finish');
+  const colGap = 8;
+  const colW = (W - 30 - colGap) / 2;
+  const swW = 30;
+  const colY = [40, 40];
+  let col = 0;
+  for (const set of sets.values()) {
+    const shown = set.finishes.slice(0, 3);
+    const textX = 4 + Math.max(1, shown.length) * (swW + 3) + 3;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    const textLines = set.rows.flatMap((b) => doc.splitTextToSize(`${b.sn}  ${itemText(b)}  ·  ${b.qty} ${b.unit}`, colW - textX - 4) as string[]);
+    const blockH = Math.max(36, 10 + textLines.length * 4.8);
+    if (colY[col] + blockH > H - 12) {
+      if (col === 0 && colY[1] + blockH <= H - 12) col = 1;
+      else {
+        doc.addPage();
+        top('Mood Board · Selections by Finish (continued)');
+        colY[0] = 40;
+        colY[1] = 40;
+        col = 0;
+      }
+    }
+    const x = 15 + col * (colW + colGap);
+    const y = colY[col];
+    doc.setDrawColor(...rgb(LINE));
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, colW, blockH, 2, 2, 'S');
+    shown.forEach((f, i) => {
+      const sx = x + 4 + i * (swW + 3);
+      doc.setFillColor(...rgb(f.hex));
+      doc.setDrawColor(...rgb(LINE));
+      doc.rect(sx, y + 4, swW, blockH - 15, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(...rgb(INK));
+      doc.text(clip(f.code, 20), sx, y + blockH - 7);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(...rgb(MUTED));
+      doc.text(clip(f.role, 24), sx, y + blockH - 3.5);
+    });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(...rgb(INK));
+    doc.text(textLines, x + textX, y + 8);
+    colY[col] = y + blockH + 5;
   }
   return doc.output('blob');
 }
@@ -658,7 +1019,7 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
 
 async function makePresentationBlob(
   snap: ReturnType<typeof resolveSnapshotData>,
-  views: { overview?: string; top?: string },
+  views: { overview?: string; annotated?: string },
   renders: StandaloneRenderEntry[],
 ): Promise<{ pptx: Blob; pdf: Blob | null }> {
   const PptxGenJS = (await import('pptxgenjs')).default;
@@ -707,6 +1068,17 @@ async function makePresentationBlob(
     });
   }
 
+  // The plan, every piece tagged with its BOQ line
+  if (views.annotated) {
+    const s = pres.addSlide();
+    s.addText('Furniture Layout, Keyed to the BOQ', { x: 0.5, y: 0.35, w: 12, h: 0.55, fontSize: 22, bold: true, color: NAVY });
+    const j = await imageToJpegData(views.annotated, 2400);
+    if (j?.dataUrl) {
+      const f = containBox(j.width, j.height, { x: 0.4, y: 1.05, w: 12.5, h: 6.15 });
+      s.addImage({ data: j.dataUrl, ...f });
+    }
+  }
+
   // Renders
   for (let i = 0; i < renders.length; i++) {
     const rs = pres.addSlide();
@@ -733,9 +1105,9 @@ async function makePresentationBlob(
         ds.addShape(pres.ShapeType.rect, { x, y, w: 4.0, h: 2.7, fill: { color: 'FFFFFF' }, line: { color: LINE, width: 0.75 } });
         const card = renderSwatchCardJpeg(b);
         if (card.dataUrl) ds.addImage({ data: card.dataUrl, x: x + 0.15, y: y + 0.1, w: 3.7, h: 1.55 });
-        ds.addText(clip(`${b.brand} · ${b.model}`, 38), { x: x + 0.15, y: y + 1.72, w: 3.7, h: 0.3, fontSize: 11, bold: true, color: NAVY });
-        ds.addText(clip(b.description, 88), { x: x + 0.15, y: y + 2.02, w: 3.7, h: 0.35, fontSize: 8.5, color: MUTED });
-        ds.addText(`${b.qty} ${b.unit} · ${snap.currency} ${money(Number(b.qty) * Number(b.rate))}`, { x: x + 0.15, y: y + 2.38, w: 3.7, h: 0.25, fontSize: 9, bold: true, color: INK });
+        ds.addText(clip(`${b.sn}  ${itemText(b).replace(/,\s*[~Ø].*$/, '')}`, 40), { x: x + 0.15, y: y + 1.72, w: 3.7, h: 0.3, fontSize: 11, bold: true, color: NAVY });
+        ds.addText(clip(b.division === 'fitout' ? `${b.brand} · ${b.code}` : `${b.brand} · ${itemText(b).replace(/^[^,]*,\s*/, '')}`, 88), { x: x + 0.15, y: y + 2.02, w: 3.7, h: 0.35, fontSize: 8.5, color: MUTED });
+        ds.addText(`${b.qty} ${b.unit} · ${snap.currency} ${money(lineAmount(b))}`, { x: x + 0.15, y: y + 2.38, w: 3.7, h: 0.25, fontSize: 9, bold: true, color: INK });
       });
     }
   }
@@ -769,23 +1141,33 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
   doc.text(clip(`${snap.title} · ${snap.dateStr}`, 84), 14, 21);
 
   const t = snap.takeoff;
+  const san = t.sanitaryCounts;
+  const fittings = san.wc + san.basin + (san.shower ?? 0) + (san.bathtub ?? 0) + (san.urinal ?? 0);
+  const pieceLines = snap.boqRows.filter((b) => b.tagKeys?.some((k) => k.startsWith('type:'))).length;
+  const plan = planLayout(snap.safeNodes, snap.boqRows);
+  const tagged = plan ? plan.items.filter((i) => i.ref).length : 0;
   autoTable(doc, {
     startY: 36,
     theme: 'grid',
     margin: { left: 14, right: 14 },
+    styles: { fontSize: 8.6, cellPadding: 2.2, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK), overflow: 'linebreak', valign: 'middle' },
     headStyles: { fillColor: rgb(NAVY), textColor: 255 },
-    head: [['3D Architectural / Surface Metric', 'Measured Value', 'Basis']],
+    head: [['Measured in the 3D model', 'Value', 'How it is measured']],
     body: [
-      ['Net Floor Slab Area', `${t.netFloorAreaM2.toFixed(2)} m²`, 'Shoelace polygon area from live SlabNodes'],
-      ['Reflected Ceiling Area', `${t.ceilingAreaM2.toFixed(2)} m²`, 'Enclosed floor footprint'],
-      ['Solid Wall Length / Gross Area', `${t.solidWallLengthLm.toFixed(2)} lm / ${t.solidWallGrossAreaM2.toFixed(2)} m²`, `${t.wallsTotalCount} commercial walls (pilot excluded)`],
-      ['Net Solid Wall Paint Area', `${t.solidWallNetPaintAreaM2.toFixed(2)} m²`, '2-face solid wall area minus door & window openings'],
-      ['Curved / Glass Partitions', `${t.glassPartitionLengthLm.toFixed(2)} lm / ${t.glassPartitionAreaM2.toFixed(2)} m²`, 'Arc chord + sagitta true curve length'],
-      ['Perimeter Skirting', `${t.skirtingLengthLm.toFixed(2)} lm`, 'Solid partition run less door clear widths'],
-      ['Doors / Windows', `${t.doors.total} doors · ${t.windows.total} windows`, `${t.doors.podGlass} pod/glass doors`],
-      ['Sanitary Fixtures (WC / Basin / Shower)', `${t.sanitaryCounts.wc} / ${t.sanitaryCounts.basin} / ${t.sanitaryCounts.shower}`, '3D fixture item takeoff'],
+      ['Floor area', `${t.netFloorAreaM2.toFixed(2)} m²`, 'Area of the floor slab outline (85% of the walls\' extent when the model has no slab)'],
+      ['Ceiling area', `${t.ceilingAreaM2.toFixed(2)} m²`, 'Taken as the floor area'],
+      ['Solid walls', `${t.solidWallLengthLm.toFixed(2)} lm · ${t.solidWallGrossAreaM2.toFixed(2)} m²`, `${t.wallsTotalCount} walls; curved walls along the arc. Area: both faces of internal walls, 1.5 × the face of perimeter walls`],
+      ['Wall paint', `${t.solidWallNetPaintAreaM2.toFixed(2)} m²`, 'Solid wall area less door and window openings'],
+      ['Glass partitions', `${t.glassPartitionLengthLm.toFixed(2)} lm · ${t.glassPartitionAreaM2.toFixed(2)} m²`, 'Length along the arc for curved glass; one face'],
+      ['Skirting', `${t.skirtingLengthLm.toFixed(2)} lm`, '1.4 × the solid wall length, less both sides of each door opening'],
+      ['Doors · windows', `${t.doors.total} · ${t.windows.total}`, t.doors.podGlass ? `${t.doors.podGlass} of the doors are glass or pod doors` : 'Counted in the model'],
+      ['Sanitary fittings', `${san.wc} WC · ${san.basin} basin · ${san.shower ?? 0} shower · ${san.bathtub ?? 0} bath · ${san.urinal ?? 0} urinal`, 'Counted in the model; each kind on its own BOQ line'],
+      ['Furniture and joinery', `${t.furnitureTotalCount - fittings} pieces · ${pieceLines} BOQ lines`, 'Pieces of one kind within 10% in size share a line'],
+      ['Annotated plan', plan ? `${tagged} of ${plan.items.length} pieces tagged` : 'No walls to draw', 'Each tag is the BOQ ref of the line that counts the piece'],
     ],
-  });
+    columnStyles: { 0: { cellWidth: 40, fontStyle: 'bold' }, 1: { cellWidth: 58 } },
+  } as never);
+  stampPages(doc, `${snap.title} · Extraction Audit · ${snap.dateStr}`);
   return doc.output('blob');
 }
 
@@ -796,8 +1178,15 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   progress(`Preparing ${kind}…`, 0.08);
 
   const snap = resolveSnapshotData(ctx);
-  const views = await captureSceneViews(ctx.viewerHandle);
+  const views: { overview?: string; plain?: string; annotated?: string } = await captureSceneViews(ctx.viewerHandle);
   const renders = ctx.renders || [];
+  if (kind === 'Design & Build Presentation' || kind === 'Drawing Package' || kind === 'Full Design & Build Package') {
+    try {
+      views.annotated = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, { title: snap.title, date: snap.dateStr });
+    } catch (e) {
+      console.warn('[export] annotated plan', e);
+    }
+  }
 
   const getPlanData = () =>
     buildStandaloneProjectPlan(snap.boqRows, snap.takeoff, ctx.projectMeta);
@@ -906,7 +1295,7 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
       addFile('Drawings/Source_Drawing.pdf', new Blob([ctx.sourcePdfBytes as BlobPart], { type: 'application/pdf' }));
     }
     if (views.plain) addFile('Drawings/Extracted_Plan.png', dataUrlToBlob(views.plain));
-    if (views.top) addFile('Drawings/Annotated_Plan.png', dataUrlToBlob(views.top));
+    if (views.annotated) addFile('Drawings/Annotated_Plan.png', dataUrlToBlob(views.annotated));
   }
 
   if (wantAll || kind === 'Photorealistic Renders') {
