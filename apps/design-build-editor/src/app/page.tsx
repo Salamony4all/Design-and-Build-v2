@@ -3965,14 +3965,48 @@ export default function Home() {
     return () => window.removeEventListener(RENDER_COMPLETE_EVENT, onRender);
   }, [embedded]);
 
-  const computeAndSyncStandaloneTakeoff = useCallback(() => {
+  // The user's own quantities and rates by BOQ line, for the plan they were set on: the BOQ is
+  // drawn again from the model each time (one read while the model was still building would
+  // otherwise stay short) and these are put back on the lines they belong to.
+  const boqEditsRef = useRef<{ plan: string; rows: Map<string, { qty?: number; rate?: number }> }>({ plan: '', rows: new Map() });
+
+  /** The takeoff and BOQ of the model as it stands now, with the user's own quantities and rates. */
+  const currentStandaloneBoq = useCallback((): { takeoff: GeometricTakeoff; rows: StandaloneBoqRow[] } | null => {
     try {
       const nodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
-      const t = computeSceneGeometricTakeoff(nodes, planFurnitureRef.current);
-      setStandaloneTakeoff(t);
-      setStandaloneBoq((prev) => (prev.length ? prev : synthesizeStandaloneBoqFromTakeoff(t)));
-    } catch { /* ignore */ }
+      const takeoff = computeSceneGeometricTakeoff(nodes, planFurnitureRef.current);
+      const plan = String(DIAG.uploadedFileName ?? '');
+      if (boqEditsRef.current.plan !== plan) boqEditsRef.current = { plan, rows: new Map() };
+      const edits = boqEditsRef.current.rows;
+      const rows = synthesizeStandaloneBoqFromTakeoff(takeoff).map((row) => {
+        const edit = edits.get(row.id);
+        if (!edit) return row;
+        const qty = edit.qty ?? row.qty;
+        const rate = edit.rate ?? row.rate;
+        return { ...row, qty, rate, amount: Math.round(qty * rate * 100) / 100 };
+      });
+      return { takeoff, rows };
+    } catch {
+      return null;
+    }
   }, []);
+
+  const computeAndSyncStandaloneTakeoff = useCallback(() => {
+    const current = currentStandaloneBoq();
+    if (!current) return;
+    setStandaloneTakeoff(current.takeoff);
+    setStandaloneBoq(current.rows);
+  }, [currentStandaloneBoq]);
+  // The open export panel follows the model while it is still being built (doors, windows and
+  // furniture arrive after the walls).
+  const exportSceneCount = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
+    (s) => (rightRail === 'export' ? Object.keys(s.nodes ?? {}).length : 0),
+  );
+  useEffect(() => {
+    if (rightRail !== 'export' || !exportSceneCount) return;
+    const t = window.setTimeout(computeAndSyncStandaloneTakeoff, 700);
+    return () => window.clearTimeout(t);
+  }, [rightRail, exportSceneCount, computeAndSyncStandaloneTakeoff]);
 
   const handleStandaloneExport = useCallback(async (kind: StandaloneExportKind) => {
     if (exportBusy) return;
@@ -3980,6 +4014,12 @@ export default function Home() {
     setExportError(null);
     setExportStatus(`Preparing ${kind}…`);
     try {
+      // The model as it stands now: it may have changed since the panel opened.
+      const current = currentStandaloneBoq();
+      if (current) {
+        setStandaloneTakeoff(current.takeoff);
+        setStandaloneBoq(current.rows);
+      }
       const res = await runStandaloneExport(kind, {
         viewerHandle: viewerHandleRef.current,
         projectMeta: {
@@ -3989,8 +4029,8 @@ export default function Home() {
         planFileName: DIAG.uploadedFileName ? String(DIAG.uploadedFileName) : undefined,
         sourcePdfBytes: extractionBytesRef.current,
         planFurniture: planFurnitureRef.current,
-        boqRows: standaloneBoq,
-        takeoff: standaloneTakeoff,
+        boqRows: current?.rows ?? standaloneBoq,
+        takeoff: current?.takeoff ?? standaloneTakeoff,
         renders: standaloneRenders,
         onProgress: (msg) => setExportStatus(msg),
       });
@@ -4001,7 +4041,7 @@ export default function Home() {
     } finally {
       setExportBusy(false);
     }
-  }, [exportBusy, projectMeta, standaloneBoq, standaloneTakeoff, standaloneRenders]);
+  }, [exportBusy, projectMeta, standaloneBoq, standaloneTakeoff, standaloneRenders, currentStandaloneBoq]);
   exportDispatchRef.current = handleStandaloneExport;
   // What the user is doing here, for BOQ Flow's modal: it tucks its status away
   // while the user chats, types a prompt or watches a render come in.
@@ -4751,6 +4791,8 @@ export default function Home() {
         takeoff={standaloneTakeoff}
         boqRows={standaloneBoq}
         onBoqRowChange={(id, patch) => {
+          const edits = boqEditsRef.current.rows;
+          edits.set(id, { ...edits.get(id), ...patch });
           setStandaloneBoq((prev) =>
             prev.map((row) => {
               if (row.id !== id) return row;
