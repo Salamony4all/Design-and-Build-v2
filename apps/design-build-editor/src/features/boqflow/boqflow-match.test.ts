@@ -9,7 +9,14 @@ import {
   furnishProducts,
   joineryFits,
   matchWithBoqFlow,
+  netTotal,
   readMatch,
+  unproxied,
+  valueEngineerWithBoqFlow,
+  veCategoryOf,
+  veLane,
+  veRequest,
+  type BatchRow,
   type BoqFlowLineMatch,
 } from './boqflow-match';
 
@@ -18,7 +25,7 @@ const row = (id: string, division: StandaloneBoqRow['division'], model: string, 
   description: `${model}, ~900 × 800 mm`, qty: 4, unit: 'Nos', rate: 190, amount: 760, basis: '', finishes: [], tagKeys: [], ...extra,
 });
 const ID = '53ea43ff-2cb3-4131-bb33-d62f708f0125';
-const match = (rowId: string, product: BoqFlowLineMatch['product'], source = 'supabase-hybrid-batch'): BoqFlowLineMatch => ({ rowId, tier: 'mid', source, product });
+const match = (rowId: string, product: BoqFlowLineMatch['product'], source = 'supabase-hybrid-batch'): BoqFlowLineMatch => ({ rowId, option: 'mid', source, product });
 
 describe('lines for BOQ Flow', () => {
   it('sends furniture, joinery and fit-out in BOQ Flow terms, not preliminaries or empty lines', () => {
@@ -43,11 +50,25 @@ describe('lines for BOQ Flow', () => {
       source: 'supabase-hybrid-batch',
       product: { productId: ID, brand: 'Arper', model: 'Arcos - Lounge armchair #1462883', imageUrl: 'https://media.architonic.com/a.jpg', price: 410, currency: 'eur', priceSource: 'scraped_retail', subCategory: 'Lounge Chairs' },
     });
-    expect(m).toMatchObject({ rowId: 'std_a', tier: 'mid', product: { productId: ID, brand: 'Arper', currency: 'EUR', category: 'Lounge Chairs', price: 410 } });
+    expect(m).toMatchObject({ rowId: 'std_a', option: 'mid', product: { productId: ID, brand: 'Arper', currency: 'EUR', category: 'Lounge Chairs', price: 410 } });
     expect(readMatch('x', 'mid', { status: 'no_match' })).toBeNull();
     expect(readMatch('x', 'mid', { status: 'success', product: { brand: 'A' } })).toBeNull();
     const loose = readMatch('x', 'mid', { status: 'success', product: { productId: 'p1', model: 'M', imageUrl: 'http://a/b.jpg', price: 0 } });
     expect(loose?.product).toEqual({ model: 'M' });
+  });
+
+  it("reads a picture sent through BOQ Flow's image proxy by its own address", () => {
+    const inner = 'https://media.architonic.com/m-on/3100075/product/20327557/b-t-design_alek-lounge_6c1f.jpeg?format=webp&quality=75';
+    const proxied = `https://boqv-2.vercel.app/api/image-proxy?url=${encodeURIComponent(inner)}`;
+    expect(unproxied(proxied)).toBe(inner);
+    expect(unproxied('https://boqv-2.vercel.app/api/image-proxy?w=200&url=' + encodeURIComponent(inner))).toBe(inner);
+    // not https inside: the proxy's own address stays
+    const plain = `https://boqv-2.vercel.app/api/image-proxy?url=${encodeURIComponent('http://a.example/b.jpg')}`;
+    expect(unproxied(plain)).toBe(plain);
+    expect(unproxied(inner)).toBe(inner);
+    const m = readMatch('std_a', 've', { status: 'success', source: 'category-priority-hybrid', product: { brand: 'B&T Design', model: 'Alek Lounge #20327557', imageUrl: proxied, price: 0, currency: 'USD' } });
+    expect(m?.product.imageUrl).toBe(inner);
+    expect(m?.option).toBe('ve');
   });
 });
 
@@ -128,19 +149,26 @@ describe('furnishing the model', () => {
 
 describe('matchWithBoqFlow', () => {
   const lines = Array.from({ length: 25 }, (_, i) => ({ id: `r${i}`, description: `Item ${i}`, qty: 1, unit: 'Nos', scope: 'Furniture' as const }));
-  const answer = (ids: string[]) =>
-    new Response(JSON.stringify({ status: 'success', results: Object.fromEntries(ids.map((id) => [id, { mid: { status: 'success', source: 'supabase-hybrid-batch', product: { brand: 'B', model: `M ${id}` } } }])) }), { status: 200 });
+  const answer = (ids: string[], tiers: string[]) =>
+    new Response(
+      JSON.stringify({
+        status: 'success',
+        results: Object.fromEntries(ids.map((id) => [id, Object.fromEntries(tiers.map((t) => [t, { status: 'success', source: 'supabase-hybrid-batch', product: { brand: `B ${t}`, model: `M ${id}` } }]))])),
+      }),
+      { status: 200 },
+    );
 
   it('sends ten lines a request with the account token and the user key, and reads every answer', async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       calls.push({ url, init });
       const body = JSON.parse(String(init.body));
-      return answer(body.rows.map((r: { id: string }) => r.id));
+      return answer(body.rows.map((r: { id: string }) => r.id), body.tiers);
     });
     const progress: number[] = [];
-    const out = await matchWithBoqFlow(lines, { tier: 'mid', token: 'tok', geminiKey: 'my-key', fetchImpl: fetchImpl as unknown as typeof fetch, onProgress: (d) => progress.push(d) });
-    expect(out.size).toBe(25);
+    const out = await matchWithBoqFlow(lines, { tiers: ['mid'], token: 'tok', geminiKey: 'my-key', fetchImpl: fetchImpl as unknown as typeof fetch, onProgress: (d) => progress.push(d) });
+    expect(out.get('mid')!.size).toBe(25);
+    expect([...out.keys()]).toEqual(['mid']);
     expect(calls).toHaveLength(3);
     expect(calls[0].url).toBe('https://boqv-2.vercel.app/api/multi-budget/match-batch');
     const headers = calls[0].init.headers as Record<string, string>;
@@ -150,22 +178,167 @@ describe('matchWithBoqFlow', () => {
     expect(progress.sort((a, b) => a - b).at(-1)).toBe(25);
   });
 
+  it('matches the three budgets in one pass, each tier only among the brand chosen for it', async () => {
+    const bodies: { tiers: string[]; brandsByTier: Record<string, string[]> }[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      return answer(body.rows.map((r: { id: string }) => r.id), body.tiers);
+    });
+    const out = await matchWithBoqFlow(lines.slice(0, 4), {
+      brandsByTier: { budgetary: ['Ottimo Furniture'], mid: [], high: [' Arper ', ''] },
+      token: 't',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].tiers).toEqual(['budgetary', 'mid', 'high']);
+    // an empty choice means any brand of the tier: it is not sent
+    expect(bodies[0].brandsByTier).toEqual({ budgetary: ['Ottimo Furniture'], high: ['Arper'] });
+    expect([...out.keys()]).toEqual(['budgetary', 'mid', 'high']);
+    expect(out.get('high')!.get('r2')).toMatchObject({ option: 'high', product: { brand: 'B high', model: 'M r2' } });
+  });
+
   it('asks for sign-in, keeps what other requests matched, and fails only when nothing came back', async () => {
     const unsigned = vi.fn(async () => new Response(JSON.stringify({ code: 'AUTH_REQUIRED' }), { status: 401 }));
-    await expect(matchWithBoqFlow(lines, { tier: 'mid', token: 'old', fetchImpl: unsigned as unknown as typeof fetch })).rejects.toMatchObject({ code: 'sign-in' });
+    await expect(matchWithBoqFlow(lines, { tiers: ['mid'], token: 'old', fetchImpl: unsigned as unknown as typeof fetch })).rejects.toMatchObject({ code: 'sign-in' });
 
     let n = 0;
     const flaky = vi.fn(async (_url: string, init: RequestInit) => {
       n++;
       if (n === 2) return new Response('boom', { status: 500 });
-      return answer(JSON.parse(String(init.body)).rows.map((r: { id: string }) => r.id));
+      const body = JSON.parse(String(init.body));
+      return answer(body.rows.map((r: { id: string }) => r.id), body.tiers);
     });
-    const partial = await matchWithBoqFlow(lines, { tier: 'mid', token: 't', fetchImpl: flaky as unknown as typeof fetch });
-    expect(partial.size).toBe(15);
+    const partial = await matchWithBoqFlow(lines, { tiers: ['mid'], token: 't', fetchImpl: flaky as unknown as typeof fetch });
+    expect(partial.get('mid')!.size).toBe(15);
 
     const down = vi.fn(async () => new Response('down', { status: 503 }));
-    const err = await matchWithBoqFlow(lines, { tier: 'high', token: 't', fetchImpl: down as unknown as typeof fetch }).catch((e) => e);
+    const err = await matchWithBoqFlow(lines, { tiers: ['high'], token: 't', fetchImpl: down as unknown as typeof fetch }).catch((e) => e);
     expect(err).toBeInstanceOf(BoqFlowError);
     expect(err.code).toBe('failed');
+  });
+});
+
+describe('Value Engineered', () => {
+  const furniture = (id: string, description: string): BatchRow => ({ id, description, qty: 2, unit: 'Nos', scope: 'Furniture' });
+
+  it("sorts furniture into BOQ Flow's four Value Engineer categories", () => {
+    expect(veCategoryOf('Lounge Armchair, ~880–910 × 810–850 mm')).toBe('softSeating');
+    expect(veCategoryOf('Three-Seat Sofa, ~2200 × 900 mm')).toBe('softSeating');
+    expect(veCategoryOf('Round Dining Table, Ø 1580 mm')).toBe('desking');
+    expect(veCategoryOf('Workstation, ~1400 × 700 mm')).toBe('desking');
+    expect(veCategoryOf('Dining Chair, ~450 × 500 mm')).toBe('seating');
+    expect(veCategoryOf('Bar Stool')).toBe('seating');
+    expect(veCategoryOf('Planter, Ø 600 mm')).toBe('accessories');
+    expect(veCategoryOf('Double Bed, ~2000 × 1600 mm')).toBeNull();
+    expect(veCategoryOf('Wardrobe, ~890 × 600 mm')).toBeNull();
+  });
+
+  it("asks BOQ Flow's Value Engineer by the choice: auto detection, one brand, or a brand per category", () => {
+    const sofa = furniture('s', 'Three-Seat Sofa');
+    const bed = furniture('b', 'Double Bed');
+    const kiosk: BatchRow = { id: 'k', description: 'Retail Kiosk', qty: 1, unit: 'Nos', scope: 'Custom Fabrication' };
+    const tiles: BatchRow = { id: 't', description: 'FL-POR-01 Porcelain', qty: 90, unit: 'SQM', scope: 'Fitout' };
+    expect(veRequest(sofa, { mode: 'auto' })).toEqual({ path: '/api/ve-match-auto', body: { description: 'Three-Seat Sofa', qty: 2, unit: 'Nos', scope: 'Furniture' }, chosen: false });
+    expect(veRequest(sofa, { mode: 'brand', brand: ' Pedrali ' })).toMatchObject({ path: '/api/ve-match', body: { brand: 'Pedrali' }, chosen: true });
+    // fit-out and joinery keep BOQ Flow's catalogues whatever brand is chosen
+    expect(veRequest(kiosk, { mode: 'brand', brand: 'Pedrali' })).toMatchObject({ path: '/api/ve-match-auto', chosen: false });
+    expect(veRequest(tiles, { mode: 'brand', brand: 'Pedrali' }).body).toMatchObject({ scope: 'Fitout' });
+    const perCategory = { mode: 'category' as const, categoryBrands: { softSeating: 'B&T Design', desking: '' } };
+    expect(veRequest(sofa, perCategory)).toMatchObject({ path: '/api/ve-match', body: { brand: 'B&T Design', category: 'Soft Seating' }, chosen: true });
+    expect(veRequest(bed, perCategory).path).toBe('/api/ve-match-auto');
+    expect(veRequest(furniture('d', 'Dining Table'), perCategory).path).toBe('/api/ve-match-auto');
+    // no brand given: auto detection
+    expect(veRequest(sofa, { mode: 'brand', brand: '' }).path).toBe('/api/ve-match-auto');
+  });
+
+  it('tells how the brand was chosen', () => {
+    const sofa = furniture('s', 'Three-Seat Sofa');
+    expect(veLane('category-priority-hybrid', false, sofa, 'B&T Design')).toBe('partner');
+    expect(veLane('ve-alternative-fallback', false, sofa, 'Arper')).toBe('partner');
+    // a model BOQ Flow's AI found for a line that names no brand, and one the line names
+    expect(veLane('local-database', false, sofa, 'Arper')).toBe('detected');
+    expect(veLane('boq-specified', false, furniture('a', 'Arper Catifa 46 chair'), 'Arper')).toBe('branded');
+    expect(veLane('local-database', true, sofa, 'Pedrali')).toBe('chosen');
+    expect(veLane('fitout-hybrid-early', false, { id: 't', description: 'FL-POR-01', qty: 1, unit: 'SQM', scope: 'Fitout' }, 'FitOut V2')).toBeUndefined();
+    expect(veLane('fabrication-catalog', false, { id: 'k', description: 'Kiosk', qty: 1, unit: 'Nos', scope: 'Custom Fabrication' }, 'Custom Fabrication')).toBeUndefined();
+  });
+
+  it("notes a value engineered line's source and keeps the takeoff's rate when no price is listed", () => {
+    const armchair = row('std_a', 'furniture', 'Lounge Armchair');
+    const ve: BoqFlowLineMatch = { rowId: 'std_a', option: 've', source: 'category-priority-hybrid', lane: 'partner', product: { brand: 'B&T Design', model: 'Alek Lounge #20327557' } };
+    expect(applyMatch(armchair, ve, 'OMR')).toMatchObject({
+      brand: 'B&T Design',
+      model: 'Alek Lounge',
+      rate: 190,
+      source: "Value engineered by BOQ Flow (BOQ Flow's partner brand for the category); no listed price, the takeoff's rate kept",
+    });
+    const priced = applyMatch(armchair, { ...ve, lane: 'detected', product: { brand: 'Arper', model: 'Catifa', price: 500, currency: 'EUR' } }, 'OMR');
+    expect(priced).toMatchObject({ rate: 215, source: "Value engineered by BOQ Flow (the model BOQ Flow's AI detected); catalogue price (EUR at a fixed rate)" });
+    const tiles = row('std_FL', 'fitout', 'FL-POR-01 — Porcelain', { code: 'FL-POR-01', qty: 100, rate: 9 });
+    expect(applyMatch(tiles, { rowId: 'std_FL', option: 've', source: 'fitout-hybrid-early', product: { code: 'FL-POR-01', model: 'FL-POR-01', price: 24, currency: 'OMR', priceSource: 'fitout_catalog_3tier' } }, 'OMR')).toMatchObject({
+      rate: 24,
+      source: "BOQ Flow fit-out catalogue FL-POR-01, value engineered; BOQ Flow's fit-out rate",
+    });
+  });
+
+  it('sends one line a request, a few at a time, and reports how each brand was chosen', async () => {
+    const lines: BatchRow[] = [
+      furniture('a', 'Lounge Armchair'),
+      furniture('b', 'Double Bed'),
+      { id: 'k', description: 'Retail Kiosk', qty: 1, unit: 'Nos', scope: 'Custom Fabrication' },
+      furniture('c', 'Coffee Table'),
+      furniture('d', 'Dining Chair'),
+    ];
+    let inFlight = 0;
+    let most = 0;
+    const calls: { url: string; body: Record<string, unknown>; headers: Record<string, string> }[] = [];
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      const body = JSON.parse(String(init.body));
+      calls.push({ url, body, headers: init.headers as Record<string, string> });
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      if (body.description === 'Double Bed') return new Response(JSON.stringify({ status: 'no_match' }), { status: 200 });
+      if (body.description === 'Dining Chair') return new Response('busy', { status: 500 });
+      const source = url.endsWith('/api/ve-match') ? 'local-database' : body.scope === 'Custom Fabrication' ? 'fabrication-catalog' : 'category-priority-hybrid';
+      return new Response(JSON.stringify({ status: 'success', source, product: { brand: body.brand || 'B&T Design', model: `For ${body.description}` } }), { status: 200 });
+    });
+    const progress: number[] = [];
+    const out = await valueEngineerWithBoqFlow(lines, { mode: 'category', categoryBrands: { desking: 'NARBUTAS' } }, {
+      token: 'tok',
+      geminiKey: 'k',
+      parallel: 2,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      onProgress: (d) => progress.push(d),
+    });
+    expect(most).toBeLessThanOrEqual(2);
+    expect(calls).toHaveLength(5);
+    expect(calls.find((c) => c.body.description === 'Coffee Table')).toMatchObject({ url: 'https://boqv-2.vercel.app/api/ve-match', body: { brand: 'NARBUTAS', category: 'Desking' } });
+    expect(calls.every((c) => c.headers.Authorization === 'Bearer tok' && c.headers['x-google-api-key'] === 'k')).toBe(true);
+    expect([...out.keys()].sort()).toEqual(['a', 'c', 'k']);
+    expect(out.get('a')).toMatchObject({ option: 've', lane: 'partner' });
+    expect(out.get('c')).toMatchObject({ lane: 'chosen', product: { brand: 'NARBUTAS' } });
+    expect(out.get('k')!.lane).toBeUndefined();
+    expect(progress.at(-1)).toBe(5);
+  });
+
+  it('stops at a sign-in or daily-limit answer', async () => {
+    const lines = Array.from({ length: 12 }, (_, i) => furniture(`r${i}`, 'Sofa'));
+    let calls = 0;
+    const limited = vi.fn(async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: 'Daily AI limit reached' }), { status: 429 });
+    });
+    const err = await valueEngineerWithBoqFlow(lines, { mode: 'auto' }, { token: 't', parallel: 3, fetchImpl: limited as unknown as typeof fetch }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'limit', message: 'Daily AI limit reached' });
+    expect(calls).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('netTotal', () => {
+  it('adds the lines before VAT', () => {
+    expect(netTotal([row('a', 'furniture', 'A', { qty: 3, rate: 10.1 }), row('b', 'furniture', 'B', { qty: 0.5, rate: 3 })])).toBe(31.8);
   });
 });

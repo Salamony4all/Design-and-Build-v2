@@ -252,6 +252,34 @@ export async function resolveCatalogueIds(matches: ReadonlyMap<string, { product
   }
 }
 
+/** A brand of BOQ Flow's brand database and the budget tier BOQ Flow files it under. */
+export interface CatalogueBrand {
+  name: string;
+  tier: 'budgetary' | 'mid' | 'high';
+}
+
+let brandList: Promise<CatalogueBrand[]> | null = null;
+
+/** The brand database's verified brands, by name (for the brand pickers); empty without Supabase settings. */
+export function loadCatalogueBrands(): Promise<CatalogueBrand[]> {
+  const cfg = config();
+  if (!cfg) return Promise.resolve([]);
+  if (!brandList) {
+    brandList = rest<{ name?: string; budget_tier?: string }[]>(cfg, 'catalog_brands?select=name,budget_tier&status=eq.verified&order=name.asc').then((rows) => {
+      if (!rows) brandList = null; // tried again next time
+      const out: CatalogueBrand[] = [];
+      for (const r of rows ?? []) {
+        const name = String(r.name ?? '').trim();
+        if (!name || /fitout/i.test(name)) continue;
+        const t = String(r.budget_tier ?? '').toLowerCase();
+        out.push({ name, tier: t === 'budgetary' || t === 'high' ? t : 'mid' });
+      }
+      return out;
+    });
+  }
+  return brandList;
+}
+
 const searches = new Map<string, Promise<CatalogueProduct[]>>();
 
 function searchProducts(cfg: Config, q: string): Promise<CatalogueProduct[]> {

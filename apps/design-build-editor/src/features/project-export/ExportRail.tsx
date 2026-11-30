@@ -16,29 +16,16 @@ import {
   Ruler,
   ScanSearch,
   Sofa,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { isPilotCommercialExcluded } from '@/features/window-pilot/install-pilot-windows';
 import type { GeometricTakeoff, StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
 import type { ProjectPlanMetaInput } from '@/features/project-export/dynamic-project-planner';
 import type { StandaloneExportKind } from '@/features/project-export/standalone-export-suite';
-import { BUDGET_TIERS, tierLabel, type BudgetTier } from '@/features/boqflow/boqflow-match';
+import type { BrandsByTier, MatchOption, VeChoice } from '@/features/boqflow/boqflow-match';
+import { BoqFlowCard, type BoqFlowMatchState } from '@/features/boqflow/BoqFlowCard';
 
-/** Where BOQ Flow's matching of this BOQ stands. */
-export interface BoqFlowMatchState {
-  busy: boolean;
-  tier: BudgetTier;
-  done?: number;
-  total?: number;
-  /** Lines BOQ Flow matched, of `total` sent. */
-  matched?: number;
-  /** Products put on the model's pieces. */
-  placed?: number;
-  /** Matches left out because the product was not the line's item. */
-  declined?: number;
-  error?: string | null;
-}
+export type { BoqFlowMatchState } from '@/features/boqflow/BoqFlowCard';
 
 type ExportOption = { label: StandaloneExportKind; name: string; badge?: string; Icon: typeof Download };
 
@@ -100,9 +87,13 @@ export interface ExportRailProps {
   exportStatus?: string | null;
   exportError?: string | null;
   busy?: boolean;
-  /** Real products and prices for the BOQ from BOQ Flow, in the chosen budget. */
+  /** Real products and prices for the BOQ from BOQ Flow: three budgets and Value Engineered. */
   boqFlow?: BoqFlowMatchState;
-  onBoqFlowMatch?: (tier: BudgetTier) => void;
+  /** Each matched option's BOQ total before VAT. */
+  boqFlowTotals?: Partial<Record<MatchOption, number>>;
+  onBoqFlowMatchBudgets?: (brandsByTier: BrandsByTier) => void;
+  onBoqFlowValueEngineer?: (choice: VeChoice) => void;
+  onBoqFlowSelect?: (option: MatchOption) => void;
 }
 
 export function ExportRail({
@@ -119,10 +110,12 @@ export function ExportRail({
   exportError,
   busy,
   boqFlow,
-  onBoqFlowMatch,
+  boqFlowTotals,
+  onBoqFlowMatchBudgets,
+  onBoqFlowValueEngineer,
+  onBoqFlowSelect,
 }: ExportRailProps) {
   const [showTakeoff, setShowTakeoff] = useState(false);
-  const [tier, setTier] = useState<BudgetTier>(boqFlow?.tier ?? 'mid');
   // Project details start open until the project has a name.
   const [detailsOpen, setDetailsOpen] = useState(() => !projectMeta?.projectName);
 
@@ -267,62 +260,18 @@ export function ExportRail({
         </div>
       )}
 
-      {/* Real products and prices from BOQ Flow's brand database, the same matching as BOQ Flow's own tables */}
-      {onBoqFlowMatch && (
-        <div style={{ marginBottom: 10, padding: 8, borderRadius: 10, background: 'rgba(240,253,244,0.9)', border: '1px solid rgba(22,163,74,0.25)' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>Real products from BOQ Flow</div>
-          <div style={{ fontSize: 10.5, color: '#475569', marginTop: 3 }}>
-            Brand, model, picture and price for each line, matched by BOQ Flow in the budget you choose; the model is furnished with them.
-          </div>
-          <div role="radiogroup" aria-label="Budget" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4, marginTop: 6 }}>
-            {BUDGET_TIERS.map((t) => (
-              <button
-                key={t.tier}
-                type="button"
-                role="radio"
-                aria-checked={tier === t.tier}
-                onClick={() => setTier(t.tier)}
-                disabled={boqFlow?.busy}
-                style={{
-                  width: 'auto',
-                  margin: 0,
-                  padding: '3px 0',
-                  fontSize: 10.5,
-                  fontWeight: tier === t.tier ? 700 : 500,
-                  borderRadius: 7,
-                  border: `1px solid ${tier === t.tier ? '#16a34a' : '#cbd5e1'}`,
-                  background: tier === t.tier ? '#dcfce7' : '#fff',
-                  color: '#0f172a',
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => onBoqFlowMatch(tier)}
-            disabled={disabled || busy || boqFlow?.busy}
-            style={{ width: '100%', margin: '6px 0 0', padding: '5px 8px', fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
-          >
-            {boqFlow?.busy ? <Loader2 size={14} className="db-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
-            <span>
-              {boqFlow?.busy
-                ? `Matching ${boqFlow.done ?? 0} of ${boqFlow.total ?? '…'} lines…`
-                : boqFlow?.matched != null
-                  ? 'Match again'
-                  : 'Match with BOQ Flow'}
-            </span>
-          </button>
-          {boqFlow?.error ? (
-            <p role="alert" style={{ margin: '5px 0 0', fontSize: 10.5, color: '#b91c1c' }}>{boqFlow.error}</p>
-          ) : boqFlow?.matched != null && !boqFlow.busy ? (
-            <p role="status" style={{ margin: '5px 0 0', fontSize: 10.5, color: '#166534' }}>
-              {boqFlow.matched} of {boqFlow.total ?? boqFlow.matched} lines matched ({tierLabel(boqFlow.tier)}) · {boqFlow.placed ?? 0} products on the model
-              {boqFlow.declined ? ` · ${boqFlow.declined} left out (not the item; the catalogue proposes one)` : ''}
-            </p>
-          ) : null}
-        </div>
+      {/* Real products and prices from BOQ Flow: its three budgets and its Value Engineer, the same matchers as BOQ Flow's own tables */}
+      {boqFlow && onBoqFlowMatchBudgets && onBoqFlowValueEngineer && onBoqFlowSelect && (
+        <BoqFlowCard
+          state={boqFlow}
+          // the ticked option's total is the BOQ shown here, with the user's own edits as they type
+          totals={{ ...(boqFlowTotals ?? {}), ...(boqFlow.results[boqFlow.active] ? { [boqFlow.active]: netTotal } : {}) }}
+          currency={meta.currency || 'OMR'}
+          disabled={disabled || busy}
+          onMatchBudgets={onBoqFlowMatchBudgets}
+          onValueEngineer={onBoqFlowValueEngineer}
+          onSelect={onBoqFlowSelect}
+        />
       )}
 
       {GROUPS.map((g) => (

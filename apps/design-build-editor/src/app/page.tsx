@@ -62,8 +62,13 @@ import {
   furnishProducts as boqFlowFurnishProducts,
   joineryFits as boqFlowJoineryFits,
   matchWithBoqFlow,
+  netTotal as boqNetTotal,
+  valueEngineerWithBoqFlow,
   type BoqFlowLineMatch,
+  type BrandsByTier,
   type BudgetTier,
+  type MatchOption,
+  type VeChoice,
 } from '@/features/boqflow/boqflow-match';
 import { runStandaloneExport, type StandaloneExportKind, type StandaloneRenderEntry } from '@/features/project-export/standalone-export-suite';
 import { computeSceneGeometricTakeoff, synthesizeStandaloneBoqFromTakeoff, type GeometricTakeoff, type StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
@@ -3591,9 +3596,11 @@ export default function Home() {
     vatPercent: 5,
   });
   projectMetaRef.current = projectMeta;
-  // BOQ Flow's matches for this plan's BOQ lines (by line id), in the budget tier they were made in.
-  const boqFlowRef = useRef<{ plan: string; tier: BudgetTier; matches: Map<string, BoqFlowLineMatch> } | null>(null);
-  const [boqFlowState, setBoqFlowState] = useState<BoqFlowMatchState>({ busy: false, tier: 'mid' });
+  // BOQ Flow's matches for this plan's BOQ lines (by line id) for each option (the three budgets and
+  // Value Engineered), and the option that furnishes the model and goes into the exports.
+  const boqFlowRef = useRef<{ plan: string; active: MatchOption; results: Partial<Record<MatchOption, Map<string, BoqFlowLineMatch>>> } | null>(null);
+  const [boqFlowState, setBoqFlowState] = useState<BoqFlowMatchState>({ busy: false, active: 'mid', results: {} });
+  const [boqFlowTotals, setBoqFlowTotals] = useState<Partial<Record<MatchOption, number>>>({});
   const [exportBusy, setExportBusy] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -3872,13 +3879,16 @@ export default function Home() {
   // Furniture: once the model is complete, the drawn pieces go in as stand-ins, then
   // BOQ Flow's products (when any have arrived) are attached to the pieces they match.
   const furnitureInstalledRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  // Products are on the pieces: an empty list then takes them off again (an option with none matched).
+  const productsAppliedRef = useRef(false);
   const furnishWithProducts = useCallback(async () => {
     const f = furnitureInstalledRef.current;
     const items = embedProductsRef.current;
-    if (!f || !items.length) return;
+    if (!f || (!items.length && !productsAppliedRef.current)) return;
     try {
       const mod = await import('@/features/furniture/plan-furniture');
       const res = await mod.applyProducts(f, items);
+      productsAppliedRef.current = items.length > 0;
       // Real BOQ product photos stand on their thin colour pads when available; Pascal .glb & custom joinery handle the rest.
       const cards = await import('@/features/furniture/product-cards');
       cards.keepProductCards(() => viewerHandleRef.current?.invalidate());
@@ -3984,8 +3994,11 @@ export default function Home() {
   // otherwise stay short) and these are put back on the lines they belong to.
   const boqEditsRef = useRef<{ plan: string; rows: Map<string, { qty?: number; rate?: number }> }>({ plan: '', rows: new Map() });
 
-  /** The takeoff and BOQ of the model as it stands now, with the user's own quantities and rates. */
-  const currentStandaloneBoq = useCallback((): { takeoff: GeometricTakeoff; rows: StandaloneBoqRow[] } | null => {
+  /**
+   * The takeoff and BOQ of the model as it stands now, with BOQ Flow's products for the ticked
+   * option and the user's own quantities and rates; `totals` is each matched option's net.
+   */
+  const currentStandaloneBoq = useCallback((): { takeoff: GeometricTakeoff; rows: StandaloneBoqRow[]; totals: Partial<Record<MatchOption, number>> } | null => {
     try {
       const nodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
       const takeoff = computeSceneGeometricTakeoff(nodes, planFurnitureRef.current);
@@ -3994,17 +4007,23 @@ export default function Home() {
       const edits = boqEditsRef.current.rows;
       const matched = boqFlowRef.current?.plan === plan ? boqFlowRef.current : null;
       const currency = projectMetaRef.current.currency || 'OMR';
-      const rows = synthesizeStandaloneBoqFromTakeoff(takeoff).map((synth) => {
-        // BOQ Flow's product and price for the line, then the user's own quantity and rate on top
-        const m = matched?.matches.get(synth.id);
-        const row = m ? applyBoqFlowMatch(synth, m, currency) : synth;
-        const edit = edits.get(row.id);
-        if (!edit) return row;
-        const qty = edit.qty ?? row.qty;
-        const rate = edit.rate ?? row.rate;
-        return { ...row, qty, rate, amount: Math.round(qty * rate * 100) / 100 };
-      });
-      return { takeoff, rows };
+      const synth = synthesizeStandaloneBoqFromTakeoff(takeoff);
+      // BOQ Flow's product and price for each line, then the user's own quantity and rate on top
+      const linesFor = (matches?: Map<string, BoqFlowLineMatch>) =>
+        synth.map((line) => {
+          const m = matches?.get(line.id);
+          const row = m ? applyBoqFlowMatch(line, m, currency) : line;
+          const edit = edits.get(row.id);
+          if (!edit) return row;
+          const qty = edit.qty ?? row.qty;
+          const rate = edit.rate ?? row.rate;
+          return { ...row, qty, rate, amount: Math.round(qty * rate * 100) / 100 };
+        });
+      const totals: Partial<Record<MatchOption, number>> = {};
+      for (const [option, matches] of Object.entries(matched?.results ?? {}) as [MatchOption, Map<string, BoqFlowLineMatch>][]) {
+        totals[option] = boqNetTotal(linesFor(matches));
+      }
+      return { takeoff, rows: linesFor(matched?.results[matched.active]), totals };
     } catch {
       return null;
     }
@@ -4013,72 +4032,182 @@ export default function Home() {
   const computeAndSyncStandaloneTakeoff = useCallback(() => {
     const current = currentStandaloneBoq();
     if (!current) return;
+    // BOQ Flow's matches belong to the plan they were made for
+    if (boqFlowRef.current && boqFlowRef.current.plan !== String(DIAG.uploadedFileName ?? '')) {
+      boqFlowRef.current = null;
+      setBoqFlowState((s) => (s.busy ? s : { busy: false, active: 'mid', results: {} }));
+    }
     setStandaloneTakeoff(current.takeoff);
     setStandaloneBoq(current.rows);
+    setBoqFlowTotals((prev) => {
+      const keys = Object.keys(current.totals) as MatchOption[];
+      const same = keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === current.totals[k]);
+      return same ? prev : current.totals;
+    });
   }, [currentStandaloneBoq]);
 
   /**
-   * BOQ Flow's brand matching from here: the BOQ's lines go to BOQ Flow's matcher (the one its own
-   * tables use) in the chosen budget tier; each matched line takes the product's brand, model and
-   * price, and the model's pieces the product with its picture (so renders and every document
-   * show it). Needs the account both apps share; runs on the user's own Gemini key when kept here.
+   * Keeps a BOQ Flow match only when its product is the line's item (BOQ Flow's matchers can fall
+   * back to anything in a budget or a category): loose furniture by the product's own words,
+   * bespoke joinery by the fabrication entry's name, fit-out by its catalogue code. Returns how
+   * many were left out.
    */
-  const handleBoqFlowMatch = useCallback(async (tier: BudgetTier) => {
-    if (boqFlowState.busy) return;
+  const keepFittingMatches = useCallback(async (rows: StandaloneBoqRow[], matches: Map<string, BoqFlowLineMatch>): Promise<number> => {
+    const { productFitsLine } = await import('@/features/project-export/brand-catalogue');
+    const { linesWithProducts } = await import('@/features/project-export/line-pictures');
+    const sceneNodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
+    const { traits } = linesWithProducts(sceneNodes, rows);
+    let declined = 0;
+    for (const row of rows) {
+      const m = matches.get(row.id);
+      if (!m) continue;
+      let fits: boolean;
+      if (row.division === 'fitout') {
+        fits = !!m.product.code && m.product.code.toUpperCase() === String(row.code).toUpperCase();
+      } else if (row.division === 'joinery') {
+        fits = boqFlowJoineryFits(row, m.product);
+      } else {
+        const product = { model: m.product.model ?? '', category: m.product.category, description: m.product.description, productUrl: m.product.productUrl };
+        fits = productFitsLine(product, traits.get(row.sn));
+      }
+      if (!fits) {
+        matches.delete(row.id);
+        declined++;
+      }
+    }
+    return declined;
+  }, []);
+
+  /** The ticked option's products on the model's pieces; the BOQ and the totals drawn again. */
+  const furnishBoqFlowOption = useCallback(async () => {
+    const ref = boqFlowRef.current;
+    const next = currentStandaloneBoq();
+    const matches = ref ? ref.results[ref.active] : undefined;
+    embedProductsRef.current = next && matches ? boqFlowFurnishProducts(next.rows, matches, window.location.origin) : [];
+    await furnishWithProducts();
+    computeAndSyncStandaloneTakeoff();
+  }, [currentStandaloneBoq, furnishWithProducts, computeAndSyncStandaloneTakeoff]);
+
+  /**
+   * The lines to send and the signed-in user's token, or null (with the reason shown, and the
+   * sign-in opened when that is what is missing).
+   */
+  const startBoqFlowRun = useCallback(async () => {
     const current = currentStandaloneBoq();
-    if (!current) return;
+    if (!current) return null;
     const rows = boqFlowBatchRows(current.rows);
     if (!rows.length) {
-      setBoqFlowState({ busy: false, tier, error: 'There are no BOQ lines to match yet.' });
-      return;
+      setBoqFlowState((s) => ({ ...s, busy: false, error: 'There are no BOQ lines to match yet.' }));
+      return null;
     }
     const auth = await import('@/features/auth/auth-session');
     const token = await auth.accessToken();
     if (!token) {
-      setBoqFlowState({ busy: false, tier, error: 'Sign in first: BOQ Flow matches for your account (the same as in BOQ Flow).' });
+      setBoqFlowState((s) => ({ ...s, busy: false, error: 'Sign in first: BOQ Flow matches for your account (the same as in BOQ Flow).' }));
       auth.openSignIn('Sign in to match real products with BOQ Flow');
-      return;
+      return null;
     }
     const { geminiKey } = await import('@/features/providers/browser-provider-store');
-    setBoqFlowState({ busy: true, tier, done: 0, total: rows.length });
+    const plan = String(DIAG.uploadedFileName ?? '');
+    const prev = boqFlowRef.current?.plan === plan ? boqFlowRef.current : null;
+    return { current, rows, token, geminiKey: geminiKey(), plan, prev };
+  }, [currentStandaloneBoq]);
+
+  const boqFlowFailed = useCallback(async (e: unknown) => {
+    const message = e instanceof Error ? e.message : String(e);
+    setBoqFlowState((s) => ({ ...s, busy: false, error: message }));
+    if ((e as { code?: string })?.code === 'sign-in') {
+      const auth = await import('@/features/auth/auth-session');
+      auth.openSignIn('Sign in to match real products with BOQ Flow');
+    }
+  }, []);
+
+  /**
+   * BOQ Flow's three budgets from here: the BOQ's lines go to BOQ Flow's multi-budget matcher (the
+   * one its own tables use), each tier among its own brands or the brand chosen for it; each
+   * matched line takes the product's brand, model and price, and the model's pieces the product
+   * with its picture (so renders and every document show it). Needs the account both apps share;
+   * runs on the user's own Gemini key when kept here.
+   */
+  const handleBoqFlowMatchBudgets = useCallback(async (brandsByTier: BrandsByTier) => {
+    if (boqFlowState.busy) return;
+    const run = await startBoqFlowRun();
+    if (!run) return;
+    const { current, rows, token, geminiKey, plan, prev } = run;
+    setBoqFlowState((s) => ({ ...s, busy: 'budgets', done: 0, total: rows.length, error: null }));
     try {
-      const matches = await matchWithBoqFlow(rows, {
-        tier,
+      const byTier = await matchWithBoqFlow(rows, {
+        brandsByTier,
         token,
-        geminiKey: geminiKey(),
+        geminiKey,
         onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
       });
-      // BOQ Flow's matcher can fall back to anything in its budget: a match stays only when it is the line's item.
-      const { productFitsLine, resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
-      const { linesWithProducts } = await import('@/features/project-export/line-pictures');
-      const sceneNodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
-      const { traits } = linesWithProducts(sceneNodes, current.rows);
-      let declined = 0;
-      for (const row of current.rows) {
-        const m = matches.get(row.id);
-        if (!m || row.division === 'fitout') continue;
-        const product = { model: m.product.model ?? '', category: m.product.category, description: m.product.description, productUrl: m.product.productUrl };
-        const fits = row.division === 'joinery' ? boqFlowJoineryFits(row, m.product) : productFitsLine(product, traits.get(row.sn));
-        if (!fits) {
-          matches.delete(row.id);
-          declined++;
-        }
+      const { resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
+      const results = { ...(prev?.results ?? {}) };
+      const stats: BoqFlowMatchState['results'] = {};
+      for (const [tier, matches] of byTier) {
+        const declined = await keepFittingMatches(current.rows, matches);
+        await resolveCatalogueIds(matches);
+        results[tier] = matches;
+        stats[tier] = { matched: matches.size, total: rows.length, declined, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length };
       }
-      await resolveCatalogueIds(matches);
-      boqFlowRef.current = { plan: String(DIAG.uploadedFileName ?? ''), tier, matches };
-      // The model: each matched product on the drawn types its line counts.
-      const next = currentStandaloneBoq();
-      const products = next ? boqFlowFurnishProducts(next.rows, matches, window.location.origin) : [];
-      embedProductsRef.current = products;
-      await furnishWithProducts();
-      computeAndSyncStandaloneTakeoff();
-      setBoqFlowState({ busy: false, tier, matched: matches.size, declined, total: rows.length, placed: products.length });
+      // the budget ticked last stays ticked (Mid the first time)
+      const active: BudgetTier = prev && prev.active !== 've' ? prev.active : 'mid';
+      boqFlowRef.current = { plan, active, results };
+      setBoqFlowState((s) => ({ busy: 'switching', active, results: { ...(prev ? s.results : {}), ...stats }, error: null }));
+      await furnishBoqFlowOption();
+      setBoqFlowState((s) => ({ ...s, busy: false }));
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setBoqFlowState({ busy: false, tier, error: message });
-      if ((e as { code?: string })?.code === 'sign-in') auth.openSignIn('Sign in to match real products with BOQ Flow');
+      await boqFlowFailed(e);
     }
-  }, [boqFlowState.busy, currentStandaloneBoq, computeAndSyncStandaloneTakeoff, furnishWithProducts]);
+  }, [boqFlowState.busy, startBoqFlowRun, keepFittingMatches, furnishBoqFlowOption, boqFlowFailed]);
+
+  /**
+   * BOQ Flow's Value Engineer from here, as its 1-Click Auto Detect (a line naming a brand keeps it,
+   * the others take BOQ Flow's partner brand for their category) or with the brands chosen for all
+   * furniture or per category. Same checks, model and documents as the budgets.
+   */
+  const handleBoqFlowValueEngineer = useCallback(async (choice: VeChoice) => {
+    if (boqFlowState.busy) return;
+    const run = await startBoqFlowRun();
+    if (!run) return;
+    const { current, rows, token, geminiKey, plan, prev } = run;
+    setBoqFlowState((s) => ({ ...s, busy: 've', done: 0, total: rows.length, error: null }));
+    try {
+      const matches = await valueEngineerWithBoqFlow(rows, choice, {
+        token,
+        geminiKey,
+        onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
+      });
+      const declined = await keepFittingMatches(current.rows, matches);
+      const { resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
+      await resolveCatalogueIds(matches);
+      const lanes = { branded: 0, detected: 0, partner: 0, chosen: 0 };
+      for (const m of matches.values()) if (m.lane) lanes[m.lane]++;
+      boqFlowRef.current = { plan, active: 've', results: { ...(prev?.results ?? {}), ve: matches } };
+      const stats = { matched: matches.size, total: rows.length, declined, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length, ...lanes };
+      setBoqFlowState((s) => ({ busy: 'switching', active: 've', results: { ...(prev ? s.results : {}), ve: stats }, error: null }));
+      await furnishBoqFlowOption();
+      setBoqFlowState((s) => ({ ...s, busy: false }));
+    } catch (e) {
+      await boqFlowFailed(e);
+    }
+  }, [boqFlowState.busy, startBoqFlowRun, keepFittingMatches, furnishBoqFlowOption, boqFlowFailed]);
+
+  /** Another matched option ticked: its products go on the model and its prices into the BOQ. */
+  const handleBoqFlowSelect = useCallback(async (option: MatchOption) => {
+    const ref = boqFlowRef.current;
+    if (boqFlowState.busy || !ref || ref.active === option || !ref.results[option]) return;
+    if (ref.plan !== String(DIAG.uploadedFileName ?? '')) return;
+    ref.active = option;
+    setBoqFlowState((s) => ({ ...s, busy: 'switching', active: option, error: null }));
+    try {
+      await furnishBoqFlowOption();
+    } finally {
+      setBoqFlowState((s) => ({ ...s, busy: false }));
+    }
+  }, [boqFlowState.busy, furnishBoqFlowOption]);
+
   // The open export panel follows the model while it is still being built (doors, windows and
   // furniture arrive after the walls).
   const exportSceneCount = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
@@ -4888,7 +5017,10 @@ export default function Home() {
         exportError={exportError}
         busy={exportBusy}
         boqFlow={boqFlowState}
-        onBoqFlowMatch={(tier) => void handleBoqFlowMatch(tier)}
+        boqFlowTotals={boqFlowTotals}
+        onBoqFlowMatchBudgets={(brands) => void handleBoqFlowMatchBudgets(brands)}
+        onBoqFlowValueEngineer={(choice) => void handleBoqFlowValueEngineer(choice)}
+        onBoqFlowSelect={(option) => void handleBoqFlowSelect(option)}
       />
       )}
 
