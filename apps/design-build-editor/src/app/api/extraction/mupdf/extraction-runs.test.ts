@@ -168,9 +168,6 @@ describe('extraction runs', () => {
     let t = 1_000;
     const store = createExtractionRunStore({ defer: (fn) => fn(), now: () => t, keepMs: 60_000, maxFinished: 2 });
     const done = async (emit: Emit) => { await emit({ type: 'stage-complete' }); return true; };
-    const running = stagedRead();
-    const slow = store.open('slow', running.produce);
-
     for (const key of ['a', 'b', 'c']) {
       t += 1_000;
       await store.open(key, done).run.finished;
@@ -178,6 +175,10 @@ describe('extraction runs', () => {
     expect(store.get('a')).toBeUndefined(); // the oldest finished read made room
     expect(store.get('b')).toBeDefined();
     expect(store.get('c')).toBeDefined();
+
+    // Drawings are read one at a time, so the running read starts after those.
+    const running = stagedRead();
+    const slow = store.open('slow', running.produce);
     expect(store.get('slow')).toBe(slow.run);
 
     t += 61_000;
@@ -197,5 +198,56 @@ describe('extraction runs', () => {
     await store.open('second', big).run.finished;
     expect(store.get('first')).toBeUndefined();
     expect(store.open('second', big).state).toBe('replay');
+  });
+
+  it('reads one drawing at a time: a second read waits for the first, and says so', async () => {
+    const store = createExtractionRunStore({ defer: (fn) => fn(), breathe: async () => {} });
+    const first = stagedRead();
+    const second = stagedRead();
+    const a = store.open('a', first.produce);
+    const b = store.open('b', second.produce);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(first.calls()).toBe(1);
+    expect(second.calls()).toBe(0);
+    expect(b.run.lines.map((l) => JSON.parse(l))).toEqual([{ type: 'stage-progress', message: 'Waiting for the drawing read before this one' }]);
+
+    first.walls.open();
+    first.rest.open();
+    await a.run.finished;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(second.calls()).toBe(1);
+    second.walls.open();
+    second.rest.open();
+    await b.run.finished;
+    expect([a.run.ok, b.run.ok]).toEqual([true, true]);
+  });
+
+  it('does not let a read that never ends hold the ones after it', async () => {
+    const store = createExtractionRunStore({ defer: (fn) => fn(), breathe: async () => {}, maxWaitMs: 20 });
+    const stuck = stagedRead();
+    const after = stagedRead();
+    store.open('stuck', stuck.produce);
+    const next = store.open('next', after.produce);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(after.calls()).toBe(1);
+    after.walls.open();
+    after.rest.open();
+    await next.run.finished;
+    expect(next.run.ok).toBe(true);
+  });
+
+  it('lets the next read through when one fails', async () => {
+    const store = createExtractionRunStore({ defer: (fn) => fn(), breathe: async () => {} });
+    const after = stagedRead();
+    const failed = store.open('bad', async () => { throw new Error('corrupt'); });
+    const next = store.open('next', after.produce);
+    await failed.run.finished;
+    after.walls.open();
+    after.rest.open();
+    await next.run.finished;
+    expect(failed.run.ok).toBe(false);
+    expect(next.run.ok).toBe(true);
+    const turn = await store.acquire();
+    turn();
   });
 });

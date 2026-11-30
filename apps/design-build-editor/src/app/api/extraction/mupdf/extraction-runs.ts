@@ -10,6 +10,11 @@
 //
 // Reads are kept in this server instance's memory only. A request that lands on
 // another instance reads the drawing again, which is what every request did before.
+//
+// One drawing is read at a time in a server process. A read holds hundreds of megabytes
+// in MuPDF's memory, and a hosted instance takes several requests at once: two reads side
+// by side ran it out of memory and the process aborted, failing both. A read that comes in
+// while another runs waits for it, and its stream says so.
 
 import { createHash } from 'node:crypto';
 
@@ -49,11 +54,18 @@ export interface RunStoreOptions {
   defer?: (start: () => void) => void;
   /** Lets waiting output and waiting requests through between two stages of a read. */
   breathe?: () => Promise<void>;
+  /** Longest wait for the read before (ms): one that never ends must not hold every read after it. */
+  maxWaitMs?: number;
 }
 
 export interface ExtractionRunStore {
   /** The read of this file: the one running or kept, else a new one that `produce` fills. */
   open(key: string, produce: Produce): { run: ExtractionRun; state: RunState };
+  /**
+   * Waits for this process's turn to read a drawing (one at a time) and resolves with the
+   * call that ends it. Reads `open` starts take their turn by themselves.
+   */
+  acquire(): Promise<() => void>;
   get(key: string): ExtractionRun | undefined;
   /** Reads held now, running ones included. */
   count(): number;
@@ -71,8 +83,37 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
   const now = options.now ?? Date.now;
   const defer = options.defer ?? ((start: () => void) => { setTimeout(start, 30); });
   const breathe = options.breathe ?? (() => new Promise<void>((resolve) => { setImmediate(resolve); }));
+  const maxWaitMs = options.maxWaitMs ?? 150_000;
   // insertion order is start order, so reads are listed oldest first
   const runs = new Map<string, ExtractionRun>();
+
+  // Reads waiting or running, and the turn the next one waits for. The first in line goes
+  // at once (no wait at all), so a lone read starts exactly as it did before.
+  let busy = 0;
+  let tail: Promise<void> = Promise.resolve();
+  const take = (): { release: () => void; turn: Promise<void> | null } => {
+    busy++;
+    let done = false;
+    let free!: () => void;
+    const mine = new Promise<void>((resolve) => { free = resolve; });
+    const release = () => {
+      if (done) return;
+      done = true;
+      busy--;
+      free();
+    };
+    const before = busy === 1 ? null : tail;
+    const turn = before && Promise.race([before, new Promise<void>((resolve) => { setTimeout(resolve, maxWaitMs).unref?.(); })]);
+    // The next read waits for this one's turn and then for it, so a read given up on
+    // holds no one twice.
+    tail = (turn ?? Promise.resolve()).then(() => mine);
+    return { release, turn };
+  };
+  const acquire = async (): Promise<() => void> => {
+    const { release, turn } = take();
+    if (turn) await turn;
+    return release;
+  };
 
   /**
    * Drops finished reads that are too old, too many or too large together. A running
@@ -133,7 +174,14 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
       defer(() => {
         void (async () => {
           let ok = false;
+          let release: (() => void) | null = null;
           try {
+            const place = take();
+            release = place.release;
+            if (place.turn) {
+              await emit({ type: 'stage-progress', message: 'Waiting for the drawing read before this one' });
+              await place.turn;
+            }
             ok = (await produce(emit)) === true;
           } catch (e) {
             try {
@@ -141,6 +189,8 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
             } catch {
               /* nothing more can be said */
             }
+          } finally {
+            release?.();
           }
           run.ok = ok;
           run.finishedAt = now();
@@ -154,6 +204,7 @@ export function createExtractionRunStore(options: RunStoreOptions = {}): Extract
       });
       return { run, state: 'new' };
     },
+    acquire,
     get: (key) => runs.get(key),
     count: () => runs.size,
   };

@@ -27,7 +27,9 @@ const ALLOWED_MIME = new Set([
  */
 function extractionRuns(): ExtractionRunStore {
   const g = globalThis as { __dbExtractionRuns?: ExtractionRunStore };
-  return (g.__dbExtractionRuns ??= createExtractionRunStore());
+  // A store from before reads took turns (a dev server reloading this module) is replaced.
+  if (typeof g.__dbExtractionRuns?.acquire !== 'function') g.__dbExtractionRuns = createExtractionRunStore();
+  return g.__dbExtractionRuns;
 }
 
 /**
@@ -459,6 +461,7 @@ export async function POST(req: NextRequest) {
     req.headers.get('accept')?.includes('application/x-ndjson') ||
     req.headers.get('accept')?.includes('text/event-stream');
 
+  let release: (() => void) | null = null;
   try {
     const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
     const curvedLib = { detectCurvedWalls, curvedWallPieces, curvedBandUnder, documentFrameFromPure, arcWalls };
@@ -853,6 +856,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // One read at a time in this process (extraction-runs.ts), as streamed reads are.
+    release = await extractionRuns().acquire();
     console.log('[MuPdfRoute] Opening PDF once + selecting best floor-plan page...');
     const tPdf0 = Date.now();
     const doc = mupdf.Document.openDocument(bytes as any, 'application/pdf');
@@ -1355,5 +1360,7 @@ export async function POST(req: NextRequest) {
       return fail('page-out-of-range', 'Requested page is out of range.', 422, msg);
     }
     return fail('extraction-failure', 'Pure MuPDF extraction failed.', 500, msg);
+  } finally {
+    release?.();
   }
 }
