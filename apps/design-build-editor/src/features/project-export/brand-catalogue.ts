@@ -3,9 +3,10 @@
 // database, read with the public key: fit-out lines by their code (fitout_catalog), bespoke
 // joinery by its kind and shape (fabrication_catalog), loose furniture by a text search of the
 // brand products (catalog_products, through match_products_hybrid) checked against the item:
-// the product's own words must name it, a round line takes a round product and a straight one
-// no L-shaped one, and a line with no such product keeps its own picture. The choice is pure
-// and tested; the reads fail quietly (the documents keep their other pictures).
+// the product's own words must name it, a round table takes a round product (a chair, stool or
+// sofa drawn as a circle is only the drawing's symbol: a round product is preferred, not needed)
+// and a straight line no L-shaped one, and a line with no such product keeps its own picture.
+// The choice is pure and tested; the reads fail quietly (the documents keep their other pictures).
 
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
 
@@ -90,6 +91,16 @@ export const PRODUCT_QUERIES: Record<string, ProductQuery> = {
 const ROUND = /\bround\b|circular|\bdiameter\b|Ø/i;
 const L_SHAPED = /\bl[- ]?shaped?\b|\bcorner\b/i;
 
+/**
+ * Items whose drawn shape is the product's own: a round table is a round table. Seating drawn as
+ * a circle (a lounge chair, a stool) is the drawing's symbol for it, so any product of the item
+ * fits and a rounded one is only preferred.
+ */
+const SHAPED_ITEMS = new Set(['dining-table', 'meeting-table', 'coffee-table', 'side-table', 'plant']);
+/** A product's words that suit seating drawn as a circle (a tub or rounded lounge chair). */
+const ROUNDISH = /\bround(ed)?\b|circular|\btub\b|\boval\b|360/i;
+const drawnRound = (trait: LineTrait): boolean => trait.shape === 'round' || trait.shape === 'circle';
+
 /** Words that make one right answer better than another (a two-seat sofa). */
 function preferFor(row: StandaloneBoqRow): RegExp | null {
   const seats = /(\d)-Seat Sofa/.exec(row.model);
@@ -111,13 +122,15 @@ export function cleanModel(model: string): string {
 /**
  * The brand product that is the item, or null: it has a picture, its name, categories or the
  * lead of its catalogue description ("Dining tables. …") say what the item is and nothing there
- * says otherwise, a round line's product is round and a straight line's is not L-shaped. Then
- * the best search match, a named seat count and checked entries first, AI-suggested ones last.
+ * says otherwise, a round table's product is round and a straight line's is not L-shaped. Then
+ * the best search match, a named seat count, a rounded seat for seating drawn round and checked
+ * entries first, AI-suggested ones last.
  */
 export function pickProduct(products: readonly CatalogueProduct[], trait: LineTrait, row: StandaloneBoqRow): CatalogueProduct | null {
   const query = trait.subtype ? PRODUCT_QUERIES[trait.subtype] : undefined;
   if (!query) return null;
   const prefer = preferFor(row);
+  const roundSeat = drawnRound(trait) && !SHAPED_ITEMS.has(trait.subtype ?? '');
   let best: CatalogueProduct | null = null;
   let bestScore = -Infinity;
   for (const p of products) {
@@ -128,6 +141,7 @@ export function pickProduct(products: readonly CatalogueProduct[], trait: LineTr
     const score =
       (p.hybrid_score ?? 0) +
       (prefer?.test(text) ? 0.3 : 0) +
+      (roundSeat && ROUNDISH.test(text) ? 0.2 : 0) +
       (p.verified ? 0.05 : 0) -
       (/AI Suggested/i.test(description) ? 0.2 : 0);
     if (score > bestScore) {
@@ -140,13 +154,13 @@ export function pickProduct(products: readonly CatalogueProduct[], trait: LineTr
 
 /**
  * A product's own words against a line's rule: the item named, nothing contrary (in its words or
- * the `hints`, such as its page address), round for round, straight for straight.
+ * the `hints`, such as its page address), a round table for a round one, straight for straight.
  */
 function fits(p: { model: string; category?: string; description?: string; hints?: string }, query: ProductQuery, trait: LineTrait): boolean {
   const description = p.description ?? '';
   const words = `${p.model} ${p.category ?? ''} ${description.split('.')[0]}`;
   if (!query.must.every((m) => m.test(words)) || query.not?.test(`${words} ${p.hints ?? ''}`)) return false;
-  const round = trait.shape === 'round' || trait.shape === 'circle';
+  const round = drawnRound(trait) && SHAPED_ITEMS.has(trait.subtype ?? '');
   const lShaped = trait.shape === 'l-shape' || trait.subtype === 'l-sofa';
   if (round && !ROUND.test(`${p.model} ${description}`)) return false;
   if (!lShaped && L_SHAPED.test(p.model)) return false;

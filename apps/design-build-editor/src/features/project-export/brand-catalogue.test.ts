@@ -75,6 +75,25 @@ describe('productFitsLine', () => {
     expect(productFitsLine({ model: 'Anything' }, trait('kiosk', 'rect', 'joinery'))).toBe(true);
     expect(productFitsLine({ model: 'Anything' }, undefined)).toBe(true);
   });
+
+  it("takes a lounge chair or stool for seating drawn as a circle (the drawing's symbol), but a round table only for a round one", () => {
+    // BOQ Flow's Value Engineer gives soft seating its partner brand first (B&T Design)
+    const alek = { model: 'Alek Lounge #20327557', category: 'Lounges', description: "Armchairs. One of the nature's strongest textures, wood comes to light as a brand new design. Alek armchair series offer a simple naturalness with its oval-shaped" };
+    expect(productFitsLine(alek, trait('armchair', 'round'))).toBe(true);
+    expect(productFitsLine({ model: 'Babila Bar Stool', category: 'Stools' }, trait('stool', 'circle'))).toBe(true);
+    // still the item: a table is no lounge chair, however round
+    expect(productFitsLine({ model: 'Round Coffee Table', category: 'Coffee Tables' }, trait('armchair', 'round'))).toBe(false);
+    expect(productFitsLine({ model: 'Dining Table', category: 'Tables', description: 'Dining tables. Rectangular top' }, trait('dining-table', 'round', 'table'))).toBe(false);
+  });
+
+  it('prefers a rounded lounge chair for one drawn round, and takes another when none is', () => {
+    const lamy = product(1, 'Lamy Lounge - Wood Swivel #20327633', { sub_category: 'Lounges', description: "Armchairs. Lamy, one of B&T Design's best selling lounge chairs", hybrid_score: 0.7 });
+    const kav = product(2, 'Kav #20276835', { sub_category: 'Lounges', description: "Armchairs. Kav is one of B&T Design's early and iconic lounge designs. With its generous circular seat", hybrid_score: 0.6 });
+    expect(pickProduct([lamy, kav], trait('armchair', 'round'), row('1.04', 'Lounge Armchair'))?.product_id).toBe(ID(2));
+    expect(pickProduct([lamy], trait('armchair', 'round'), row('1.04', 'Lounge Armchair'))?.product_id).toBe(ID(1));
+    // drawn square, no preference: the better search match
+    expect(pickProduct([lamy, kav], trait('armchair'), row('1.05', 'Lounge Armchair'))?.product_id).toBe(ID(1));
+  });
 });
 
 describe('catalogue helpers', () => {
