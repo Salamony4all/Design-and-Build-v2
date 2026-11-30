@@ -23,6 +23,7 @@ import type { PlanFurniture } from '@/features/furniture/plan-furniture';
 import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
 import { planLayout, renderAnnotatedPlanPng } from './annotated-plan';
 import { linesWithProducts, type PictureSource } from './line-pictures';
+import { brandCatalogue, catalogueImageUrl, CARD_PICTURE_SHARE } from './brand-catalogue';
 
 export type StandaloneExportKind =
   | 'BOQ Excel'
@@ -173,7 +174,7 @@ interface Picture {
 }
 
 /** Said under a picture that is not the product itself. */
-const PICTURE_NOTE: Record<Picture['kind'], string> = { photo: '', model: 'Indicative model', outline: 'Plan outline' };
+const PICTURE_NOTE: Record<Picture['kind'], string> = { photo: '', proposed: 'Proposed product', reference: 'Catalogue reference', model: 'Indicative model', outline: 'Plan outline' };
 
 const DIVISION_TINT: Record<StandaloneBoqRow['division'], { fill: string; stroke: string }> = {
   furniture: { fill: '#DBEAFE', stroke: '#2563EB' },
@@ -181,12 +182,12 @@ const DIVISION_TINT: Record<StandaloneBoqRow['division'], { fill: string; stroke
   fitout: { fill: '#CCFBF1', stroke: '#0D9488' },
 };
 
-/** A picture on a white canvas (at most 480 px), or null when it cannot be read. */
-async function pictureCanvas(url: string): Promise<HTMLCanvasElement | null> {
+/** A picture on a white canvas (at most 480 px), or null when it cannot be read. `keepTop` keeps the top share. */
+async function pictureCanvas(url: string, keepTop = 1): Promise<HTMLCanvasElement | null> {
   let objectUrl: string | null = null;
   try {
     let src = url;
-    if (/^https:\/\//i.test(url)) {
+    if (/^https:\/\//i.test(url) || url.startsWith('/api/')) {
       // The model's own downloads can hold the connection a while: wait, and try twice.
       let blob: Blob | null = null;
       for (let attempt = 0; attempt < 2 && !blob; attempt++) {
@@ -205,7 +206,7 @@ async function pictureCanvas(url: string): Promise<HTMLCanvasElement | null> {
     }
     const img = await loadImg(src);
     const w0 = img.naturalWidth || img.width;
-    const h0 = img.naturalHeight || img.height;
+    const h0 = (img.naturalHeight || img.height) * Math.min(1, Math.max(0.2, keepTop));
     if (!w0 || !h0) return null;
     const scale = Math.min(1, 480 / Math.max(w0, h0));
     const c = document.createElement('canvas');
@@ -215,7 +216,7 @@ async function pictureCanvas(url: string): Promise<HTMLCanvasElement | null> {
     if (!g) return null;
     g.fillStyle = '#FFFFFF';
     g.fillRect(0, 0, c.width, c.height);
-    g.drawImage(img, 0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, w0, h0, 0, 0, c.width, c.height);
     c.toDataURL(); // throws if the picture would taint the documents
     return c;
   } catch {
@@ -259,11 +260,12 @@ function outlineCanvas(outline: [number, number][], division: StandaloneBoqRow['
 /** Each line's picture, from the best of its sources that can be read. */
 async function loadPictures(snap: ReturnType<typeof resolveSnapshotData>): Promise<Map<string, Picture>> {
   const cache = new Map<string, Promise<HTMLCanvasElement | null>>();
-  const fetchOnce = (url: string) => {
-    let job = cache.get(url);
+  const fetchOnce = (url: string, keepTop = 1) => {
+    const k = `${keepTop}|${url}`;
+    let job = cache.get(k);
     if (!job) {
-      job = pictureCanvas(url);
-      cache.set(url, job);
+      job = pictureCanvas(url, keepTop);
+      cache.set(k, job);
     }
     return job;
   };
@@ -271,7 +273,8 @@ async function loadPictures(snap: ReturnType<typeof resolveSnapshotData>): Promi
   await Promise.all(
     snap.boqRows.map(async (row) => {
       for (const src of snap.pictureSources.get(row.sn) ?? []) {
-        const canvas = src.kind === 'outline' ? outlineCanvas(src.outline, row.division) : await fetchOnce(src.url);
+        const canvas =
+          src.kind === 'outline' ? outlineCanvas(src.outline, row.division) : await fetchOnce(src.url, src.kind === 'reference' ? src.keepTop ?? 1 : 1);
         if (canvas) {
           out.set(row.sn, { canvas, kind: src.kind });
           return;
@@ -280,6 +283,36 @@ async function loadPictures(snap: ReturnType<typeof resolveSnapshotData>): Promi
     }),
   );
   return out;
+}
+
+/**
+ * Pictures and products from BOQ Flow's brand database: loose furniture takes a brand product
+ * that is the item (named on its line, its photo shown), bespoke joinery and fit-out a catalogue
+ * picture of their kind. Lines with a BOQ Flow product already placed keep it.
+ */
+async function applyBrandCatalogue(snap: ReturnType<typeof resolveSnapshotData>): Promise<void> {
+  let picks: Awaited<ReturnType<typeof brandCatalogue>>;
+  try {
+    picks = await brandCatalogue(snap.boqRows, snap.traits, snap.placed);
+  } catch (e) {
+    console.warn('[export] brand catalogue', e);
+    return;
+  }
+  if (!picks.size) return;
+  snap.boqRows = snap.boqRows.map((row) => {
+    const pick = picks.get(row.sn);
+    if (!pick) return row;
+    const sources = snap.pictureSources.get(row.sn) ?? [];
+    snap.productSource.set(row.sn, pick.note);
+    if (pick.kind === 'product') {
+      snap.pictureSources.set(row.sn, [{ kind: 'proposed', url: catalogueImageUrl(pick.productId) }, ...sources]);
+      snap.proposed++;
+      return { ...row, brand: pick.brand, model: pick.model };
+    }
+    const card = /\/(fitout-v2|fabrication)\//.test(pick.url);
+    snap.pictureSources.set(row.sn, [{ kind: 'reference', url: pick.url, ...(card ? { keepTop: CARD_PICTURE_SHARE } : {}) }, ...sources]);
+    return row;
+  });
 }
 
 /** Shortens text with an ellipsis until it fits. */
@@ -425,11 +458,18 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
   const dateStr = ctx.projectMeta.issueDate || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   const vatPct = Number.isFinite(Number(ctx.projectMeta.vatPercent)) ? Number(ctx.projectMeta.vatPercent) : 5;
 
+  const productSource = new Map<string, string>();
+  for (const sn of lines.products.keys()) productSource.set(sn, 'Placed from BOQ Flow (matched product)');
   return {
     safeNodes,
     takeoff,
     boqRows: lines.rows,
     pictureSources: lines.pictures,
+    traits: lines.traits,
+    placed: new Set(lines.products.keys()),
+    productSource,
+    /** Lines whose brand and model were proposed from the brand catalogue. */
+    proposed: 0,
     title,
     slug: safeSlug(title),
     company,
@@ -570,6 +610,7 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
     'Quantities are measured from the 3D model built from the drawing; the last column gives each line\'s basis. Pieces of one kind within 10% in size share a line.',
     `Rates set by the takeoff are indicative budget rates for planning (${snap.currency}); replace them with supplier prices before issue.`,
     'Line refs match the tags on Drawings/Annotated_Plan.png and every submittal.',
+    ...(snap.proposed ? ['Brand products on furniture lines are proposed from the BOQ Flow brand catalogue by item type: confirm or replace them before ordering.'] : []),
   ].forEach((text, k) => {
     ws.mergeCells(notesRow + k, 1, notesRow + k, headers.length);
     const c = ws.getCell(notesRow + k, 1);
@@ -777,6 +818,7 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
     'Quantities are measured from the 3D model built from the drawing; each line in the Detailed BOQ states its basis. Pieces of one kind within 10% in size share a line.',
     `Rates set by the takeoff are indicative budget rates for planning, in ${snap.currency}; replace them with supplier prices before this BOQ is issued for pricing or contract.`,
     'Heights, specifications and finishes not shown on the drawing are assumed (standard ceiling and wall heights, the finishes named per line).',
+    ...(snap.proposed ? ['Brand products on furniture lines are proposed from the BOQ Flow brand catalogue by item type: confirm or replace them before ordering.'] : []),
     'Excluded unless listed: structural works, MEP services other than the sanitary fittings and displays listed, authority fees, and loose items not drawn.',
     `VAT is shown at ${snap.vatPct}%. Valid for 30 days from ${snap.dateStr}.`,
   ]);
@@ -908,6 +950,7 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
         ['Finishes', b.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join('\n') || 'Manufacturer standard'],
         ['Quantity', `${b.qty} ${b.unit}`],
         ['Location', b.tagKeys?.length && b.division !== 'fitout' ? `Tagged ${b.sn} on the annotated plan` : 'As per drawings'],
+        ...(snap.productSource.has(b.sn) ? [['Product source', snap.productSource.get(b.sn)!]] : []),
         ['Samples / data sheets', 'Attached: [ ] sample  [ ] data sheet  [ ] shop drawing'],
       ],
       columnStyles: { 0: { fontStyle: 'bold', cellWidth: 46, fillColor: rgb(SOFT) } },
@@ -1189,7 +1232,9 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
       doc.setFontSize(7.2);
       doc.setTextColor(...rgb(MUTED));
       const note = PICTURE_NOTE[p.kind];
-      doc.text(clip(`${b.qty} ${b.unit} · ${b.brand}${note ? ` · ${note.toLowerCase()}` : ''}`, 52), x + 3, y + prodH - 3.5);
+      let caption = clip(`${b.qty} ${b.unit} · ${b.brand}${note ? ` · ${note.toLowerCase()}` : ''}`, 52);
+      while (caption.length > 12 && doc.getTextWidth(caption) > prodW - 6) caption = `${caption.slice(0, -2).trimEnd()}…`;
+      doc.text(caption, x + 3, y + prodH - 3.5);
     });
   }
 
@@ -1418,7 +1463,7 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
       ['Sanitary fittings', `${san.wc} WC · ${san.basin} basin · ${san.shower ?? 0} shower · ${san.bathtub ?? 0} bath · ${san.urinal ?? 0} urinal`, 'Counted in the model; each kind on its own BOQ line'],
       ['Furniture and joinery', `${t.furnitureTotalCount - fittings} pieces · ${pieceLines} BOQ lines`, 'Pieces of one kind within 10% in size share a line'],
       ['Annotated plan', plan ? `${tagged} of ${plan.items.length} pieces tagged` : 'No walls to draw', 'Each tag is the BOQ ref of the line that counts the piece'],
-      ['Pictures', `${pictureCount('photo')} product photos · ${pictureCount('model')} model views · ${pictureCount('outline')} outlines`, 'Each line: the photo of the BOQ Flow product placed on it, else its 3D model, else its drawn outline'],
+      ['Pictures', `${pictureCount('photo')} placed products · ${pictureCount('proposed')} proposed products · ${pictureCount('reference')} catalogue references · ${pictureCount('model')} model views · ${pictureCount('outline')} outlines`, 'From BOQ Flow\'s brand database (the product placed or proposed, or a catalogue picture of the kind), else the 3D model, else the drawn outline'],
     ],
     columnStyles: { 0: { cellWidth: 40, fontStyle: 'bold' }, 1: { cellWidth: 58 } },
   } as never);
@@ -1433,6 +1478,10 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   progress(`Preparing ${kind}…`, 0.08);
 
   const snap = resolveSnapshotData(ctx);
+  if (kind !== 'Drawing Package' && kind !== 'Scene JSON' && kind !== 'Photorealistic Renders') {
+    progress('Finding products in the brand catalogue…', 0.1);
+    await applyBrandCatalogue(snap);
+  }
   const views: { overview?: string; plain?: string; annotated?: string; annotatedSlide?: string } = await captureSceneViews(ctx.viewerHandle);
   const renders = ctx.renders || [];
   if (kind === 'Design & Build Presentation' || kind === 'Drawing Package' || kind === 'Full Design & Build Package') {

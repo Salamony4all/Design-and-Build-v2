@@ -28,6 +28,20 @@ describe('linesWithProducts', () => {
     expect(out.pictures.get('1.01')?.map((p) => p.kind)).toEqual(['photo', 'model']);
   });
 
+  it('fetches a brand-database product picture through the app first, and says what each line counts', () => {
+    const id = '0b7e3f9a-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+    const nodes = {
+      a: item('a', { typeId: 'arm', kind: 'seat', subtype: 'armchair', sizeM: [0.9, 0.8], product: product(id) }, { thumbnail: THUMB }),
+    };
+    const out = linesWithProducts(nodes, [row('1.01', 'Lounge Armchair', ['type:arm'])]);
+    expect(out.pictures.get('1.01')).toEqual([
+      { kind: 'photo', url: `/api/catalog-image?id=${id}` },
+      { kind: 'photo', url: 'https://cdn.example.com/grand-repos.jpg' },
+      { kind: 'model', url: THUMB },
+    ]);
+    expect(out.traits.get('1.01')).toEqual({ kind: 'seat', subtype: 'armchair', shape: 'rect', widthM: 0.9, depthM: 0.8 });
+  });
+
   it('keeps the takeoff line when no product covers half its pieces', () => {
     const pieces = [
       item('a', { product: product('p1') }),

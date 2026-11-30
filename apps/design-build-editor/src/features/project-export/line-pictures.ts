@@ -2,10 +2,11 @@
 // Each BOQ line's picture and product, from the model's pieces it counts (the tags on the
 // annotated plan): the BOQ Flow product placed on them (brand, model, finishes, photo),
 // else the 3D model's own view, else the piece's drawn outline. Pure here; the documents
-// load and draw the pictures.
+// load and draw the pictures (and add the brand catalogue's, see brand-catalogue.ts).
 
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
 import { itemKeys } from './annotated-plan';
+import { catalogueImageUrl, isCatalogueId, type LineTrait } from './brand-catalogue';
 
 type AnyNode = Record<string, unknown>;
 
@@ -19,7 +20,10 @@ export interface PlacedProduct {
 }
 
 export type PictureSource =
-  | { kind: 'photo' | 'model'; url: string }
+  /** photo: the product placed in BOQ Flow; proposed: a brand product proposed for the line; model: the 3D model's view. */
+  | { kind: 'photo' | 'proposed' | 'model'; url: string }
+  /** A catalogue picture of the line's kind; `keepTop` keeps that share of a captioned card. */
+  | { kind: 'reference'; url: string; keepTop?: number }
   | { kind: 'outline'; outline: [number, number][] };
 
 const text = (v: unknown): string | undefined => {
@@ -121,6 +125,8 @@ function roundTableOutline(node: AnyNode): [number, number][] | null {
 /** Where a line's picture can come from, best first: the product's photo, the model's view, the outline. */
 export function pictureSources(pieces: readonly AnyNode[], product: PlacedProduct | null): PictureSource[] {
   const out: PictureSource[] = [];
+  // A brand-database product: its picture through the app first (most brand sites do not let a page read their images).
+  if (product && isCatalogueId(product.id)) out.push({ kind: 'photo', url: catalogueImageUrl(product.id) });
   if (product?.imageUrl) out.push({ kind: 'photo', url: product.imageUrl });
   const round = pieces.map(roundTableOutline).find(Boolean);
   if (round) out.push({ kind: 'outline', outline: round });
@@ -142,16 +148,38 @@ export function pictureSources(pieces: readonly AnyNode[], product: PlacedProduc
   return out;
 }
 
+/** What a line counts: its first piece's kind, subtype, shape and measured size. */
+function traitOf(pieces: readonly AnyNode[]): LineTrait | null {
+  const meta = pieces[0]?.metadata && typeof pieces[0].metadata === 'object' ? (pieces[0].metadata as AnyNode) : null;
+  if (!meta) return null;
+  const size = Array.isArray(meta.sizeM) ? (meta.sizeM as unknown[]) : [];
+  return {
+    kind: String(meta.kind ?? ''),
+    ...(typeof meta.subtype === 'string' && meta.subtype ? { subtype: meta.subtype } : {}),
+    shape: String(meta.shape ?? 'rect'),
+    widthM: Number(size[0]) || 0,
+    depthM: Number(size[1]) || 0,
+  };
+}
+
 /** The lines with the brand, model and finishes of the product placed on them, and where each line's picture comes from. */
 export function linesWithProducts(
   nodes: Record<string, unknown>,
   rows: readonly StandaloneBoqRow[],
-): { rows: StandaloneBoqRow[]; pictures: Map<string, PictureSource[]>; products: Map<string, PlacedProduct> } {
+): {
+  rows: StandaloneBoqRow[];
+  pictures: Map<string, PictureSource[]>;
+  products: Map<string, PlacedProduct>;
+  traits: Map<string, LineTrait>;
+} {
   const pieces = piecesByRef(nodes, rows);
   const pictures = new Map<string, PictureSource[]>();
   const products = new Map<string, PlacedProduct>();
+  const traits = new Map<string, LineTrait>();
   const out = rows.map((row) => {
     const list = pieces.get(row.sn) ?? [];
+    const trait = traitOf(list);
+    if (trait) traits.set(row.sn, trait);
     const product = placedProduct(list);
     pictures.set(row.sn, pictureSources(list, product));
     if (!product) return row;
@@ -163,5 +191,5 @@ export function linesWithProducts(
       finishes: product.finishes ?? row.finishes,
     };
   });
-  return { rows: out, pictures, products };
+  return { rows: out, pictures, products, traits };
 }
