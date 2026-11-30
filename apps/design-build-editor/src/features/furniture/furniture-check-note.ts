@@ -13,6 +13,8 @@ export interface FurnitureCheckNoteInput {
   partial?: string;
   /** Why the provider refused the key, when it said ('spending cap', 'quota', 'key'). */
   refused?: string;
+  /** What the readers had and what stands after both askings, per question. */
+  answers?: { was: string | null; label: string | null }[];
 }
 
 const words = (s?: string) => (s ?? 'piece').replace(/-/g, ' ');
@@ -33,7 +35,13 @@ export function describeFurnitureCheck(r?: FurnitureCheckNoteInput | null): stri
   if (r.skipped || r.answered === 0) return (r.refused && REFUSED[r.refused]) || `The AI furniture check did not answer, ${KEEP}`;
   const n = r.partial ? r.answered : r.asked;
   const types = `${n} furniture ${n === 1 ? 'type' : 'types'}${r.partial ? ` of ${r.asked}` : ''}`;
-  if (!r.changes.length) return `AI checked ${types} and agreed with the names read from the drawing.`;
+  if (!r.changes.length) {
+    // nothing changed: the model agreed, or doubted some names without being sure enough
+    const doubted = (r.answers ?? []).some((a) => a.was && a.label && a.label !== a.was);
+    return doubted
+      ? `AI checked ${types} and was not sure enough to change any, so the names read from the drawing stand.`
+      : `AI checked ${types} and agreed with the names read from the drawing.`;
+  }
   const parts = r.changes.slice(0, 5).map((c) =>
     c.action === 'removed'
       ? `${c.count} ${words(c.from)} removed (not furniture)`

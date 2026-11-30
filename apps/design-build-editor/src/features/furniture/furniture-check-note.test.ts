@@ -24,6 +24,15 @@ describe('AI furniture check note', () => {
 
   it('says the check agreed', () => {
     expect(describeFurnitureCheck({ asked: 1, answered: 1, changes: [] })).toBe('AI checked 1 furniture type and agreed with the names read from the drawing.');
+    expect(describeFurnitureCheck({ asked: 2, answered: 2, changes: [], answers: [{ was: 'wc', label: 'wc' }, { was: null, label: 'not-furniture' }] })).toBe(
+      'AI checked 2 furniture types and agreed with the names read from the drawing.',
+    );
+  });
+
+  it('does not call it agreement when the model doubted a name without being sure enough', () => {
+    expect(describeFurnitureCheck({ asked: 13, answered: 13, changes: [], answers: [{ was: 'wardrobe', label: 'not-furniture' }, { was: 'sofa', label: 'unsure' }, { was: 'wc', label: 'wc' }] })).toBe(
+      'AI checked 13 furniture types and was not sure enough to change any, so the names read from the drawing stand.',
+    );
   });
 
   it('says how many were answered when part of the check went unanswered', () => {
