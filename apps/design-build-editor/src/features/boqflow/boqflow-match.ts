@@ -305,6 +305,8 @@ export function applyMatch(row: StandaloneBoqRow, match: BoqFlowLineMatch, curre
   }
   const brand = row.division === 'joinery' ? p.brand || 'Custom Fabrication' : p.brand || row.brand;
   const near = match.itemFit === 'near' ? `; ${match.note ? match.note.charAt(0).toLowerCase() + match.note.slice(1) : 'closest alternative to the item'}` : '';
+  // a ready set says what it holds ("ready set: 1 × desk, 1 × side return, 1 × pedestal, 1 × power block")
+  const set = /^\s*ready set:/i.test(p.description ?? '') ? `; ready set: ${(p.description ?? '').replace(/^\s*ready set:\s*/i, '').split('. ')[0]}` : '';
   const how = ve
     ? `Value engineered by BOQ Flow${row.division === 'joinery' ? ' (fabrication catalogue)' : match.lane ? ` (${LANE_NOTE[match.lane]})` : ''}`
     : `Matched by BOQ Flow (${tierLabel(match.option as BudgetTier).toLowerCase()} tier)`;
@@ -313,7 +315,7 @@ export function applyMatch(row: StandaloneBoqRow, match: BoqFlowLineMatch, curre
     brand,
     model: cleanModel(p.model || p.name || row.model) || row.model,
     ...priced,
-    source: `${how}${near}${priceNote}`,
+    source: `${how}${near}${set}${priceNote}`,
   };
 }
 

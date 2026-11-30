@@ -128,6 +128,17 @@ describe('the drawn item for BOQ Flow', () => {
     );
   });
 
+  it('lists what a ready set holds in the line', () => {
+    const m = match('std_d', {
+      brand: 'NARBUTAS',
+      model: 'NOVA O L-Desk Set',
+      description: 'Ready set: 1 × NOVA O desk, 1 × NOVA O side return 1200 × 800, 1 × NOVA mobile pedestal, 3 drawers, 1 × power & data socket block. An L-shaped workplace for one person, from one maker.',
+    });
+    expect(applyMatch(row('std_d', 'furniture', 'Desk'), m, 'OMR').source).toBe(
+      'Matched by BOQ Flow (mid tier); ready set: 1 × NOVA O desk, 1 × NOVA O side return 1200 × 800, 1 × NOVA mobile pedestal, 3 drawers, 1 × power & data socket block',
+    );
+  });
+
   it('passes the drawn item to the Value Engineer, whatever the brand choice', () => {
     const line: BatchRow = { id: 'a', description: 'Task chair', qty: 4, unit: 'Nos', scope: 'Furniture', itemType: 'task-chair', itemShape: 'round', seats: 1 };
     expect(veRequest(line, { mode: 'auto' }).body).toMatchObject({ itemType: 'task-chair', itemShape: 'round', seats: 1 });
