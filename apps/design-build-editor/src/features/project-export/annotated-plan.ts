@@ -80,7 +80,8 @@ const num = (v: unknown, fb = 0): number => {
 
 const SANITARY = new Set(['wc', 'basin', 'shower', 'bathtub', 'urinal']);
 
-function itemKeys(meta: AnyNode): string[] {
+/** What a piece is counted under in the BOQ: its drawn type, and its kind for a sanitary fitting. */
+export function itemKeys(meta: AnyNode): string[] {
   const keys: string[] = [];
   if (meta.typeId) keys.push(`type:${String(meta.typeId)}`);
   const sub = typeof meta.subtype === 'string' ? meta.subtype : '';

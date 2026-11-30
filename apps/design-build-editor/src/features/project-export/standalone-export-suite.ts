@@ -18,11 +18,11 @@ import {
   type ProjectPlanMetaInput,
 } from '@/features/project-export/dynamic-project-planner';
 import { filterCommercialNodes } from '@/features/project-export/ExportRail';
-import { productRefs } from '@/features/furniture/product-refs';
 import { captureViewForRender, readPlanUnderlay } from '@/features/render/capture-view';
 import type { PlanFurniture } from '@/features/furniture/plan-furniture';
 import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
 import { planLayout, renderAnnotatedPlanPng } from './annotated-plan';
+import { linesWithProducts, type PictureSource } from './line-pictures';
 
 export type StandaloneExportKind =
   | 'BOQ Excel'
@@ -166,49 +166,236 @@ async function imageToJpegData(url: string, maxDim = 1800): Promise<{ dataUrl: s
   }
 }
 
-function renderSwatchCardJpeg(row: StandaloneBoqRow): { dataUrl: string; width: number; height: number } {
-  const canvas = document.createElement('canvas');
-  canvas.width = 480;
-  canvas.height = 300;
-  const g = canvas.getContext('2d');
-  if (!g) return { dataUrl: '', width: 480, height: 300 };
+/** A line's picture, drawn and safe to put in the documents. */
+interface Picture {
+  canvas: HTMLCanvasElement;
+  kind: PictureSource['kind'];
+}
 
-  const sws = row.finishes?.length
+/** Said under a picture that is not the product itself. */
+const PICTURE_NOTE: Record<Picture['kind'], string> = { photo: '', model: 'Indicative model', outline: 'Plan outline' };
+
+const DIVISION_TINT: Record<StandaloneBoqRow['division'], { fill: string; stroke: string }> = {
+  furniture: { fill: '#DBEAFE', stroke: '#2563EB' },
+  joinery: { fill: '#EDE9FE', stroke: '#7C3AED' },
+  fitout: { fill: '#CCFBF1', stroke: '#0D9488' },
+};
+
+/** A picture on a white canvas (at most 480 px), or null when it cannot be read. */
+async function pictureCanvas(url: string): Promise<HTMLCanvasElement | null> {
+  let objectUrl: string | null = null;
+  try {
+    let src = url;
+    if (/^https:\/\//i.test(url)) {
+      // The model's own downloads can hold the connection a while: wait, and try twice.
+      let blob: Blob | null = null;
+      for (let attempt = 0; attempt < 2 && !blob; attempt++) {
+        try {
+          const r = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(20000) });
+          if (!r.ok) break;
+          blob = await r.blob();
+        } catch (e) {
+          if (attempt) console.warn('[export] picture not loaded', url, e);
+        }
+      }
+      if (!blob || !blob.type.startsWith('image/')) return null;
+      src = objectUrl = URL.createObjectURL(blob);
+    } else if (!/^data:image\//i.test(url)) {
+      return null;
+    }
+    const img = await loadImg(src);
+    const w0 = img.naturalWidth || img.width;
+    const h0 = img.naturalHeight || img.height;
+    if (!w0 || !h0) return null;
+    const scale = Math.min(1, 480 / Math.max(w0, h0));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w0 * scale));
+    c.height = Math.max(1, Math.round(h0 * scale));
+    const g = c.getContext('2d');
+    if (!g) return null;
+    g.fillStyle = '#FFFFFF';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    c.toDataURL(); // throws if the picture would taint the documents
+    return c;
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** A built piece drawn from above by its outline. */
+function outlineCanvas(outline: [number, number][], division: StandaloneBoqRow['division']): HTMLCanvasElement | null {
+  const c = document.createElement('canvas');
+  c.width = 400;
+  c.height = 300;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const xs = outline.map((q) => q[0]);
+  const ys = outline.map((q) => q[1]);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const w = Math.max(0.05, Math.max(...xs) - minX);
+  const h = Math.max(0.05, Math.max(...ys) - minY);
+  const sc = Math.min(340 / w, 240 / h);
+  const ox = (400 - w * sc) / 2 - minX * sc;
+  const oy = (300 - h * sc) / 2 - minY * sc;
+  g.fillStyle = '#FFFFFF';
+  g.fillRect(0, 0, 400, 300);
+  const tint = DIVISION_TINT[division] ?? DIVISION_TINT.furniture;
+  g.beginPath();
+  outline.forEach(([x, y], k) => (k ? g.lineTo(ox + x * sc, oy + y * sc) : g.moveTo(ox + x * sc, oy + y * sc)));
+  g.closePath();
+  g.fillStyle = tint.fill;
+  g.fill();
+  g.strokeStyle = tint.stroke;
+  g.lineWidth = 3;
+  g.lineJoin = 'round';
+  g.stroke();
+  return c;
+}
+
+/** Each line's picture, from the best of its sources that can be read. */
+async function loadPictures(snap: ReturnType<typeof resolveSnapshotData>): Promise<Map<string, Picture>> {
+  const cache = new Map<string, Promise<HTMLCanvasElement | null>>();
+  const fetchOnce = (url: string) => {
+    let job = cache.get(url);
+    if (!job) {
+      job = pictureCanvas(url);
+      cache.set(url, job);
+    }
+    return job;
+  };
+  const out = new Map<string, Picture>();
+  await Promise.all(
+    snap.boqRows.map(async (row) => {
+      for (const src of snap.pictureSources.get(row.sn) ?? []) {
+        const canvas = src.kind === 'outline' ? outlineCanvas(src.outline, row.division) : await fetchOnce(src.url);
+        if (canvas) {
+          out.set(row.sn, { canvas, kind: src.kind });
+          return;
+        }
+      }
+    }),
+  );
+  return out;
+}
+
+/** Shortens text with an ellipsis until it fits. */
+function fitText(g: CanvasRenderingContext2D, value: string, maxW: number): string {
+  let t = value;
+  if (g.measureText(t).width <= maxW) return t;
+  while (t.length > 1 && g.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+  return `${t.trimEnd()}…`;
+}
+
+function drawContained(g: CanvasRenderingContext2D, src: HTMLCanvasElement, x: number, y: number, w: number, h: number): void {
+  const k = Math.min(w / src.width, h / src.height);
+  const dw = src.width * k;
+  const dh = src.height * k;
+  g.drawImage(src, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
+/** A picture alone, contained in a white w × h JPEG. */
+function pictureJpeg(p: Picture, w: number, h: number): string {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  if (!g) return '';
+  g.fillStyle = '#FFFFFF';
+  g.fillRect(0, 0, w, h);
+  drawContained(g, p.canvas, 4, 4, w - 8, h - 8);
+  return c.toDataURL('image/jpeg', 0.88);
+}
+
+/** A line's card: its picture (the product's photo, the model's view or its outline) beside its finishes. */
+function renderSwatchCardJpeg(row: StandaloneBoqRow, picture?: Picture, W = 480, H = 300): { dataUrl: string; width: number; height: number } {
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const g = canvas.getContext('2d');
+  if (!g) return { dataUrl: '', width: W, height: H };
+
+  const sws = (row.finishes?.length
     ? row.finishes
-    : [{ role: 'Finish', code: row.code, name: 'Manufacturer Standard', hex: row.division === 'fitout' ? '#0D9488' : row.division === 'joinery' ? '#7C3AED' : '#2563EB' }];
+    : [{ role: 'Finish', code: row.code, name: 'Manufacturer Standard', hex: row.division === 'fitout' ? '#0D9488' : row.division === 'joinery' ? '#7C3AED' : '#2563EB' }]
+  ).slice(0, 3);
+  const headH = Math.round(H * 0.15);
+  const footY = H - Math.round(H * 0.09);
+  const top = headH + 14;
+  const bottom = footY - 22;
 
   g.fillStyle = '#F8FAFC';
-  g.fillRect(0, 0, 480, 300);
+  g.fillRect(0, 0, W, H);
 
   // Header band
   g.fillStyle = '#0F172A';
-  g.fillRect(0, 0, 480, 44);
+  g.fillRect(0, 0, W, headH);
   g.fillStyle = '#FFFFFF';
-  g.font = 'bold 16px Arial, sans-serif';
-  g.fillText(clip(`${row.sn}  ${row.model.replace(/^[A-Z]{2,4}[- ][A-Z0-9-]+ — /, '')}`, 40), 18, 28);
+  g.font = `bold ${Math.round(headH * 0.36)}px Arial, sans-serif`;
+  g.fillText(fitText(g, `${row.sn}  ${row.model.replace(/^[A-Z]{2,4}[- ][A-Z0-9-]+ — /, '')}`, W - 36), 18, Math.round(headH * 0.64));
 
-  // Large finish swatch panels
-  const panelW = Math.floor((480 - 36 - (sws.length - 1) * 12) / sws.length);
-  sws.slice(0, 3).forEach((sw, i) => {
-    const x = 18 + i * (panelW + 12);
-    g.fillStyle = sw.hex || '#94A3B8';
-    g.fillRect(x, 60, panelW, 130);
+  if (picture) {
+    // The picture on the left, the finishes stacked beside it
+    const ph = bottom - top;
+    const pw = Math.round(Math.min(W * 0.44, ph * 1.3));
+    g.fillStyle = '#FFFFFF';
+    g.fillRect(16, top, pw, ph);
     g.strokeStyle = '#CBD5E1';
     g.lineWidth = 2;
-    g.strokeRect(x, 60, panelW, 130);
-    g.fillStyle = '#0F172A';
-    g.font = 'bold 12px Arial, sans-serif';
-    g.fillText(clip(sw.role, 18), x, 212);
-    g.fillStyle = '#334155';
-    g.font = '12px Arial, sans-serif';
-    g.fillText(clip(`${sw.code} — ${sw.name}`, 24), x, 230);
-  });
+    g.strokeRect(16, top, pw, ph);
+    const note = PICTURE_NOTE[picture.kind];
+    drawContained(g, picture.canvas, 22, top + 6, pw - 12, ph - 12 - (note ? 14 : 0));
+    if (note) {
+      g.fillStyle = '#94A3B8';
+      g.font = '11px Arial, sans-serif';
+      g.fillText(note, 22, top + ph - 7);
+    }
+    const fx = 16 + pw + 16;
+    const rowH = ph / 3;
+    const sq = Math.min(40, rowH - 10);
+    sws.forEach((sw, i) => {
+      const y = top + i * rowH;
+      g.fillStyle = sw.hex || '#94A3B8';
+      g.fillRect(fx, y, sq, sq);
+      g.strokeStyle = '#CBD5E1';
+      g.lineWidth = 1.5;
+      g.strokeRect(fx, y, sq, sq);
+      const tx = fx + sq + 10;
+      g.fillStyle = '#0F172A';
+      g.font = 'bold 12px Arial, sans-serif';
+      g.fillText(fitText(g, sw.role, W - tx - 12), tx, y + 14);
+      g.fillStyle = '#334155';
+      g.font = '12px Arial, sans-serif';
+      g.fillText(fitText(g, sw.name ? `${sw.code} — ${sw.name}` : sw.code, W - tx - 12), tx, y + 30);
+    });
+  } else {
+    // No picture: large finish panels
+    const ph = bottom - top - 40;
+    const panelW = Math.floor((W - 36 - (sws.length - 1) * 12) / sws.length);
+    sws.forEach((sw, i) => {
+      const x = 18 + i * (panelW + 12);
+      g.fillStyle = sw.hex || '#94A3B8';
+      g.fillRect(x, top, panelW, ph);
+      g.strokeStyle = '#CBD5E1';
+      g.lineWidth = 2;
+      g.strokeRect(x, top, panelW, ph);
+      g.fillStyle = '#0F172A';
+      g.font = 'bold 12px Arial, sans-serif';
+      g.fillText(fitText(g, sw.role, panelW), x, top + ph + 18);
+      g.fillStyle = '#334155';
+      g.font = '12px Arial, sans-serif';
+      g.fillText(fitText(g, `${sw.code} — ${sw.name}`, panelW), x, top + ph + 34);
+    });
+  }
 
   g.fillStyle = '#64748B';
   g.font = '12px Arial, sans-serif';
-  g.fillText(clip(`${row.qty} ${row.unit}  ·  ${row.brand}  ·  ${row.code}`, 62), 18, 272);
+  g.fillText(fitText(g, `${row.qty} ${row.unit}  ·  ${row.brand}  ·  ${row.code}`, W - 36), 18, footY);
 
-  return { dataUrl: canvas.toDataURL('image/jpeg', 0.9), width: 480, height: 300 };
+  return { dataUrl: canvas.toDataURL('image/jpeg', 0.9), width: W, height: H };
 }
 
 function resolveSnapshotData(ctx: StandaloneExportContext) {
@@ -221,7 +408,7 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
   // 1.01, 1.02 … 2.01 … 3.01 so every document lists and tags the lines alike.
   const divOrder: Record<string, number> = { furniture: 1, joinery: 2, fitout: 3 };
   const counters: Record<number, number> = {};
-  const boqRows = source
+  const numbered = source
     .map((row, index) => ({ row, index }))
     .sort((a, b) => (divOrder[a.row.division] ?? 9) - (divOrder[b.row.division] ?? 9) || a.index - b.index)
     .map(({ row }) => {
@@ -229,8 +416,8 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
       counters[div] = (counters[div] ?? 0) + 1;
       return { ...row, sn: `${div}.${String(counters[div]).padStart(2, '0')}`, description: cleanDescription(row.description) };
     });
-
-  const refs = productRefs();
+  // A BOQ Flow product placed on a line's pieces gives the line its brand, model, finishes and photo.
+  const lines = linesWithProducts(safeNodes, numbered);
   const title = clip(ctx.projectMeta.projectName || ctx.planFileName?.replace(/\.[^.]+$/, '') || 'Design & Build Project', 72);
   const company = clip(ctx.projectMeta.company || 'Design & Build Studio', 48);
   const client = clip(ctx.projectMeta.clientName || '', 48);
@@ -238,7 +425,19 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
   const dateStr = ctx.projectMeta.issueDate || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   const vatPct = Number.isFinite(Number(ctx.projectMeta.vatPercent)) ? Number(ctx.projectMeta.vatPercent) : 5;
 
-  return { safeNodes, takeoff, boqRows, refs, title, slug: safeSlug(title), company, client, currency, dateStr, vatPct };
+  return {
+    safeNodes,
+    takeoff,
+    boqRows: lines.rows,
+    pictureSources: lines.pictures,
+    title,
+    slug: safeSlug(title),
+    company,
+    client,
+    currency,
+    dateStr,
+    vatPct,
+  };
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -588,7 +787,7 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
 
 // ------------------------------------------------------------------ Submittals (MAS/MIR/WIR/DN)
 
-async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>) {
+async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>, pics: Map<string, Picture>) {
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
   const project = {
@@ -666,7 +865,7 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>)
     return drawSignatures(doc, y + 28, parties);
   };
 
-  const pictures = snap.boqRows.map((b) => renderSwatchCardJpeg(b));
+  const pictures = snap.boqRows.map((b) => renderSwatchCardJpeg(b, pics.get(b.sn)));
 
   // MAS: one sheet per line
   const masDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -684,18 +883,18 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>)
     ]);
     const pic = pictures[idx];
     if (pic?.dataUrl) {
-      const f = containBox(pic.width, pic.height, { x: 14, y, w: 68, h: 44 });
+      const f = containBox(pic.width, pic.height, { x: 14, y, w: 92, h: 57.5 });
       masDoc.addImage(pic.dataUrl, 'JPEG', f.x, f.y, f.w, f.h);
     }
     masDoc.setFont('helvetica', 'bold');
     masDoc.setFontSize(11);
     masDoc.setTextColor(...rgb(NAVY));
-    masDoc.text(masDoc.splitTextToSize(`${b.sn}  ${itemText(b)}`, 106).slice(0, 3), 86, y + 6);
+    masDoc.text(masDoc.splitTextToSize(`${b.sn}  ${itemText(b)}`, 84).slice(0, 3), 112, y + 6);
     masDoc.setFont('helvetica', 'normal');
     masDoc.setFontSize(8.2);
     masDoc.setTextColor(...rgb(INK));
-    if (b.division === 'fitout') masDoc.text(masDoc.splitTextToSize(b.description, 106).slice(0, 6), 86, y + 20);
-    y += 48;
+    masDoc.text(masDoc.splitTextToSize(b.division === 'fitout' ? b.description : brandModel(b), 84).slice(0, 8), 112, y + 22);
+    y += 62;
     autoTable(masDoc, {
       startY: y,
       theme: 'grid',
@@ -820,7 +1019,7 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>)
 
 // ------------------------------------------------------------------ FF&E Schedule & Mood Board & Catalogue Links
 
-async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>): Promise<Blob> {
+async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>, pics: Map<string, Picture>): Promise<Blob> {
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = snap.company;
@@ -830,7 +1029,7 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>)
   ws.mergeCells(1, 1, 1, headers.length);
   ws.getCell(1, 1).value = `${snap.title} — FF&E & Finish Schedule`;
   ws.getCell(1, 1).font = { bold: true, size: 14, color: { argb: `FF${NAVY}` } };
-  [9, 13, 18, 18, 22, 42, 34, 10, 9, 14, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  [9, 16, 18, 18, 22, 42, 34, 10, 9, 14, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   const hr = ws.getRow(3);
   hr.values = headers;
   hr.height = 24;
@@ -846,11 +1045,13 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>)
     const finishText = b.finishes.map((f) => `${f.role}: ${f.code} (${f.name})`).join(' | ');
     const amount = lineAmount(b);
     xr.values = [b.sn, '', DIVISIONS.find((d) => d.key === b.division)?.shortTitle ?? b.division, b.brand, b.model, b.description, finishText, b.qty, b.unit, b.rate, { formula: `ROUND(H${r}*J${r},2)`, result: amount }];
-    xr.height = 46;
-    const card = renderSwatchCardJpeg(b);
-    if (card.dataUrl) {
-      const id = wb.addImage({ base64: card.dataUrl.split(',')[1], extension: 'jpeg' });
-      ws.addImage(id, { tl: { col: 1.1, row: r - 1 + 0.1 }, ext: { width: 58, height: 38 }, editAs: 'oneCell' });
+    xr.height = 62;
+    // The line's picture (product photo, model view or outline), else its finish card
+    const pic = pics.get(b.sn);
+    const image = pic ? pictureJpeg(pic, 208, 148) : renderSwatchCardJpeg(b).dataUrl;
+    if (image) {
+      const id = wb.addImage({ base64: image.split(',')[1], extension: 'jpeg' });
+      ws.addImage(id, { tl: { col: 1.08, row: r - 1 + 0.08 }, ext: pic ? { width: 104, height: 74 } : { width: 104, height: 65 }, editAs: 'oneCell' });
     }
     xr.eachCell((cell, col) => {
       cell.font = { size: 9.5, color: { argb: `FF${INK}` } };
@@ -876,7 +1077,7 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>)
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
-async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>, heroImg?: string): Promise<Blob> {
+async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>, pics: Map<string, Picture>, heroImg?: string): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
   const W = doc.internal.pageSize.getWidth();
@@ -958,6 +1159,40 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
     });
   }
 
+  // Products: each line's picture with its ref, name and quantity.
+  const shown = moodRows.filter((b) => pics.has(b.sn));
+  const prodCols = 6;
+  const prodGap = 6;
+  const prodW = (W - 30 - prodGap * (prodCols - 1)) / prodCols;
+  const prodH = 72;
+  const prodImgH = 50;
+  for (let start = 0; start < shown.length; start += prodCols * 3) {
+    doc.addPage();
+    top(start ? 'Mood Board · Products (continued)' : 'Mood Board · Products');
+    shown.slice(start, start + prodCols * 3).forEach((b, k) => {
+      const x = 15 + (k % prodCols) * (prodW + prodGap);
+      const y = 38 + Math.floor(k / prodCols) * (prodH + 8);
+      const p = pics.get(b.sn)!;
+      doc.setDrawColor(...rgb(LINE));
+      doc.setLineWidth(0.3);
+      doc.roundedRect(x, y, prodW, prodH, 2, 2, 'S');
+      const jpg = pictureJpeg(p, 480, 400);
+      if (jpg) {
+        const f = containBox(480, 400, { x: x + 3, y: y + 3, w: prodW - 6, h: prodImgH });
+        doc.addImage(jpg, 'JPEG', f.x, f.y, f.w, f.h);
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...rgb(NAVY));
+      doc.text(doc.splitTextToSize(`${b.sn}  ${itemText(b).replace(/,\s*[~Ø].*$/, '')}`, prodW - 6).slice(0, 2), x + 3, y + prodImgH + 8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...rgb(MUTED));
+      const note = PICTURE_NOTE[p.kind];
+      doc.text(clip(`${b.qty} ${b.unit} · ${b.brand}${note ? ` · ${note.toLowerCase()}` : ''}`, 52), x + 3, y + prodH - 3.5);
+    });
+  }
+
   // Selections: lines that share a finish set, together, in two columns.
   const sets = new Map<string, { finishes: StandaloneBoqRow['finishes']; rows: StandaloneBoqRow[] }>();
   for (const b of moodRows) {
@@ -1022,6 +1257,7 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
 
 async function makePresentationBlob(
   snap: ReturnType<typeof resolveSnapshotData>,
+  pics: Map<string, Picture>,
   views: { overview?: string; annotated?: string; annotatedSlide?: string },
   renders: StandaloneRenderEntry[],
 ): Promise<{ pptx: Blob; pdf: Blob | null }> {
@@ -1120,7 +1356,7 @@ async function makePresentationBlob(
         const x = 0.5 + col * 4.16;
         const y = 1.25 + row * 2.85;
         ds.addShape(pres.ShapeType.rect, { x, y, w: 4.0, h: 2.7, fill: { color: 'FFFFFF' }, line: { color: LINE, width: 0.75 } });
-        const card = renderSwatchCardJpeg(b);
+        const card = renderSwatchCardJpeg(b, pics.get(b.sn), 600, 251);
         if (card.dataUrl) ds.addImage({ data: card.dataUrl, x: x + 0.15, y: y + 0.1, w: 3.7, h: 1.55 });
         ds.addText(clip(`${b.sn}  ${itemText(b).replace(/,\s*[~Ø].*$/, '')}`, 40), { x: x + 0.15, y: y + 1.72, w: 3.7, h: 0.3, fontSize: 11, bold: true, color: NAVY });
         ds.addText(clip(b.division === 'fitout' ? `${b.brand} · ${b.code}` : `${b.brand} · ${itemText(b).replace(/^[^,]*,\s*/, '')}`, 88), { x: x + 0.15, y: y + 2.02, w: 3.7, h: 0.35, fontSize: 8.5, color: MUTED });
@@ -1142,7 +1378,7 @@ async function makePresentationBlob(
 
 // ------------------------------------------------------------------ Audit PDF
 
-async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapshotData>): Promise<Blob> {
+async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapshotData>, pics: Map<string, Picture>): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1163,6 +1399,7 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
   const pieceLines = snap.boqRows.filter((b) => b.tagKeys?.some((k) => k.startsWith('type:'))).length;
   const plan = planLayout(snap.safeNodes, snap.boqRows);
   const tagged = plan ? plan.items.filter((i) => i.ref).length : 0;
+  const pictureCount = (kind: Picture['kind']) => [...pics.values()].filter((p) => p.kind === kind).length;
   autoTable(doc, {
     startY: 36,
     theme: 'grid',
@@ -1181,6 +1418,7 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
       ['Sanitary fittings', `${san.wc} WC · ${san.basin} basin · ${san.shower ?? 0} shower · ${san.bathtub ?? 0} bath · ${san.urinal ?? 0} urinal`, 'Counted in the model; each kind on its own BOQ line'],
       ['Furniture and joinery', `${t.furnitureTotalCount - fittings} pieces · ${pieceLines} BOQ lines`, 'Pieces of one kind within 10% in size share a line'],
       ['Annotated plan', plan ? `${tagged} of ${plan.items.length} pieces tagged` : 'No walls to draw', 'Each tag is the BOQ ref of the line that counts the piece'],
+      ['Pictures', `${pictureCount('photo')} product photos · ${pictureCount('model')} model views · ${pictureCount('outline')} outlines`, 'Each line: the photo of the BOQ Flow product placed on it, else its 3D model, else its drawn outline'],
     ],
     columnStyles: { 0: { cellWidth: 40, fontStyle: 'bold' }, 1: { cellWidth: 58 } },
   } as never);
@@ -1211,6 +1449,16 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   const getPlanData = () =>
     buildStandaloneProjectPlan(snap.boqRows, snap.takeoff, ctx.projectMeta);
 
+  // Pictures for the documents that show them, loaded once.
+  let picturesJob: Promise<Map<string, Picture>> | null = null;
+  const pictures = (): Promise<Map<string, Picture>> => {
+    if (!picturesJob) {
+      progress('Loading product pictures…', 0.12);
+      picturesJob = loadPictures(snap);
+    }
+    return picturesJob;
+  };
+
   if (kind === 'BOQ Excel') {
     const blob = await makeBoqExcelBlob(snap);
     const filename = `${snap.slug}_Detailed_BOQ.xlsx`;
@@ -1236,14 +1484,14 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     return { fileCount: 1, filename };
   }
   if (kind === 'Mood Board') {
-    const blob = await makeMoodBoardPdfBlob(snap, renders[0]?.imageUrl || views.overview);
+    const blob = await makeMoodBoardPdfBlob(snap, await pictures(), renders[0]?.imageUrl || views.overview);
     const filename = `${snap.slug}_Mood_Board.pdf`;
     downloadBlob(blob, filename);
     return { fileCount: 1, filename };
   }
   if (kind === 'Design & Build Presentation') {
     // the .pptx, and the same slides as a PDF
-    const { pptx, pdf } = await makePresentationBlob(snap, views, renders);
+    const { pptx, pdf } = await makePresentationBlob(snap, await pictures(), views, renders);
     const filename = `${snap.slug}_Design_and_Build_Presentation.pptx`;
     downloadBlob(pptx, filename);
     if (pdf) {
@@ -1253,13 +1501,13 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     return { fileCount: pdf ? 2 : 1, filename };
   }
   if (kind === 'FF&E Schedule') {
-    const blob = await makeFfeScheduleBlob(snap);
+    const blob = await makeFfeScheduleBlob(snap, await pictures());
     const filename = `${snap.slug}_FFE_Schedule.xlsx`;
     downloadBlob(blob, filename);
     return { fileCount: 1, filename };
   }
   if (kind === 'Extraction Audit') {
-    const blob = await makeExtractionAuditPdfBlob(snap);
+    const blob = await makeExtractionAuditPdfBlob(snap, await pictures());
     const filename = `${snap.slug}_Extraction_Audit.pdf`;
     downloadBlob(blob, filename);
     return { fileCount: 1, filename };
@@ -1285,7 +1533,7 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
 
   if (wantAll || kind === 'Submittals (MAS/MIR/WIR/DN)') {
     progress('Generating MAS, MIR, WIR & Delivery Note…', 0.2);
-    const subs = await makeSubmittalsBlobs(snap);
+    const subs = await makeSubmittalsBlobs(snap, await pictures());
     subs.forEach((f) => addFile(f.path, f.blob));
   }
 
@@ -1300,13 +1548,13 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     addFile('Programme/MS_Project_Schedule.xml', buildStandaloneMsProjectXml(plan));
 
     progress('Building Design & Build Presentation & FF&E…', 0.62);
-    const presentation = await makePresentationBlob(snap, views, renders);
+    const presentation = await makePresentationBlob(snap, await pictures(), views, renders);
     addFile('Presentation/Design_and_Build_Presentation.pptx', presentation.pptx);
     if (presentation.pdf) addFile('Presentation/Design_and_Build_Presentation.pdf', presentation.pdf);
-    addFile('FF&E/FF&E_Schedule.xlsx', await makeFfeScheduleBlob(snap));
-    addFile('FF&E/Mood_Board.pdf', await makeMoodBoardPdfBlob(snap, renders[0]?.imageUrl || views.overview));
+    addFile('FF&E/FF&E_Schedule.xlsx', await makeFfeScheduleBlob(snap, await pictures()));
+    addFile('FF&E/Mood_Board.pdf', await makeMoodBoardPdfBlob(snap, await pictures(), renders[0]?.imageUrl || views.overview));
     addFile('Model/Pascal_Scene.json', new Blob([JSON.stringify(snap.safeNodes, null, 2)], { type: 'application/json' }));
-    addFile('Reports/Extraction_Audit.pdf', await makeExtractionAuditPdfBlob(snap));
+    addFile('Reports/Extraction_Audit.pdf', await makeExtractionAuditPdfBlob(snap, await pictures()));
   }
 
   if (wantAll || kind === 'Drawing Package') {

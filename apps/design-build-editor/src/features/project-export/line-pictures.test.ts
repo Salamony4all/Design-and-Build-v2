@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
+import { linesWithProducts, placedProduct } from './line-pictures';
+
+const row = (sn: string, model: string, tagKeys: string[], division: StandaloneBoqRow['division'] = 'furniture'): StandaloneBoqRow => ({
+  id: sn, sn, code: 'X', division, category: '', brand: 'Contract Specification', model, description: `${model}, ~900 × 800 mm`,
+  qty: 1, unit: 'Nos', rate: 100, amount: 100, basis: '', finishes: [{ role: 'Upholstery', code: 'Warm Stone #253', name: 'Fabric', hex: '#B8B2A6' }], tagKeys,
+});
+
+const THUMB = 'https://example.supabase.co/storage/v1/object/public/items/system/sofa/thumbnail.png';
+const item = (id: string, meta: Record<string, unknown>, asset?: Record<string, unknown>) => ({
+  id, type: 'item', position: [0, 0, 0], metadata: { source: 'plan-furniture', shape: 'rect', ...meta }, ...(asset ? { asset } : {}),
+});
+const product = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, brand: 'Vitra', model: 'Grand Repos', description: 'Lounge chair', imageUrl: 'https://cdn.example.com/grand-repos.jpg',
+  finishes: [{ role: 'Upholstery', code: 'Cosy 2', name: 'Pebble', hex: '#8a8580' }], ...extra,
+});
+
+describe('linesWithProducts', () => {
+  it('gives a line the brand, model, finishes and photo of the product placed on its pieces', () => {
+    const nodes = {
+      a: item('a', { typeId: 'arm', kind: 'seat', subtype: 'armchair', product: product('p1') }, { thumbnail: THUMB }),
+      b: item('b', { typeId: 'arm', kind: 'seat', subtype: 'armchair', product: product('p1') }, { thumbnail: THUMB }),
+    };
+    const out = linesWithProducts(nodes, [row('1.01', 'Lounge Armchair', ['type:arm'])]);
+    expect(out.rows[0]).toMatchObject({ brand: 'Vitra', model: 'Grand Repos', description: 'Lounge Armchair, ~900 × 800 mm' });
+    expect(out.rows[0].finishes[0]).toEqual({ role: 'Upholstery', code: 'Cosy 2', name: 'Pebble', hex: '#8a8580' });
+    expect(out.pictures.get('1.01')?.map((p) => p.kind)).toEqual(['photo', 'model']);
+  });
+
+  it('keeps the takeoff line when no product covers half its pieces', () => {
+    const pieces = [
+      item('a', { product: product('p1') }),
+      item('b', { product: product('p2') }),
+      item('c', {}),
+    ];
+    expect(placedProduct(pieces)).toBeNull();
+  });
+
+  it('uses the model view for a catalogue piece and the outline for a built one, never a placeholder', () => {
+    const nodes = {
+      wc: item('wc', { typeId: 'w1', kind: 'sanitary', subtype: 'wc' }, { thumbnail: 'https://example.supabase.co/toilet/thumbnail.png' }),
+      kiosk: item(
+        'kiosk',
+        { typeId: 'k1', kind: 'joinery', subtype: 'retail-kiosk', customModel: true, geometrySpec: { centerM: { x: 5, y: 5 }, outlineM: [{ x: 4, y: 4 }, { x: 6, y: 4 }, { x: 6, y: 6 }] } },
+        { thumbnail: 'data:image/svg+xml;base64,AAAA' },
+      ),
+    };
+    const rows = [row('2.01', 'Retail Kiosk', ['type:k1'], 'joinery'), row('3.01', 'MEP-SAN-02 — WC Suites', ['sub:wc'], 'fitout')];
+    const out = linesWithProducts(nodes, rows);
+    expect(out.pictures.get('3.01')).toEqual([{ kind: 'model', url: 'https://example.supabase.co/toilet/thumbnail.png' }]);
+    expect(out.pictures.get('2.01')).toEqual([{ kind: 'outline', outline: [[-1, -1], [1, -1], [1, 1]] }]);
+    expect(out.rows.map((r) => r.brand)).toEqual(['Contract Specification', 'Contract Specification']);
+  });
+
+  it('has no picture for a line with no pieces in the model', () => {
+    const out = linesWithProducts({}, [row('3.02', 'FL-POR-01 — Floor', [], 'fitout')]);
+    expect(out.pictures.get('3.02')).toEqual([]);
+  });
+});
