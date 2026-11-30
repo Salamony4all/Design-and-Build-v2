@@ -65,6 +65,9 @@ export interface ChatPanelProps {
   method?: 'geometric' | 'ai';
   /** Notification when the user toggles the extraction method. */
   onMethodChange?: (m: 'geometric' | 'ai') => void;
+  /** Precise reads: the user's AI key checks the furniture names. */
+  furnitureCheck?: boolean;
+  onFurnitureCheckChange?: (on: boolean) => void;
   /** Take a 3D camera view snapshot for Nano Banana render */
   onTakeSnapshot?: () => Promise<AttachmentRef | AttachmentRef[] | null>;
   /** Opens the photoreal render panel (set once a model is built). */
@@ -222,6 +225,8 @@ export function ChatPanel(props: ChatPanelProps) {
           onOpenSettings={props.onOpenSettings}
           aiExtractionControls={props.aiExtractionControls}
           aiReady={props.aiReady}
+          furnitureCheck={props.furnitureCheck}
+          onFurnitureCheck={props.onFurnitureCheckChange}
           onTakeSnapshot={props.onTakeSnapshot}
         />
       </div>

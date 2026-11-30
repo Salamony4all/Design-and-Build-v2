@@ -20,6 +20,9 @@ export interface ComposerProps {
   onOpenSettings?: () => void;
   aiExtractionControls?: React.ReactNode;
   aiReady?: boolean;
+  /** Precise reads: the user's AI key checks the furniture names (shown once a provider is set up). */
+  furnitureCheck?: boolean;
+  onFurnitureCheck?: (on: boolean) => void;
   open?: boolean;
   onToggleOpen?: () => void;
   /** Kept for compatibility; snapshots are taken by the render panel now. */
@@ -303,10 +306,22 @@ export function Composer(props: ComposerProps) {
             {method === 'ai' && props.aiExtractionControls && (
               <div className="db-landing-card__ai-controls">{props.aiExtractionControls}</div>
             )}
+            {method === 'geometric' && props.aiReady && props.onFurnitureCheck && (
+              <label className="db-landing-card__check">
+                <input
+                  type="checkbox"
+                  checked={!!props.furnitureCheck}
+                  onChange={(e) => props.onFurnitureCheck?.(e.target.checked)}
+                />
+                <span>AI checks the furniture names</span>
+              </label>
+            )}
           </div>
           <p className="db-landing-card__hint">
             {method === 'geometric'
-              ? 'Exact geometry from CAD PDFs. No AI key needed.'
+              ? props.aiReady && props.furnitureCheck && props.onFurnitureCheck
+                ? 'Exact geometry from CAD PDFs; your AI key checks what each piece of furniture is.'
+                : 'Exact geometry from CAD PDFs. No AI key needed.'
               : 'Reads scans and images too, using your AI key.'}
           </p>
         </div>

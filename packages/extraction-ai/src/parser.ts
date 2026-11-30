@@ -8,6 +8,21 @@
 
 import { StructuralSchema, type StructuralSchemaType } from './schema';
 
+/**
+ * Nulls the model writes for fields it has no value for (e.g. `"name": null`) dropped, so
+ * the schema's optional fields take them as absent. Added after the preserved chain above:
+ * the shell pass failed on a real plan with "Expected string, received null".
+ */
+export function withoutNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.filter((v) => v !== null).map(withoutNulls);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) if (v !== null) out[k] = withoutNulls(v);
+    return out;
+  }
+  return value;
+}
+
 export function parseAIResponse(text: string): StructuralSchemaType {
   // Clean control characters
   let cleanedText = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
@@ -77,7 +92,7 @@ export function parseAIResponse(text: string): StructuralSchemaType {
   if (!parsedData) throw new Error("AI returned multiple objects, but none were valid JSON structure.");
 
   try {
-    return StructuralSchema.parse(parsedData);
+    return StructuralSchema.parse(withoutNulls(parsedData));
   } catch (zodError: any) {
     console.error("Zod Validation Error:", zodError);
     throw new Error("AI returned data that did not match the expected structural schema. " + zodError.errors.map((e: any) => e.message).join(", "));

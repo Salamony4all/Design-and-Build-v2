@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+import { describeFurnitureCheck } from './furniture-check-note';
+
+describe('AI furniture check note', () => {
+  it('says nothing when there was nothing to ask', () => {
+    expect(describeFurnitureCheck(null)).toBeNull();
+    expect(describeFurnitureCheck({ asked: 0, answered: 0, changes: [], skipped: 'nothing to ask' })).toBeNull();
+  });
+
+  it('says the drawing names stand when the check timed out or failed', () => {
+    expect(describeFurnitureCheck({ asked: 9, answered: 0, changes: [], skipped: 'timed out' })).toMatch(/took too long/);
+    expect(describeFurnitureCheck({ asked: 9, answered: 0, changes: [], skipped: 'failed' })).toMatch(/did not answer/);
+    expect(describeFurnitureCheck({ asked: 9, answered: 0, changes: [] })).toMatch(/did not answer/);
+  });
+
+  it('says the check agreed', () => {
+    expect(describeFurnitureCheck({ asked: 1, answered: 1, changes: [] })).toBe('AI checked 1 furniture type and agreed with the names read from the drawing.');
+  });
+
+  it('says how many were answered when part of the check went unanswered', () => {
+    expect(describeFurnitureCheck({ asked: 29, answered: 9, changes: [], partial: 'timed out' })).toBe('AI checked 9 furniture types of 29 and agreed with the names read from the drawing.');
+  });
+
+  it('lists what changed, five at most', () => {
+    const note = describeFurnitureCheck({
+      asked: 13,
+      answered: 13,
+      changes: [
+        { action: 'renamed', from: 'chair', to: 'sink-unit', count: 2 },
+        { action: 'removed', from: 'dining-table', count: 1 },
+        { action: 'added', to: 'armchair', count: 1 },
+        { action: 'named', from: 'unknown', to: 'credenza', count: 3 },
+        { action: 'renamed', from: 'sofa', to: 'armchair', count: 4 },
+        { action: 'renamed', from: 'desk', to: 'kitchen-counter', count: 1 },
+      ],
+    });
+    expect(note).toBe('AI checked 13 furniture types: 2 chair → sink unit, 1 dining table removed (not furniture), 1 armchair added, 3 unknown → credenza, 4 sofa → armchair, and 1 more.');
+  });
+});

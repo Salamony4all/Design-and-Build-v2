@@ -60,9 +60,10 @@ export { sanitizeFurniture } from './furniture-spatial';
 export { getFurnitureDetectionPrompt, getFurnitureVerificationPrompt } from './prompts-furniture-v2';
 
 export { StructuralSchema, type StructuralSchemaType } from './schema';
-export { parseAIResponse } from './parser';
+export { parseAIResponse, withoutNulls } from './parser';
 
 export {
+  type ModelImage,
   type ModelRequest,
   type ModelResponse,
   type AiModelRuntime,
@@ -73,6 +74,7 @@ export {
   GeminiRequestAdapter,
   OpenAiCompatibleRequestAdapter,
   createModelRuntime,
+  requestImages,
 } from './model-runtime';
 
 export {

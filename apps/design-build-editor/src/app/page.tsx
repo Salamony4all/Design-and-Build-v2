@@ -81,6 +81,7 @@ import { captureViewForRender, isCameraInsideBuilding, readPlanUnderlay } from '
 import { RENDER_COMPLETE_EVENT, type RenderJobResult } from '@/features/render/render-client';
 import { productRefs } from '@/features/furniture/product-refs';
 import { providerRequestHeaders } from '@/features/providers/browser-provider-store';
+import { describeFurnitureCheck, readFurnitureCheckPref, writeFurnitureCheckPref } from '@/features/furniture/furniture-check-note';
 import { apiErrorMessage } from '@/features/conversation/api-error-message';
 import { fetchDrawingRead } from '@/features/conversation/resilient-read';
 import { useEditorMode } from '@/features/pro/useEditorMode';
@@ -353,6 +354,19 @@ export default function Home() {
   // Extraction method (geometric | ai), lifted from ChatPanel so the visible
   // pipeline panel switches when the user selects AI mode.
   const [extractMethod, setExtractMethod] = useState<'geometric' | 'ai'>('geometric');
+  // Precise reads: the user's AI key checks the furniture names (on unless turned off).
+  const [furnitureCheck, setFurnitureCheck] = useState(true);
+  const furnitureCheckRef = useRef(true);
+  useEffect(() => {
+    const on = readFurnitureCheckPref();
+    furnitureCheckRef.current = on;
+    setFurnitureCheck(on);
+  }, []);
+  const changeFurnitureCheck = useCallback((on: boolean) => {
+    furnitureCheckRef.current = on;
+    setFurnitureCheck(on);
+    writeFurnitureCheckPref(on);
+  }, []);
   const [importing, setImporting] = useState(false);
   // Bumped on every committed batch to force the frameloop="never" Canvas to
   // invalidate() and run its useFrame systems — which drain dirtyNodes and
@@ -2199,10 +2213,14 @@ export default function Home() {
       // again and the read picked up where it stopped (resilient-read.ts); the server
       // keeps the read meanwhile.
       let reconnecting = false;
+      // With an AI provider set up, the user's key checks the furniture names (the read
+      // itself stays the drawing's geometry).
+      const checkHeaders = furnitureCheckRef.current ? providerRequestHeaders('extraction') : {};
+      const checkFurniture = Object.keys(checkHeaders).length > 0;
       const res = await fetchDrawingRead({
-        request: (signal) => fetch(`/api/extraction/mupdf?stream=true${chosenSheet ? `&page=${chosenSheet}` : ''}`, {
+        request: (signal) => fetch(`/api/extraction/mupdf?stream=true${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}`, {
           method: 'POST',
-          headers: { 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
+          headers: { ...checkHeaders, 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
           body: bytes as unknown as BodyInit,
           signal,
         }),
@@ -2296,6 +2314,8 @@ export default function Home() {
               } else if (chunk.type === 'stage-furniture') {
                 planFurnitureRef.current = chunk.furniture ?? null;
                 setPlanFurnitureTick((t) => t + 1);
+                const checkNote = describeFurnitureCheck(chunk.furniture?.check);
+                if (checkNote) push({ type: 'message', role: 'assistant', id: nid(), text: checkNote });
               } else if (chunk.type === 'stage-windows') {
                 const wspecs = chunk.windowSpecs || [];
                 windowCount = wspecs.length;
@@ -5035,6 +5055,8 @@ export default function Home() {
           {...props}
           method={extractMethod}
           onMethodChange={setExtractMethod}
+          furnitureCheck={furnitureCheck}
+          onFurnitureCheckChange={changeFurnitureCheck}
           onStartPro={startCleanProProject}
           onStartImport={() => onCommand({ type: 'start-frozen-import' } as any)}
           onTakeSnapshot={handleTakeSnapshot}

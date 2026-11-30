@@ -71,7 +71,24 @@ export { collectPageVectors } from './vector-device';
 export { detectCurvedWalls, curvedWallPieces, curvedBandUnder, CURVED_WALL_DEFAULTS } from './curved-walls';
 export type { CurvedWallConfig, CurvedWallSegment, CurvedWallPiece, CurvedPod, CurvedPodDoor, CurvedWallResult, CurvedWallKind } from './curved-walls';
 export { detectGlassPartitions, alongWalls, GLASS_DEFAULTS } from './glass-partitions';
-export { detectFurniture, classifyPiece, isFurnitureLayer, furnitureFamily, furnitureTextsFromStructuredText, FURNITURE_DEFAULTS } from './furniture-blocks';
+export { detectFurniture, classifyPiece, isFurnitureLayer, furnitureFamily, furnitureTextsFromStructuredText, groupFurnitureTypes, FURNITURE_DEFAULTS, KIND_HEIGHT as FURNITURE_KIND_HEIGHT } from './furniture-blocks';
+export {
+  applyFurnitureCheck,
+  checkCropRect,
+  combineCheckVerdicts,
+  familyOfKind,
+  furnitureCheckPrompt,
+  normalizeCheckLabel,
+  parseFurnitureCheck,
+  pickCheckCandidates,
+  ADDABLE_KINDS,
+  CHECK_LABELS,
+  CROP_DEFAULTS,
+  FURNITURE_CHECK_DEFAULTS,
+  FURNITURE_CHECK_VERSION,
+  SUBTYPE_KIND,
+} from './furniture-check';
+export type { CheckCandidate, CheckChange, CheckLabel, CheckOutcome, CheckVerdict, CheckView, CropOptions, FurnitureCheckConfig } from './furniture-check';
 export type { BroadPieceRow, FurnitureProbe } from './furniture-blocks';
 export type { ArchitecturalZone, FurnitureConfig, FurnitureFamily, FurnitureKind, FurniturePiece, FurnitureResult, FurnitureShape, FurnitureText, FurnitureType } from './furniture-blocks';
 export {

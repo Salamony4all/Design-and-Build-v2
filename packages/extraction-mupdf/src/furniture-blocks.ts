@@ -139,6 +139,11 @@ export interface FurniturePiece {
   clusterCount?: number;
   /** True when bespoke geometry / sub-parts warrant a custom procedural 3D model. */
   customModel?: boolean;
+  /**
+   * What the AI check said, where it named, renamed or added the piece
+   * (furniture-check.ts): its label and confidence, and the reader's name before.
+   */
+  aiCheck?: { label: string; confidence: number; was?: string; added?: boolean };
   /** Internal geometric sub-parts (overhead cabinets, sink/bowl cutouts, cistern, pillows, cushions, X-brace). */
   subParts?: PieceSubPart[];
   vectorIds: string[];
@@ -696,7 +701,8 @@ const DENSE_CELL_STROKES = 300;
 /** A floor plan is at least a room across: below this (metres, at the scale given) the sheet is not read layer-free. */
 const MIN_PLAN_EXTENT_M = 4;
 
-const KIND_HEIGHT: Record<FurnitureKind, number> = {
+/** Suggested height of a 3D stand-in by kind, metres. */
+export const KIND_HEIGHT: Record<FurnitureKind, number> = {
   seat: 0.45,
   sofa: 0.45,
   table: 0.74,
@@ -711,6 +717,42 @@ const KIND_HEIGHT: Record<FurnitureKind, number> = {
   joinery: 0.9,
   unknown: 0.6,
 };
+
+/**
+ * Identical pieces as types with a count: same family, kind, subtype and shape, sizes
+ * within 6 cm. Sets each piece's typeId.
+ */
+export function groupFurnitureTypes(pieces: FurniturePiece[]): FurnitureType[] {
+  const types: FurnitureType[] = [];
+  const sorted = [...pieces].sort((p, q) => p.family.localeCompare(q.family) || p.kind.localeCompare(q.kind) || (p.subtype ?? '').localeCompare(q.subtype ?? '') || p.shape.localeCompare(q.shape) || p.widthM - q.widthM || p.depthM - q.depthM);
+  for (const p of sorted) {
+    const t = types.find((ty) => ty.family === p.family && ty.kind === p.kind && ty.subtype === p.subtype && ty.shape === p.shape && Math.abs(ty.widthM - p.widthM) <= 0.06 && Math.abs(ty.depthM - p.depthM) <= 0.06);
+    if (t) {
+      t.pieceIds.push(p.id);
+      t.count++;
+      p.typeId = t.id;
+    } else {
+      const id = `ft_${types.length + 1}`;
+      types.push({
+        id,
+        family: p.family,
+        kind: p.kind,
+        ...(p.subtype ? { subtype: p.subtype } : {}),
+        ...(p.room ? { room: p.room } : {}),
+        ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+        ...(p.customModel ? { customModel: true } : {}),
+        shape: p.shape,
+        layer: p.layer,
+        widthM: p.widthM,
+        depthM: p.depthM,
+        count: 1,
+        pieceIds: [p.id],
+      });
+      p.typeId = id;
+    }
+  }
+  return types;
+}
 
 export function detectFurniture(
   input: {
@@ -1580,34 +1622,7 @@ export function detectFurniture(
   });
 
   // Types: same family, kind, subtype and shape, sizes within 6 cm.
-  const types: FurnitureType[] = [];
-  const sorted = [...out].sort((p, q) => p.family.localeCompare(q.family) || p.kind.localeCompare(q.kind) || (p.subtype ?? '').localeCompare(q.subtype ?? '') || p.shape.localeCompare(q.shape) || p.widthM - q.widthM || p.depthM - q.depthM);
-  for (const p of sorted) {
-    const t = types.find((ty) => ty.family === p.family && ty.kind === p.kind && ty.subtype === p.subtype && ty.shape === p.shape && Math.abs(ty.widthM - p.widthM) <= 0.06 && Math.abs(ty.depthM - p.depthM) <= 0.06);
-    if (t) {
-      t.pieceIds.push(p.id);
-      t.count++;
-      p.typeId = t.id;
-    } else {
-      const id = `ft_${types.length + 1}`;
-      types.push({
-        id,
-        family: p.family,
-        kind: p.kind,
-        ...(p.subtype ? { subtype: p.subtype } : {}),
-        ...(p.room ? { room: p.room } : {}),
-        ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
-        ...(p.customModel ? { customModel: true } : {}),
-        shape: p.shape,
-        layer: p.layer,
-        widthM: p.widthM,
-        depthM: p.depthM,
-        count: 1,
-        pieceIds: [p.id],
-      });
-      p.typeId = id;
-    }
-  }
+  const types = groupFurnitureTypes(out);
 
   // 6. Architectural overhead / rotunda / ceiling zone rings & canopies
   const CEILING_LAYER_RE = /(ceil|rcp|soffit|bulkhead|canopy|plafond|cove)/i;

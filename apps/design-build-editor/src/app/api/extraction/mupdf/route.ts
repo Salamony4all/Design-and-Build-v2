@@ -10,6 +10,8 @@ import { completeWalls } from 'design-build-extraction-mupdf';
 import type { RawSegment, ProtectedOpening } from 'design-build-extraction-mupdf';
 import { choosePlanPage } from './plan-page';
 import { createExtractionRunStore, extractionKey, streamRun, type ExtractionRunStore } from './extraction-runs';
+import { checkFurnitureWithAi, type FurnitureCheckReport } from './furniture-ai';
+import { readRequestProvider } from '@/features/providers/request-provider';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -203,14 +205,54 @@ function buildClaimedVectorIds(
  * metres (x, z), internal sub-parts, subtype classification, and facing direction.
  * Never fatal: a failure or a drawing without a real scale only means no furniture.
  */
-function furnitureFor(
-  lib: Pick<MupdfLib, 'detectFurniture' | 'furnitureTextsFromStructuredText' | 'documentFrameFromPure'>,
+type FurnitureLib = Pick<
+  MupdfLib,
+  'detectFurniture' | 'furnitureTextsFromStructuredText' | 'documentFrameFromPure' | 'pickCheckCandidates' | 'checkCropRect' | 'furnitureCheckPrompt' | 'parseFurnitureCheck' | 'applyFurnitureCheck' | 'combineCheckVerdicts'
+>;
+
+/** The user's vision model for the AI furniture check (furniture-ai.ts), when asked for. */
+interface FurnitureAi {
+  runtime: import('design-build-extraction-ai').AiModelRuntime;
+  modelId: string;
+  mupdf: typeof import('mupdf');
+  /** furniture-check.ts's version: a kept read made with older rules is not handed out. */
+  version: number;
+}
+
+/**
+ * The AI furniture check is run when the request asks for it (?furnitureCheck=ai) and
+ * sends a provider with a key and a model (header x-db-provider, as for AI extraction).
+ */
+async function furnitureAiFor(req: NextRequest, mupdf: typeof import('mupdf')): Promise<FurnitureAi | null> {
+  if (req.nextUrl.searchParams.get('furnitureCheck') !== 'ai') return null;
+  const p = readRequestProvider(req);
+  if (!p?.apiKey || !p.modelId) return null;
+  if (p.providerType === 'openai-compatible' && !p.baseUrl) return null;
+  const { createModelRuntime, GOOGLE_MODEL_MAP } = await import('design-build-extraction-ai');
+  const { FURNITURE_CHECK_VERSION } = await import('design-build-extraction-mupdf');
+  return {
+    runtime: createModelRuntime({
+      providerId: p.providerId ?? 'browser',
+      providerType: p.providerType,
+      ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
+      apiKey: p.apiKey,
+      ...(p.headers ? { headers: p.headers } : {}),
+    }),
+    modelId: GOOGLE_MODEL_MAP[p.modelId] || p.modelId,
+    mupdf,
+    version: FURNITURE_CHECK_VERSION,
+  };
+}
+
+async function furnitureFor(
+  lib: FurnitureLib,
   createCoordinateFrame: typeof import('design-build-coordinate-frame').createCoordinateFrame,
   vectors: any[],
   page: any,
   pureResult: any,
   extraWalls: { a: Pt; b: Pt; t?: number }[] = [],
   claimedVectorIds?: ReadonlySet<string>,
+  ai?: FurnitureAi | null,
 ) {
   const none = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
   if (pureResult.scaleSource === 'fallback') return none;
@@ -233,8 +275,31 @@ function furnitureFor(
       ...accepted.filter((w) => w?.centerline?.a && w?.centerline?.b).map((w) => ({ a: w.centerline.a, b: w.centerline.b, t: w.thickness })),
       ...extraWalls,
     ];
-    const found = lib.detectFurniture({ vectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds });
-    if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...none, layers: found.layers };
+    let dropped: any[] = [];
+    const read = lib.detectFurniture(
+      { vectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds },
+      undefined,
+      ai ? { broadPieces: (rows) => { dropped = rows.filter((r) => !r.decision); } } : undefined,
+    );
+    let found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[]; diagnostics: any } = read;
+    // The readers' names checked by the user's vision model: renamed, removed or added pieces.
+    let check: FurnitureCheckReport | undefined;
+    if (ai && (read.pieces.length || dropped.length)) {
+      const checked = await checkFurnitureWithAi({
+        lib,
+        mupdf: ai.mupdf,
+        page,
+        found: read,
+        dropped,
+        mPerPt: pureResult.scaleMmPerPt / 1000,
+        runtime: ai.runtime,
+        modelId: ai.modelId,
+      });
+      found = { ...read, pieces: checked.pieces, types: checked.types };
+      check = checked.check;
+      console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped})` : ''}.`);
+    }
+    if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...none, layers: found.layers, ...(check ? { check } : {}) };
     const frameIn = lib.documentFrameFromPure(pureResult);
     const cf = createCoordinateFrame({
       pageBoundsPt: frameIn.pageBoundsPt,
@@ -283,6 +348,7 @@ function furnitureFor(
             })),
           }
         : {}),
+      ...(p.aiCheck ? { aiCheck: p.aiCheck } : {}),
     }));
     const zones = (found.zones ?? []).map((z: any) => ({
       id: z.id,
@@ -301,7 +367,7 @@ function furnitureFor(
     const facing = pieces.filter((p: any) => typeof p.facing === 'number').length;
     const broadCount = pieces.filter((p: any) => p.sourceMode === 'broad').length;
     console.log(`[MuPdfRoute] Furniture: ${pieces.length} pieces (${broadCount} broad) in ${found.types.length} types, ${zones.length} zones from ${found.layers.length} layers, ${facing} facing a known way (${found.diagnostics.ms} ms).`);
-    return { pieces, types: found.types, ...(zones.length ? { zones } : {}), layers: found.layers };
+    return { pieces, types: found.types, ...(zones.length ? { zones } : {}), layers: found.layers, ...(check ? { check } : {}) };
   } catch (e) {
     console.warn('[MuPdfRoute] furniture detection skipped:', e);
     return none;
@@ -465,7 +531,10 @@ export async function POST(req: NextRequest) {
   try {
     const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
     const curvedLib = { detectCurvedWalls, curvedWallPieces, curvedBandUnder, documentFrameFromPure, arcWalls };
-    const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure };
+    const { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts } = await import('design-build-extraction-mupdf');
+    const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure, pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts };
+    // The user's vision model checks the furniture names when the request asks for it.
+    const furnitureAi = await furnitureAiFor(req, mupdf);
     // Glass partitions are walls too: wall completion must not lay solid copies over them.
     const offGlass = (pureResult: any, walls: any[]) => {
       const glass = (pureResult.accepted ?? []).filter((w: any) => w.glass)
@@ -480,7 +549,9 @@ export async function POST(req: NextRequest) {
       // The read is kept under the file's own hash. The answer starts at once, the read a
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
-      const { run, state } = extractionRuns().open(extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : ''), async (sendChunk) => {
+      // A read with the AI furniture check is a read of its own (another answer for the same file).
+      const runKey = extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '');
+      const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
           const tPdf0 = Date.now();
           const doc = mupdf.Document.openDocument(bytes as any, 'application/pdf');
@@ -819,8 +890,10 @@ export async function POST(req: NextRequest) {
           // furniture reads against every wall the wall reader found (its own readers set aside
           // what is furniture), so a dropped tag or bar never comes back as a piece
           const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
-          const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture);
-          if (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0) {
+          if (furnitureAi) await sendChunk({ type: 'stage-progress', message: 'Checking the furniture names with AI' });
+          const furniture = await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture, furnitureAi);
+          // also with no pieces left when the AI check ran: the client is told what it found
+          if (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0 || (furniture as any).check) {
             await sendChunk({ type: 'stage-furniture', furniture });
           }
 
@@ -1245,7 +1318,7 @@ export async function POST(req: NextRequest) {
     // furniture reads against every wall the wall reader found (its own readers set aside
     // what is furniture), so a dropped tag or bar never comes back as a piece
     const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts);
-    const furniture = furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture);
+    const furniture = await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture, furnitureAi);
     const wallsResult = curved.dropWallIds.size
       ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
       : result;

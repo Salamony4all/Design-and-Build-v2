@@ -9,12 +9,30 @@
 
 import { GoogleGenAI } from '@google/genai';
 
+export interface ModelImage {
+  base64: string;
+  mimeType: string;
+  /** Text sent just before the image (e.g. "Candidate c3:"). */
+  label?: string;
+}
+
 export interface ModelRequest {
   prompt: string;
-  imageBase64: string;
-  imageMimeType: string;
+  /** The single image of a multipass request. */
+  imageBase64?: string;
+  imageMimeType?: string;
+  /** Several images, each after its label (the furniture check's crops). Used instead of the single image. */
+  images?: ModelImage[];
   modelId: string;
   signal?: AbortSignal;
+  /** Ask for a JSON answer where the provider supports it. */
+  json?: boolean;
+}
+
+/** The images of a request: the list, else the single image. */
+export function requestImages(req: ModelRequest): ModelImage[] {
+  if (req.images?.length) return req.images;
+  return req.imageBase64 ? [{ base64: req.imageBase64, mimeType: req.imageMimeType || 'image/png' }] : [];
 }
 
 export interface ModelResponse {
@@ -81,13 +99,18 @@ export class GeminiRequestAdapter implements AiModelRuntime {
     const ai = new GoogleGenAI({ apiKey: this.runtime.apiKey });
     let response;
     try {
+      // The legacy single-image shape is kept exactly; several images go each after its label.
+      const contents = req.images?.length
+        ? [req.prompt, ...req.images.flatMap((im) => [...(im.label ? [im.label] : []), { inlineData: { data: im.base64, mimeType: im.mimeType } }])]
+        : [req.prompt, { inlineData: { data: req.imageBase64 ?? '', mimeType: req.imageMimeType ?? 'image/png' } }];
+      const config = {
+        ...(req.signal ? { abortSignal: req.signal } : {}),
+        ...(req.json ? { responseMimeType: 'application/json' } : {}),
+      };
       response = await ai.models.generateContent({
         model: modelId,
-        contents: [
-          req.prompt,
-          { inlineData: { data: req.imageBase64, mimeType: req.imageMimeType } },
-        ],
-        ...(req.signal ? { config: { abortSignal: req.signal } } : {}),
+        contents,
+        ...(Object.keys(config).length ? { config } : {}),
       });
     } catch (e: any) {
       if (e && (e.status === 404 || /no longer available|not found/i.test(String(e.message)))) {
@@ -128,10 +151,10 @@ export class OpenAiCompatibleRequestAdapter implements AiModelRuntime {
             role: 'user',
             content: [
               { type: 'text', text: req.prompt },
-              {
-                type: 'image_url',
-                image_url: { url: `data:${req.imageMimeType};base64,${req.imageBase64}` },
-              },
+              ...requestImages(req).flatMap((im) => [
+                ...(req.images?.length && im.label ? [{ type: 'text', text: im.label }] : []),
+                { type: 'image_url', image_url: { url: `data:${im.mimeType};base64,${im.base64}` } },
+              ]),
             ],
           },
         ],
