@@ -60,7 +60,7 @@ export { sanitizeFurniture } from './furniture-spatial';
 export { getFurnitureDetectionPrompt, getFurnitureVerificationPrompt } from './prompts-furniture-v2';
 
 export { StructuralSchema, type StructuralSchemaType } from './schema';
-export { parseAIResponse, withoutNulls } from './parser';
+export { parseAIResponse, withoutNulls, closeTruncatedJson } from './parser';
 
 export {
   type ModelImage,
@@ -70,9 +70,13 @@ export {
   type ProviderRuntime,
   AiConfigurationError,
   isGoogleEndpoint,
+  isAnthropicApi,
   GOOGLE_MODEL_MAP,
+  DEFAULT_MAX_TOKENS,
+  CLAUDE_IMAGE_TYPES,
   GeminiRequestAdapter,
   OpenAiCompatibleRequestAdapter,
+  AnthropicRequestAdapter,
   createModelRuntime,
   requestImages,
 } from './model-runtime';
@@ -86,6 +90,8 @@ export {
   type MultipassResult,
   MultipassCancelledError,
   runMultipass,
+  parsePassAnswer,
+  FIRST_PHASE_SHARE,
 } from './multipass-controller';
 
 export {

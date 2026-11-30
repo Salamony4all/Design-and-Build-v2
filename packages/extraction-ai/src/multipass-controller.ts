@@ -15,9 +15,9 @@
 
 import { getShellPrompt, getCorePrompt, getFitoutPrompt, getFFEPrompt } from './prompts';
 import { getWindowDetectionPromptV4 } from './prompts-window-v4';
-import { parseAIResponse } from './parser';
+import { parseAIResponse, closeTruncatedJson } from './parser';
 import type { StructuralSchemaType } from './schema';
-import type { AiModelRuntime } from './model-runtime';
+import type { AiModelRuntime, ModelResponse } from './model-runtime';
 
 /** Feature flags (env-gated, default OFF). V3/legacy remains the rollback. */
 export const AI_WINDOWS_V4 = process.env.AI_WINDOWS_V4 === 'true';
@@ -35,7 +35,17 @@ export interface MultipassRequest {
   /** Source image dimensions (optional; used by versioned passes like window V4). */
   imageWidthPx?: number;
   imageHeightPx?: number;
+  /** Longest answer per pass, in tokens (a whole sheet's walls need far more than the legacy 4096). */
+  maxTokens?: number;
+  /**
+   * Time by which the whole run must be done (epoch ms). Shell and core get 60% of it, fit-out
+   * and furniture the rest; a streamed answer cut at its share keeps what was written.
+   */
+  deadlineAt?: number;
 }
+
+/** Share of the run's time that shell and core may take; fit-out and furniture get the rest. */
+export const FIRST_PHASE_SHARE = 0.6;
 
 export type MultipassEventType =
   | 'run-started'
@@ -67,6 +77,25 @@ export interface PassRecord {
   tolerated: boolean;
   parsed?: StructuralSchemaType;
   error?: string;
+  /** The answer was cut off (length or time limit); `parsed` holds what was complete by then. */
+  cutOff?: 'length' | 'time';
+}
+
+/**
+ * A pass's answer parsed. One cut off part-way is closed after its last complete piece first, so
+ * what was written is kept; `cutOff` says so.
+ */
+export function parsePassAnswer(text: string, truncated?: ModelResponse['truncated']): { parsed: StructuralSchemaType; cutOff?: 'length' | 'time' } {
+  try {
+    return { parsed: parseAIResponse(text) };
+  } catch (e) {
+    const closed = closeTruncatedJson(text);
+    if (!closed) {
+      if (truncated) throw new Error(`The answer was cut off at the ${truncated} limit before anything complete was written.`);
+      throw e;
+    }
+    return { parsed: parseAIResponse(closed), cutOff: truncated ?? 'length' };
+  }
 }
 
 export interface MultipassResult {
@@ -121,27 +150,41 @@ export async function runMultipass(
 
   const passes: PassRecord[] = [];
 
+  // Each phase's share of the run's time (none when the request sets no deadline: legacy).
+  const firstPhaseEnd = request.deadlineAt ? t0 + Math.round((request.deadlineAt - t0) * FIRST_PHASE_SHARE) : undefined;
+  const lastPhaseEnd = request.deadlineAt;
+
   const runPass = async (
     passId: PassId,
     prompt: string,
     tolerated: boolean,
+    phaseEnd?: number,
   ): Promise<StructuralSchemaType | null> => {
     throwIfAborted();
     const started = Date.now();
     emit({ type: 'pass-started', passId, message: `Pass ${passId} started` });
     try {
-      const { text } = await runtime.generate({
+      const timeoutMs = phaseEnd ? Math.max(1000, phaseEnd - Date.now()) : undefined;
+      const { text, truncated } = await runtime.generate({
         prompt,
         imageBase64: request.imageBase64,
         imageMimeType: request.imageMimeType,
         modelId: request.modelId,
         signal: request.signal,
+        ...(request.maxTokens ? { maxTokens: request.maxTokens } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
       });
       throwIfAborted();
-      const parsed = parseAIResponse(text);
+      const { parsed, cutOff } = parsePassAnswer(text, truncated);
       const durationMs = Date.now() - started;
-      passes.push({ passId, order: passes.length + 1, status: 'completed', durationMs, tolerated, parsed });
-      emit({ type: 'pass-completed', passId, message: `Pass ${passId} completed`, durationMs, counts: counts(parsed) });
+      passes.push({ passId, order: passes.length + 1, status: 'completed', durationMs, tolerated, parsed, ...(cutOff ? { cutOff } : {}) });
+      emit({
+        type: 'pass-completed',
+        passId,
+        message: cutOff ? `Pass ${passId} completed (answer cut off at the ${cutOff} limit: what was written is kept)` : `Pass ${passId} completed`,
+        durationMs,
+        counts: counts(parsed),
+      });
       return parsed;
     } catch (e: any) {
       if (request.signal?.aborted || e instanceof MultipassCancelledError) {
@@ -161,8 +204,8 @@ export async function runMultipass(
     // Phase 1+2: shell (tolerated) ‖ core (required) — legacy Promise.all with
     // shell .catch(() => {}) tolerance.
     const [shell, core] = await Promise.all([
-      runPass('shell', getShellPrompt(), true),
-      runPass('core', getCorePrompt(), false),
+      runPass('shell', getShellPrompt(), true, firstPhaseEnd),
+      runPass('core', getCorePrompt(), false, firstPhaseEnd),
     ]);
 
     // ── STRUCTURAL_WINDOW_DETECTION_V4 (feature-flagged, default OFF) ──
@@ -182,6 +225,7 @@ export async function runMultipass(
           acceptedWallIds: wallIds,
         }),
         true,
+        lastPhaseEnd,
       );
       const detected = (winPass as any)?.windows ?? [];
       if (detected.length) {
@@ -213,8 +257,8 @@ export async function runMultipass(
 
     // Phase 3+4: fitout ‖ ffe with wallsContext — legacy Promise.allSettled.
     const settled = await Promise.allSettled([
-      runPass('fitout', getFitoutPrompt(cumulativeWalls), true),
-      runPass('ffe', getFFEPrompt(cumulativeWalls), true),
+      runPass('fitout', getFitoutPrompt(cumulativeWalls), true, lastPhaseEnd),
+      runPass('ffe', getFFEPrompt(cumulativeWalls), true, lastPhaseEnd),
     ]);
     // Cancellation surfaces even from tolerated passes:
     for (const s of settled) {

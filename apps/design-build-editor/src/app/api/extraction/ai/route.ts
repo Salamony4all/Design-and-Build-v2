@@ -3,13 +3,15 @@
 // Never mutates Pascal. Never imports apps/editor at runtime. Resolves the
 // active EXTRACTION provider server-side from the persisted registry
 // (design-build-provider-registry) — the API key is NEVER sent to the client.
-// Accepts PDF/PNG/JPEG; PDFs are rendered to an image (page 1) exactly as the
-// legacy pdf-to-image step, then the provider-agnostic multipass controller
-// runs. Returns the neutral ExtractionResult + typed multipass events.
+// Accepts PDF/PNG/JPEG (the type read from the bytes); PDFs are rendered to an
+// image (page 1) as the legacy pdf-to-image step, or within Claude's picture
+// limits when Claude reads it (page-picture.ts), then the provider-agnostic
+// multipass controller runs with long answers and a time budget. Returns the
+// neutral ExtractionResult + typed multipass events (+ a notice when a pass was
+// cut off or failed).
 
 import { NextRequest, NextResponse } from 'next/server';
 import { readRequestProvider, type RequestProvider } from '@/features/providers/request-provider';
-import mupdf from 'mupdf';
 import {
   loadRegistry,
   getProvider,
@@ -21,9 +23,11 @@ import {
   createModelRuntime,
   AiConfigurationError,
   GOOGLE_MODEL_MAP,
+  isAnthropicApi,
   runMultipass,
   MultipassCancelledError,
   type MultipassEvent,
+  type MultipassResult,
 } from 'design-build-extraction-ai';
 import { adaptMultipassResult } from 'design-build-extraction-ai';
 import {
@@ -33,11 +37,19 @@ import {
   kindFromMime,
 } from 'design-build-attachment-service';
 import type { ProviderRuntime } from 'design-build-extraction-ai';
+import { prepareModelPicture, readImageDimensions, readableAiFailure, aiExtractionNotice } from './page-picture';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+/** The hosted function may run 300 s (the Hobby plan's limit): four passes by a slower model need it. */
+export const maxDuration = 300;
 
 const MAX_BYTES = 25 * 1024 * 1024;
+// (Not exported: a route file may export only Next.js's own fields.)
+/** The run's time budget, inside the function's 300 s: passes stop at their share, keeping what was written. */
+const AI_EXTRACTION_BUDGET_MS = Math.max(30_000, Number(process.env.AI_EXTRACTION_BUDGET_MS) || 270_000);
+/** Longest answer per pass, in tokens: a whole sheet's walls and furniture are far longer than the legacy 4096. */
+const AI_EXTRACTION_MAX_TOKENS = Math.max(4096, Number(process.env.AI_EXTRACTION_MAX_TOKENS) || 32_000);
 
 type ApiError = { error: string; code: string; detail?: string };
 
@@ -117,47 +129,9 @@ function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: Provide
   return { runtime: rt, providerId: sel.providerId, modelId };
 }
 
-/** Render a PDF page-1 to PNG bytes at 2x scale, matching legacy pdf-to-image. */
-function renderPdfPageToBytes(bytes: Uint8Array): { png: Uint8Array; mime: string } {
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-  const page = doc.loadPage(0);
-  const pix = page.toPixmap(mupdf.Matrix.scale(2.0, 2.0), mupdf.ColorSpace.DeviceRGB, false, true);
-  return { png: new Uint8Array(pix.asPNG()), mime: 'image/png' };
-}
-
-/** Read PNG/JPEG pixel dimensions from raw bytes (no full decode). */
-function readImageDimensions(bytes: Uint8Array): { width: number; height: number } {
-  try {
-    if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-      // PNG: IHDR width/height at byte offsets 16/20 (big-endian).
-      const width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
-      const height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
-      if (width > 0 && height > 0) return { width, height };
-    }
-    if (bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-      // JPEG: scan for SOF0..SOF15 (excluding C4/C8/CC).
-      let i = 2;
-      while (i + 9 < bytes.length) {
-        if (bytes[i] !== 0xff) { i++; continue; }
-        const marker = bytes[i + 1];
-        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-          const height = (bytes[i + 5] << 8) | bytes[i + 6];
-          const width = (bytes[i + 7] << 8) | bytes[i + 8];
-          if (width > 0 && height > 0) return { width, height };
-        }
-        const len = (bytes[i + 2] << 8) | bytes[i + 3];
-        i += 2 + len;
-      }
-    }
-  } catch {
-    /* fall through to default */
-  }
-  return { width: 1600, height: 1200 };
-}
-
 export async function POST(req: NextRequest) {
-  let imageBytes: Uint8Array;
-  let mimeType: string;
+  let raw: Uint8Array | undefined;
+  let declaredMime = '';
   let fileName = 'upload';
 
   try {
@@ -169,31 +143,16 @@ export async function POST(req: NextRequest) {
         return fail('invalid-input', 'No file field in multipart upload.', 400);
       }
       fileName = file.name || fileName;
-      const raw = new Uint8Array(await file.arrayBuffer());
-      if (file.type === 'application/pdf') {
-        const { png } = renderPdfPageToBytes(raw);
-        imageBytes = png; mimeType = 'image/png';
-      } else if (file.type === 'image/png' || file.type === 'image/jpeg') {
-        imageBytes = raw; mimeType = file.type;
-      } else {
-        return fail('unsupported-input', `Unsupported mime: ${file.type}`, 415);
-      }
+      raw = new Uint8Array(await file.arrayBuffer());
+      declaredMime = file.type;
     } else if (contentType.includes('application/json')) {
       const json = await req.json();
       const att = json?.attachment;
       if (att?.bytes && Array.isArray(att.bytes)) {
-        const raw = Uint8Array.from(att.bytes);
-        // Default PNG attachments to image/png — Gemini rejects
-        // application/octet-stream for inline image data. Detect by magic
-        // bytes (PNG = 89 50 4E 47); only honour an explicit att.mimeType.
-        const looksPng = raw.length > 4 && raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47;
-        const m = att.mimeType || (looksPng ? 'image/png' : 'application/octet-stream');
-        if (m === 'application/pdf') {
-          const { png } = renderPdfPageToBytes(raw);
-          imageBytes = png; mimeType = 'image/png';
-        } else {
-          imageBytes = raw; mimeType = m;
-        }
+        raw = Uint8Array.from(att.bytes);
+        // The type comes from the bytes (PNG, JPEG, PDF), else an explicit att.mimeType:
+        // Gemini rejects application/octet-stream for inline image data.
+        declaredMime = att.mimeType || 'application/octet-stream';
         fileName = att.fileName || fileName;
       } else {
         return fail('invalid-input', 'JSON body must carry attachment.bytes.', 400);
@@ -205,10 +164,10 @@ export async function POST(req: NextRequest) {
     return fail('invalid-input', 'Could not read request body.', 400, e instanceof Error ? e.message : String(e));
   }
 
-  if (!imageBytes || imageBytes.length === 0) {
+  if (!raw || raw.length === 0) {
     return fail('empty-document', 'Empty document.', 400);
   }
-  if (imageBytes.length > MAX_BYTES) {
+  if (raw.length > MAX_BYTES) {
     return fail('unsupported-input', 'Document exceeds 25 MB.', 413);
   }
 
@@ -217,6 +176,21 @@ export async function POST(req: NextRequest) {
     const status = resolved.code === 'AI_MODEL_NOT_CONFIGURED' ? 400 : 409;
     return fail(resolved.code, resolved.error, status);
   }
+
+  // The page picture: a PDF's first page drawn as a PNG (within Claude's picture limits when
+  // Claude reads it); a PNG or JPEG as it is, or drawn smaller when too large for Claude.
+  const forClaude = resolved.runtime.providerType !== 'gemini' && isAnthropicApi(resolved.runtime.baseUrl);
+  let picture: ReturnType<typeof prepareModelPicture>;
+  try {
+    picture = prepareModelPicture(raw, declaredMime, forClaude);
+  } catch (e) {
+    return fail('invalid-input', 'Could not draw the document as a picture.', 400, e instanceof Error ? e.message : String(e));
+  }
+  if ('error' in picture) {
+    return fail('unsupported-input', picture.error, picture.status);
+  }
+  const imageBytes = picture.bytes;
+  const mimeType = picture.mime;
 
   const repo = createEmptyRepository();
   const ref = addAttachment(repo, {
@@ -238,16 +212,27 @@ export async function POST(req: NextRequest) {
 
   // Bridge provider runtime → AiModelRuntime adapter.
   const modelRuntime = createModelRuntime(resolved.runtime);
+  const startedAt = Date.now();
 
   try {
-    const multipass = await runMultipass(
+    const multipass: MultipassResult = await runMultipass(
       modelRuntime,
-      { runId, imageBase64: base64, imageMimeType: mimeType, modelId: resolved.modelId, signal: controller.signal, imageWidthPx: imageDims.width, imageHeightPx: imageDims.height },
+      {
+        runId, imageBase64: base64, imageMimeType: mimeType, modelId: resolved.modelId, signal: controller.signal,
+        imageWidthPx: imageDims.width, imageHeightPx: imageDims.height,
+        // A whole sheet needs long answers; passes stop at their share of the time, keeping what was written.
+        maxTokens: AI_EXTRACTION_MAX_TOKENS,
+        deadlineAt: startedAt + AI_EXTRACTION_BUDGET_MS,
+      },
       (e) => events.push(e),
     );
     const result = adaptMultipassResult(multipass, { pageId: fileName });
-    return NextResponse.json({ ok: true, runId, fileName, modelId: resolved.modelId, events, result }, { status: 200 });
+    const notice = aiExtractionNotice(multipass.passes);
+    console.log(`[AiExtraction] ${resolved.modelId}, ${imageDims.width}x${imageDims.height} ${mimeType} (${Math.round(imageBytes.length / 1024)} KB): `
+      + `${multipass.passes.map((p) => `${p.passId} ${p.status}${p.cutOff ? ` cut at ${p.cutOff}` : ''} ${p.durationMs} ms`).join(', ')}; ${multipass.totalDurationMs} ms.`);
+    return NextResponse.json({ ok: true, runId, fileName, modelId: resolved.modelId, events, result, ...(notice ? { notice } : {}) }, { status: 200 });
   } catch (e: any) {
+    console.warn(`[AiExtraction] ${resolved.modelId} failed after ${Date.now() - startedAt} ms: ${String(e?.message ?? e).slice(0, 300)}`);
     if (e instanceof MultipassCancelledError) {
       return fail('extraction-cancelled', 'Extraction was cancelled.', 499);
     }
@@ -265,7 +250,7 @@ export async function POST(req: NextRequest) {
         `Provider connection failed: ${String(e.message).slice(0, 200)}. Check the Base URL / API key in AI Studio.`,
         502);
     }
-    return fail('extraction-failure', 'AI extraction failed.', 500, e.message);
+    return fail('extraction-failure', readableAiFailure(String(e?.message ?? e)), 500, e.message);
   }
 }
 

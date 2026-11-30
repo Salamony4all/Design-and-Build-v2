@@ -23,6 +23,48 @@ export function withoutNulls(value: unknown): unknown {
   return value;
 }
 
+/**
+ * An answer cut off part-way (at the length or time limit), closed so it parses: everything up to
+ * the last object completed inside a list (a wall, a door, a piece of furniture) or the last
+ * top-level field completed, with the lists and objects still open closed after it. A piece cut
+ * in the middle is dropped rather than kept half-written. Null when the text is not a cut-off
+ * JSON object (it closes, or nothing complete was written). Added after the preserved chain
+ * above, for Claude's long answers.
+ */
+export function closeTruncatedJson(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  const closers: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let cutAt = -1;
+  let cutClosers: string[] = [];
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') closers.push('}');
+    else if (ch === '[') closers.push(']');
+    else if (ch === '}' || ch === ']') {
+      closers.pop();
+      if (closers.length === 0) return null; // the answer closes: not cut off
+      // An object completed inside a list, or a complete top-level field (never a point of a
+      // boundary: a half-written outline is not kept).
+      if ((ch === '}' && closers[closers.length - 1] === ']') || closers.length === 1) {
+        cutAt = i + 1;
+        cutClosers = closers.slice();
+      }
+    }
+  }
+  if (cutAt < 0) return null;
+  return text.slice(start, cutAt) + cutClosers.reverse().join('');
+}
+
 export function parseAIResponse(text: string): StructuralSchemaType {
   // Clean control characters
   let cleanedText = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");

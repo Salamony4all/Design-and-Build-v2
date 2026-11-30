@@ -2508,7 +2508,7 @@ export default function Home() {
     DIAG.uploadedFileName = source.name;
     DIAG.apiStatus = 0;
 
-    push({ type: 'message', role: 'user', id: nid(), text: `Extract ${source.name} (AI · Gemini Multipass).` });
+    push({ type: 'message', role: 'user', id: nid(), text: `Extract ${source.name} (AI).` });
     push({ type: 'extraction-progress', event: { phase: 'document', progress: 0.02, message: 'Reading drawing' } });
 
     try {
@@ -2576,6 +2576,9 @@ export default function Home() {
       DIAG.extractionState = 'validated';
       push({ type: 'extraction-progress', event: { phase: 'review', progress: 0.9, message: `Validating extracted geometry — ${result.walls.length} wall elements` } });
       push({ type: 'extraction-complete', result });
+      // A pass cut off at its limit (what was written kept) or one that failed: said in the chat.
+      const notice = (body as { notice?: string }).notice;
+      if (notice) push({ type: 'message', role: 'assistant', id: nid(), text: notice });
       // REQUIREMENT 4: drive the implemented Pascal snapshot builder from the ONE
       // complete validated ExtractionResult. Fresh AI run uses a NEUTRAL level
       // (no CODE-06 shell, no asset://code06/guide-page). No provider call here.
