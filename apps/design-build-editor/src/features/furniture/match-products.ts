@@ -30,6 +30,8 @@ export interface MatchProduct {
   brand?: string;
   model?: string;
   imageUrl?: string;
+  modelGlbUrl?: string;
+  modelGlbDimensionsM?: [number, number, number];
   dims?: { w?: number; d?: number; h?: number };
   designBuildKind?: PieceKind | string;
   subtype?: string;

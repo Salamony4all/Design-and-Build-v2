@@ -11,6 +11,8 @@
 // Providers kept by a local dev server (.data/provider-registry.json) are
 // merged into the list so local development keeps working unchanged.
 
+import { getEphemeralEmbedSync } from '../embed/embed-bridge';
+
 export type ProviderKind = 'chat' | 'extraction' | 'render';
 export type ProviderType = 'gemini' | 'openai-compatible';
 export type VerificationStatus = 'UNTESTED' | 'VERIFIED' | 'TEST_FAILED';
@@ -376,13 +378,54 @@ function toBase64(s: string): string {
  * provider kept here), or ''. BOQ Flow's matcher takes it so its calls run on the user's key.
  */
 export function geminiKey(): string {
-  if (!hasBrowserStore()) return '';
-  const st = loadBrowserRegistry();
-  const byId = (id?: string) => (id ? st.providers.find((x) => x.id === id) : undefined);
-  const p = [byId(st.activeRenderProvider?.providerId), byId(st.activeExtractionModel?.providerId), ...st.providers].find(
-    (x): x is StoredProvider => !!x && x.enabled && x.providerType === 'gemini' && apiKeyOf(x).length > 0,
-  );
-  return p ? apiKeyOf(p) : '';
+  if (hasBrowserStore()) {
+    const st = loadBrowserRegistry();
+    const byId = (id?: string) => (id ? st.providers.find((x) => x.id === id) : undefined);
+    const p = [byId(st.activeRenderProvider?.providerId), byId(st.activeExtractionModel?.providerId), ...st.providers].find(
+      (x): x is StoredProvider => !!x && x.enabled && x.providerType === 'gemini' && apiKeyOf(x).length > 0,
+    );
+    if (p) return apiKeyOf(p);
+  }
+  const ep = getEphemeralEmbedSync()?.provider;
+  return ep?.providerType === 'gemini' ? ep.apiKey : '';
+}
+
+/**
+ * Headers for BOQ Flow AI matching requests, honouring the active browser provider
+ * (Gemini, Anthropic Claude, or OpenRouter) or ephemeral embed sync from BOQ Flow.
+ */
+export function boqFlowAiHeaders(): Record<string, string> {
+  if (hasBrowserStore()) {
+    const st = loadBrowserRegistry();
+    const byId = (id?: string) => (id ? st.providers.find((x) => x.id === id) : undefined);
+    const candidates = [
+      byId(st.activeExtractionModel?.providerId),
+      byId(st.activeChatModel?.providerId),
+      byId(st.activeRenderProvider?.providerId),
+      ...st.providers,
+    ];
+    const p = candidates.find((x): x is StoredProvider => !!x && x.enabled && apiKeyOf(x).length > 0);
+    if (p) {
+      const key = apiKeyOf(p);
+      const base = String(p.baseUrl || '').toLowerCase();
+      if (base.includes('anthropic.com')) {
+        return { 'x-ai-provider': 'anthropic', 'x-anthropic-api-key': key };
+      }
+      if (base.includes('openrouter.ai')) {
+        return { 'x-ai-provider': 'openrouter', 'x-openrouter-api-key': key };
+      }
+      if (p.providerType === 'gemini') {
+        return { 'x-ai-provider': 'google', 'x-google-api-key': key };
+      }
+    }
+  }
+  const ep = getEphemeralEmbedSync()?.provider;
+  if (ep?.apiKey) {
+    if (ep.providerType === 'anthropic') return { 'x-ai-provider': 'anthropic', 'x-anthropic-api-key': ep.apiKey };
+    if (ep.providerType === 'openrouter') return { 'x-ai-provider': 'openrouter', 'x-openrouter-api-key': ep.apiKey };
+    if (ep.providerType === 'gemini') return { 'x-ai-provider': 'google', 'x-google-api-key': ep.apiKey };
+  }
+  return {};
 }
 
 /**

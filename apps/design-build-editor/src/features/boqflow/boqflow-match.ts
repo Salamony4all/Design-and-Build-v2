@@ -47,6 +47,8 @@ export interface BoqFlowProduct {
   currency?: string;
   priceSource?: string;
   productUrl?: string;
+  modelGlbUrl?: string;
+  modelGlbDimensionsM?: [number, number, number];
   category?: string;
   /** What BOQ Flow's catalogue says the product is, in Design & Build's item names (task-chair, double-bed …). */
   itemType?: string;
@@ -98,8 +100,8 @@ export interface BatchRow {
  * both apps), so BOQ Flow searches only products of the drawn item.
  */
 export const SHARED_ITEM_TYPES: ReadonlySet<string> = new Set([
-  'armchair', 'sofa', 'l-sofa', 'chair', 'dining-chair', 'task-chair', 'stool', 'bench',
-  'dining-table', 'meeting-table', 'coffee-table', 'side-table', 'bedside-table', 'desk', 'workstation',
+  'armchair', 'sofa', 'l-sofa', 'curved-sofa', 'chair', 'dining-chair', 'task-chair', 'stool', 'bench',
+  'dining-table', 'meeting-table', 'coffee-table', 'side-table', 'bedside-table', 'desk', 'l-desk', 'workstation',
   'pedestal', 'single-bed', 'double-bed', 'wardrobe', 'cabinet', 'credenza', 'shelving', 'plant',
 ]);
 
@@ -215,6 +217,10 @@ export function readMatch(rowId: string, option: MatchOption, entry: unknown): B
     ...(text(p.currency, 8) ? { currency: text(p.currency, 8)!.toUpperCase() } : {}),
     ...(text(p.priceSource, 60) ? { priceSource: text(p.priceSource, 60) } : {}),
     ...(text(p.productUrl, 2000) && /^https?:\/\//i.test(String(p.productUrl)) ? { productUrl: text(p.productUrl, 2000) } : {}),
+    ...(text(p.modelGlbUrl, 2000) && /^https?:\/\//i.test(String(p.modelGlbUrl)) ? { modelGlbUrl: text(p.modelGlbUrl, 2000) } : {}),
+    ...(Array.isArray(p.modelGlbDimensionsM) && p.modelGlbDimensionsM.length === 3 && p.modelGlbDimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0.05 && n < 30)
+      ? { modelGlbDimensionsM: [p.modelGlbDimensionsM[0], p.modelGlbDimensionsM[1], p.modelGlbDimensionsM[2]] as [number, number, number] }
+      : {}),
     ...(text(p.subCategory) || text(p.mainCategory) ? { category: text(p.subCategory) || text(p.mainCategory) } : {}),
     ...(text(p.itemType, 40) ? { itemType: text(p.itemType, 40) } : {}),
     ...(text(p.itemShape, 20) ? { itemShape: text(p.itemShape, 20) } : {}),
@@ -339,6 +345,8 @@ export interface FurnishProduct {
   brand?: string;
   model?: string;
   imageUrl?: string;
+  modelGlbUrl?: string;
+  modelGlbDimensionsM?: [number, number, number];
   /** The drawn furniture types the line counts: the product goes on exactly these pieces. */
   typeIds: string[];
 }
@@ -363,6 +371,8 @@ export function furnishProducts(rows: readonly StandaloneBoqRow[], matches: Read
       brand: row.division === 'joinery' ? p.brand || 'Custom Fabrication' : p.brand,
       model: cleanModel(p.model || p.name || ''),
       ...(picture ? { imageUrl: picture } : {}),
+      ...(p.modelGlbUrl ? { modelGlbUrl: p.modelGlbUrl } : {}),
+      ...(p.modelGlbDimensionsM ? { modelGlbDimensionsM: p.modelGlbDimensionsM } : {}),
       typeIds,
     });
   }
@@ -378,11 +388,12 @@ export class BoqFlowError extends Error {
   }
 }
 
-const headersFor = (token: string, geminiKey?: string): Record<string, string> => ({
+const headersFor = (token: string, geminiKey?: string, aiHeaders?: Record<string, string>): Record<string, string> => ({
   'Content-Type': 'application/json',
   Authorization: `Bearer ${token}`,
   'x-ai-provider': 'google',
   ...(geminiKey ? { 'x-google-api-key': geminiKey } : {}),
+  ...(aiHeaders ?? {}),
 });
 
 /** 401 and 429 stop the whole run; other failures are counted and the rest goes on. */
@@ -406,6 +417,8 @@ export interface MatchOptions {
   token: string;
   /** The user's own Gemini key, when they keep one. */
   geminiKey?: string;
+  /** Active AI provider headers (Gemini, Anthropic Claude, or OpenRouter). */
+  aiHeaders?: Record<string, string>;
   onProgress?: (done: number, total: number) => void;
   /** Lines per request and requests at a time (BOQ Flow's own screens send 10). */
   chunk?: number;
@@ -436,7 +449,7 @@ export async function matchWithBoqFlow(rows: readonly BatchRow[], opts: MatchOpt
     try {
       res = await doFetch(`${BOQFLOW_ORIGIN}/api/multi-budget/match-batch`, {
         method: 'POST',
-        headers: headersFor(opts.token, opts.geminiKey),
+        headers: headersFor(opts.token, opts.geminiKey, opts.aiHeaders),
         body: JSON.stringify({ rows: slice, tiers, brandsByTier, providerModel: null }),
         signal: AbortSignal.timeout(150_000),
       });
@@ -473,13 +486,14 @@ export async function matchWithBoqFlow(rows: readonly BatchRow[], opts: MatchOpt
 // ── Value Engineered (BOQ Flow's Value Engineer) ──
 
 export type VeMode = 'auto' | 'brand' | 'category';
-export type VeCategory = 'desking' | 'seating' | 'softSeating' | 'accessories';
+export type VeCategory = 'desking' | 'seating' | 'softSeating' | 'beds' | 'accessories';
 
-/** BOQ Flow's four Value Engineer categories, as its own screen names them. */
+/** BOQ Flow's Value Engineer categories, aligned with BOQ Flow's UI. */
 export const VE_CATEGORIES: { key: VeCategory; label: string; hint: string }[] = [
   { key: 'desking', label: 'Desking', hint: 'Desks, workstations and tables' },
   { key: 'seating', label: 'Seating', hint: 'Task, meeting, dining and side chairs, stools' },
   { key: 'softSeating', label: 'Soft Seating', hint: 'Sofas, lounge seating, armchairs, ottomans' },
+  { key: 'beds', label: 'Beds & Bedroom', hint: 'Single, twin, queen and king beds, divans, mattresses' },
   { key: 'accessories', label: 'Accessories', hint: 'Lighting, acoustic pods, planters, rugs' },
 ];
 
@@ -492,10 +506,11 @@ export interface VeChoice {
   categoryBrands?: Partial<Record<VeCategory, string>>;
 }
 
-/** The Value Engineer category of a furniture line, or null (beds, storage and the like: auto detected). */
+/** The Value Engineer category of a furniture line, or null (storage and the like: auto detected). */
 export function veCategoryOf(description: string): VeCategory | null {
   const d = ` ${description.toLowerCase()} `;
   if (/\b(sofas?|settees?|couch|lounge|arm ?chairs?|ottomans?|poufs?|pouffes?|banquettes?|day ?beds?)\b/.test(d)) return 'softSeating';
+  if (/\b(beds?|divans?|mattress(es)?|headboards?|bunks?|cots?|night ?stands?|bed ?sides?)\b/.test(d)) return 'beds';
   if (/\b(desks?|desking|workstations?|tables?|benching)\b/.test(d)) return 'desking';
   if (/\b(chairs?|stools?|seating|seats?)\b/.test(d)) return 'seating';
   if (/\b(lamps?|light(ing|s)?|pendants?|acoustic|pods?|planters?|plants?|rugs?|mirrors?|artworks?|accessor(y|ies)|electrification)\b/.test(d)) return 'accessories';
@@ -552,6 +567,7 @@ export function veLane(source: string, chosen: boolean, row: BatchRow, brand?: s
 export interface VeOptions {
   token: string;
   geminiKey?: string;
+  aiHeaders?: Record<string, string>;
   onProgress?: (done: number, total: number) => void;
   /** Lines in flight at a time (each is one request to BOQ Flow's Value Engineer). */
   parallel?: number;
@@ -574,7 +590,7 @@ export async function valueEngineerWithBoqFlow(rows: readonly BatchRow[], choice
     try {
       res = await doFetch(`${BOQFLOW_ORIGIN}${req.path}`, {
         method: 'POST',
-        headers: headersFor(opts.token, opts.geminiKey),
+        headers: headersFor(opts.token, opts.geminiKey, opts.aiHeaders),
         body: JSON.stringify({ ...req.body, providerModel: null }),
         signal: AbortSignal.timeout(100_000),
       });

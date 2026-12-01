@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countSceneNodes, embedOriginAllowed, parseParentMessage } from './embed-bridge';
+import { countSceneNodes, embedOriginAllowed, getEphemeralEmbedSync, parseParentMessage, setEphemeralEmbedSync } from './embed-bridge';
 
 const msg = (type: string, extra: Record<string, unknown> = {}) => ({ source: 'boqflow', v: 1, type, ...extra });
 const pdf = (bytes = 10, type = 'application/pdf') => new Blob([new Uint8Array(bytes)], { type });
@@ -9,6 +9,7 @@ describe('embed origins', () => {
     expect(embedOriginAllowed('https://boqv-2.vercel.app', '')).toBe(true);
     expect(embedOriginAllowed('https://boqv-2-abc123-team.vercel.app', '')).toBe(true);
     expect(embedOriginAllowed('http://localhost:5173', '')).toBe(true);
+    expect(embedOriginAllowed('http://localhost:3000', '')).toBe(true);
   });
   it('rejects other sites, look-alikes and opaque origins', () => {
     expect(embedOriginAllowed('https://evil.example', '')).toBe(false);
@@ -89,6 +90,38 @@ describe('parent messages', () => {
     }));
     if (m?.type !== 'products') throw new Error('expected products');
     expect(m.items.map((p) => p.imageUrl?.length ?? 0)).toEqual([thumb.length, 0, 0, 0]);
+  });
+  it('parses typeIds, modelGlbUrl and ephemeral auth-ai-sync safely', () => {
+    const prodMsg = parseParentMessage(msg('products', {
+      items: [
+        {
+          id: 'b1',
+          description: 'King Bed',
+          qty: 2,
+          typeIds: ['ft_1', 'bad id', 'ft_2'],
+          modelGlbUrl: 'https://boqv-2.vercel.app/api/models/glb/bed.glb',
+          modelGlbDimensionsM: [2.1, 1.1, 2.0],
+        },
+      ],
+    }));
+    if (prodMsg?.type !== 'products') throw new Error('expected products');
+    expect(prodMsg.items[0]).toMatchObject({
+      typeIds: ['ft_1', 'ft_2'],
+      modelGlbUrl: 'https://boqv-2.vercel.app/api/models/glb/bed.glb',
+      modelGlbDimensionsM: [2.1, 1.1, 2.0],
+    });
+    const syncMsg = parseParentMessage(msg('auth-ai-sync', {
+      token: 'jwt-abc',
+      provider: { providerType: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'sk-ant-123', modelId: 'claude-sonnet-4-6' },
+    }));
+    expect(syncMsg).toEqual({
+      type: 'auth-ai-sync',
+      token: 'jwt-abc',
+      provider: { providerType: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'sk-ant-123', modelId: 'claude-sonnet-4-6' },
+    });
+    setEphemeralEmbedSync({ token: 'jwt-abc' });
+    expect(getEphemeralEmbedSync()?.token).toBe('jwt-abc');
+    setEphemeralEmbedSync(null);
   });
 });
 

@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
           authors: Object.keys(info?.authors ?? {}),
           pageUrl: `https://polyhaven.com/a/${pick.id}`,
           // absolute: the viewer sends relative model paths to the Pascal CDN
-          src: `${req.nextUrl.origin}/api/models/polyhaven/${encodeURIComponent(pick.id)}`,
+          src: `${req.nextUrl.origin}/api/models/polyhaven/${encodeURIComponent(pick.id)}.glb`,
           dimensionsM: [dims[0], dims[2], dims[1]],
         };
       }

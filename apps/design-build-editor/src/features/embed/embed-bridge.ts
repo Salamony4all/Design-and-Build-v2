@@ -21,6 +21,8 @@ const DEFAULT_ORIGINS = [
   'http://127.0.0.1:5173',
   'http://localhost:4173',
   'http://127.0.0.1:4173',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
 ];
 /** Vercel preview deployments of the BOQ Flow project. */
 const PREVIEW_ORIGIN = /^https:\/\/boqv-2-[a-z0-9-]+\.vercel\.app$/;
@@ -60,6 +62,8 @@ export interface EmbedProduct {
   model?: string;
   code?: string;
   imageUrl?: string;
+  modelGlbUrl?: string;
+  modelGlbDimensionsM?: [number, number, number];
   /** Size in metres when BOQ Flow knows it (width, depth, height). */
   dims?: { w?: number; d?: number; h?: number };
   /** Structured furniture/joinery kind, subtype, role & shape passed from BOQ Flow. */
@@ -76,10 +80,28 @@ export interface EmbedProduct {
   typeIds?: string[];
 }
 
+export interface EmbedAuthAiSync {
+  token?: string;
+  provider?: {
+    providerType: 'gemini' | 'anthropic' | 'openrouter';
+    baseUrl?: string;
+    apiKey: string;
+    modelId?: string;
+  };
+}
+
+let ephemeralEmbedSync: EmbedAuthAiSync | null = null;
+export const getEphemeralEmbedSync = (): EmbedAuthAiSync | null => ephemeralEmbedSync;
+export function setEphemeralEmbedSync(next: EmbedAuthAiSync | null): void {
+  ephemeralEmbedSync = next;
+}
+
 export type ParentMessage =
   | { type: 'plan'; file: Blob; name: string }
   | { type: 'products'; items: EmbedProduct[] }
   | { type: 'artifacts'; requestId: string }
+  /** Ephemeral auth token + AI provider forwarded by parent BOQ Flow into memory only. */
+  | ({ type: 'auth-ai-sync' } & EmbedAuthAiSync)
   /** Open the photoreal render panel. */
   | { type: 'render' }
   /** Show where one product stands in the model (null: the whole model again). */
@@ -105,6 +127,12 @@ function productPicture(v: unknown): string | undefined {
 const metres = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v > 0.05 && v < 30 ? v : undefined;
 
+const glbDims = (v: unknown): [number, number, number] | undefined => {
+  if (!Array.isArray(v) || v.length !== 3) return undefined;
+  const nums = v.map(metres);
+  return nums.every((n): n is number => typeof n === 'number') ? [nums[0], nums[1], nums[2]] : undefined;
+};
+
 function parseProduct(v: unknown, i: number): EmbedProduct | null {
   if (!v || typeof v !== 'object') return null;
   const p = v as Record<string, unknown>;
@@ -112,6 +140,12 @@ function parseProduct(v: unknown, i: number): EmbedProduct | null {
   if (!description) return null;
   const qty = typeof p.qty === 'number' ? p.qty : Number(p.qty);
   const dims = p.dims && typeof p.dims === 'object' ? (p.dims as Record<string, unknown>) : null;
+  const glbUrlRaw = str(p.modelGlbUrl, 2000);
+  const modelGlbUrl = glbUrlRaw && /^https?:\/\//i.test(glbUrlRaw) ? glbUrlRaw : undefined;
+  const modelGlbDimensionsM = glbDims(p.modelGlbDimensionsM);
+  const typeIds = Array.isArray(p.typeIds)
+    ? p.typeIds.filter((t): t is string => typeof t === 'string' && TYPE_ID.test(t)).slice(0, 40)
+    : undefined;
   return {
     id: str(p.id, 100) ?? `item_${i + 1}`,
     description,
@@ -123,6 +157,8 @@ function parseProduct(v: unknown, i: number): EmbedProduct | null {
     model: str(p.model, 300),
     code: str(p.code ?? p.skuCode, 60),
     imageUrl: productPicture(p.imageUrl),
+    ...(modelGlbUrl ? { modelGlbUrl } : {}),
+    ...(modelGlbDimensionsM ? { modelGlbDimensionsM } : {}),
     dims: dims ? { w: metres(dims.w), d: metres(dims.d), h: metres(dims.h) } : undefined,
     designBuildKind: str(p.designBuildKind, 40),
     subtype: str(p.subtype, 40),
@@ -144,6 +180,7 @@ function parseProduct(v: unknown, i: number): EmbedProduct | null {
         }
       : {}),
     typeId: typeof p.typeId === 'string' && TYPE_ID.test(p.typeId) ? p.typeId : undefined,
+    ...(typeIds?.length ? { typeIds } : {}),
   };
 }
 
@@ -170,6 +207,27 @@ export function parseParentMessage(data: unknown): ParentMessage | null {
       return typeof m.requestId === 'string' && m.requestId.length > 0 && m.requestId.length <= 100
         ? { type: 'artifacts', requestId: m.requestId }
         : null;
+    case 'auth-ai-sync': {
+      const token = typeof m.token === 'string' && m.token.trim() && m.token.trim().length <= 4096 ? m.token.trim() : undefined;
+      let provider: EmbedAuthAiSync['provider'];
+      if (m.provider && typeof m.provider === 'object') {
+        const pr = m.provider as Record<string, unknown>;
+        const pType = pr.providerType === 'gemini' || pr.providerType === 'anthropic' || pr.providerType === 'openrouter'
+          ? pr.providerType
+          : undefined;
+        const apiKey = typeof pr.apiKey === 'string' && pr.apiKey.trim() && pr.apiKey.trim().length <= 512 ? pr.apiKey.trim() : undefined;
+        if (pType && apiKey) {
+          const baseUrlRaw = str(pr.baseUrl, 200);
+          provider = {
+            providerType: pType,
+            ...(baseUrlRaw && /^https:\/\//i.test(baseUrlRaw) ? { baseUrl: baseUrlRaw } : {}),
+            apiKey,
+            ...(str(pr.modelId, 120) ? { modelId: str(pr.modelId, 120) } : {}),
+          };
+        }
+      }
+      return token || provider ? { type: 'auth-ai-sync', ...(token ? { token } : {}), ...(provider ? { provider } : {}) } : null;
+    }
     case 'render':
       return { type: 'render' };
     case 'focus-product':
@@ -223,6 +281,8 @@ export interface EmbedHandlers {
   focusProduct?: (productId: string | null) => void;
   /** Show where the pieces of a drawn furniture type stand (null: the whole model). */
   focusType?: (typeId: string | null) => void;
+  /** Parent BOQ Flow forwarded an ephemeral session token and active AI provider into memory. */
+  authAiSync?: (sync: EmbedAuthAiSync) => void;
   /** The parent asks again whether we are there (for example after it re-opened its modal). */
   ping?: () => void;
 }
@@ -260,6 +320,14 @@ export function useEmbedBridge(enabled: boolean, handlers: EmbedHandlers) {
       if (msg.type === 'plan') h.plan(msg.file, msg.name);
       else if (msg.type === 'products') h.products?.(msg.items);
       else if (msg.type === 'artifacts') h.artifacts?.(msg.requestId);
+      else if (msg.type === 'auth-ai-sync') {
+        const next: EmbedAuthAiSync = {
+          ...(msg.token ? { token: msg.token } : {}),
+          ...(msg.provider ? { provider: msg.provider } : {}),
+        };
+        setEphemeralEmbedSync(next);
+        h.authAiSync?.(next);
+      }
       else if (msg.type === 'render') h.render?.();
       else if (msg.type === 'focus-product') h.focusProduct?.(msg.productId);
       else if (msg.type === 'focus-type') h.focusType?.(msg.typeId);

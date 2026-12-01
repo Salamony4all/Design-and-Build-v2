@@ -4144,10 +4144,10 @@ export default function Home() {
       auth.openSignIn('Sign in to match real products with BOQ Flow');
       return null;
     }
-    const { geminiKey } = await import('@/features/providers/browser-provider-store');
+    const { geminiKey, boqFlowAiHeaders } = await import('@/features/providers/browser-provider-store');
     const plan = String(DIAG.uploadedFileName ?? '');
     const prev = boqFlowRef.current?.plan === plan ? boqFlowRef.current : null;
-    return { current, rows, token, geminiKey: geminiKey(), plan, prev };
+    return { current, rows, token, geminiKey: geminiKey(), aiHeaders: boqFlowAiHeaders(), plan, prev };
   }, [currentStandaloneBoq]);
 
   const boqFlowFailed = useCallback(async (e: unknown) => {
@@ -4170,13 +4170,14 @@ export default function Home() {
     if (boqFlowState.busy) return;
     const run = await startBoqFlowRun();
     if (!run) return;
-    const { current, rows, token, geminiKey, plan, prev } = run;
+    const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
     setBoqFlowState((s) => ({ ...s, busy: 'budgets', done: 0, total: rows.length, error: null }));
     try {
       const byTier = await matchWithBoqFlow(rows, {
         brandsByTier,
         token,
         geminiKey,
+        aiHeaders,
         onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
       });
       const { resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
@@ -4209,12 +4210,13 @@ export default function Home() {
     if (boqFlowState.busy) return;
     const run = await startBoqFlowRun();
     if (!run) return;
-    const { current, rows, token, geminiKey, plan, prev } = run;
+    const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
     setBoqFlowState((s) => ({ ...s, busy: 've', done: 0, total: rows.length, error: null }));
     try {
       const matches = await valueEngineerWithBoqFlow(rows, choice, {
         token,
         geminiKey,
+        aiHeaders,
         onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
       });
       const declined = await keepFittingMatches(current.rows, matches);

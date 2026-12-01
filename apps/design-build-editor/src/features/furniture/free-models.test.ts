@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitFreeModel, pickFreeModel, scoreFreeModel, shapeOnlyGltf, type FreeModel } from './free-models';
+import { fitFreeModel, packShapeOnlyGlb, pickFreeModel, scoreFreeModel, shapeOnlyGltf, type FreeModel } from './free-models';
 
 const list = [
   { id: 'dining_table', name: 'Dining Table', categories: ['furniture', 'table'] },
@@ -41,5 +41,19 @@ describe('free models', () => {
     const chest: FreeModel = { ...m, id: 'drawer_cabinet', dimensionsM: [1.14, 1.88, 0.49] };
     const ped = fitFreeModel({ widthM: 0.42, depthM: 0.58, heightM: 0.6, angle: 0 }, chest);
     expect((ped.asset.dimensions as number[])[1]).toBeCloseTo(0.6, 2);
+  });
+  it('packs a valid self-contained GLB 2.0 binary with embedded BIN chunk and no external URI', () => {
+    const g = { asset: { version: '2.0' }, images: [{}], textures: [{}], samplers: [{}], materials: [{}], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }], buffers: [{ uri: 'x.bin', byteLength: 5 }] };
+    const glb = packShapeOnlyGlb(g, new Uint8Array([1, 2, 3, 4, 5]));
+    const view = new DataView(glb.buffer);
+    expect(view.getUint32(0, true)).toBe(0x46546C67); // glTF
+    expect(view.getUint32(4, true)).toBe(2);
+    expect(view.getUint32(8, true)).toBe(glb.byteLength);
+    const jsonLen = view.getUint32(12, true);
+    expect(view.getUint32(16, true)).toBe(0x4E4F534A); // JSON
+    const parsed = JSON.parse(new TextDecoder().decode(glb.slice(20, 20 + jsonLen)).trim());
+    expect(parsed.images).toBeUndefined();
+    expect(parsed.buffers).toEqual([{ byteLength: 5 }]);
+    expect(view.getUint32(20 + jsonLen + 4, true)).toBe(0x004E4942); // BIN\0
   });
 });

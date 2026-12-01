@@ -566,7 +566,10 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     const effArchLocked = archLocked || isArchitectural3DLockedPiece({ ...piece, subtype: effectiveSubtype });
     if (effArchLocked) meta.architecturalLock = true;
     const photo = !!product && !effArchLocked && hasProductPhoto(product.id);
-    const pascalMatch = !photo && !effArchLocked ? resolvePascalCatalogAsset(piece, product) : null;
+    const glbUrl = !photo && !effArchLocked && product?.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl)
+      ? product.modelGlbUrl
+      : undefined;
+    const pascalMatch = !photo && !glbUrl && !effArchLocked ? resolvePascalCatalogAsset(piece, product) : null;
     const materialPreset = inferMaterialPreset(product);
     const glassDoors = !!product && /\b(glass\s*door|smoked\s*glass|fluted\s*glass|vitrine)\b/i.test(product.description);
     const name = product ? productLabel(product) : (effectiveSubtype ? SUBTYPE_LABEL[effectiveSubtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
@@ -593,6 +596,34 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
       } catch {
         asset.name = name;
       }
+    } else if (glbUrl && product) {
+      const dimsM: [number, number, number] = product.modelGlbDimensionsM ?? [
+        Math.max(0.2, piece.widthM),
+        Math.max(0.2, heightM ?? 0.85),
+        Math.max(0.2, piece.depthM),
+      ];
+      const fitted = fitFreeModel(
+        { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
+        {
+          provider: 'Poly Haven',
+          id: product.id,
+          name,
+          license: 'CC0',
+          authors: [],
+          pageUrl: glbUrl,
+          src: glbUrl,
+          dimensionsM: dimsM,
+        },
+      );
+      asset = {
+        ...fitted.asset,
+        name,
+        ...(product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl) ? { thumbnail: product.imageUrl } : {}),
+      };
+      rotation = [0, fitted.rotationY, 0];
+      meta.modelSource = { provider: 'URL GLB', src: glbUrl };
+      delete meta.geometrySpec;
+      delete meta.catalogId;
     } else if (pascalMatch) {
       asset = { ...pascalMatch.asset, name };
       rotation = [0, pascalMatch.rotationY, 0];
@@ -637,6 +668,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
         brand: product.brand,
         model: product.model,
         imageUrl,
+        ...(product.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl) ? { modelGlbUrl: product.modelGlbUrl } : {}),
         tint,
         colour: colour?.name,
         photo,

@@ -12,6 +12,7 @@
 // are public values. Without them sign-in is hidden and the app works as before.
 
 import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { getEphemeralEmbedSync } from '../embed/embed-bridge';
 
 /** The user came back from a password-reset link and should choose a new password. */
 export const RECOVERY_EVENT = 'db:password-recovery';
@@ -75,13 +76,13 @@ export const currentUser = (): User | null => user;
 
 /** The signed-in user's access token, or null. BOQ Flow's API takes it (the two apps share accounts). */
 export async function accessToken(): Promise<string | null> {
-  if (!authConfigured()) return null;
+  if (!authConfigured()) return getEphemeralEmbedSync()?.token ?? null;
   try {
     const c = await authClient();
     const { data } = await c.auth.getSession();
-    return data?.session?.access_token ?? null;
+    return data?.session?.access_token ?? getEphemeralEmbedSync()?.token ?? null;
   } catch {
-    return null;
+    return getEphemeralEmbedSync()?.token ?? null;
   }
 }
 

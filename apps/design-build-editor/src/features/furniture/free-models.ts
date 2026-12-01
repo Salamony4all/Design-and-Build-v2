@@ -27,7 +27,10 @@ export const FREE_MODEL_TERMS: Record<string, string[]> = {
   'side-table': ['nightstand', 'side table', 'console'],
   'bedside-table': ['nightstand'],
   desk: ['office desk', 'desk'],
+  'l-desk': ['office desk', 'desk'],
+  workstation: ['office desk', 'desk'],
   cabinet: ['cabinet', 'commode'],
+  wardrobe: ['wardrobe', 'cabinet', 'commode'],
   credenza: ['console', 'commode', 'cabinet'],
   pedestal: ['drawer cabinet', 'drawer'],
   shelving: ['shelves', 'shelf'],
@@ -38,12 +41,14 @@ export const FREE_MODEL_TERMS: Record<string, string[]> = {
   chair: ['chair'],
   armchair: ['arm chair', 'armchair', 'lounge chair'],
   sofa: ['sofa'],
+  'l-sofa': ['sofa'],
+  plant: ['potted plant', 'plant'],
   'single-bed': ['bed'],
   'double-bed': ['bed'],
   'cooking-range': ['stove'],
 };
 
-const FURNITURE_CATS = new Set(['furniture', 'seating', 'table', 'shelves', 'bed', 'appliances', 'office']);
+const FURNITURE_CATS = new Set(['furniture', 'seating', 'table', 'shelves', 'bed', 'appliances', 'office', 'plants']);
 const words = (s: string) => s.toLowerCase().replace(/[_-]+/g, ' ').replace(/\d+/g, ' ').replace(/\s+/g, ' ').trim();
 
 /** Score of one model for a piece name; 0 when it is not a fit. */
@@ -90,6 +95,50 @@ export function shapeOnlyGltf(gltf: any, baseUrl: string): any {
   if (Array.isArray(out.extensionsUsed)) out.extensionsUsed = out.extensionsUsed.filter((e: string) => !/texture|material/i.test(e));
   if (Array.isArray(out.extensionsRequired)) out.extensionsRequired = out.extensionsRequired.filter((e: string) => !/texture|material/i.test(e));
   return out;
+}
+
+/**
+ * Self-contained GLB 2.0 binary packer (neutral matte finish + inline BIN buffer, no external URLs)
+ * so external 3D Viewers and CORS iframes load every furniture model from one `.glb` request.
+ */
+export function packShapeOnlyGlb(gltf: any, binBytes: Uint8Array): Uint8Array {
+  const out = { ...gltf };
+  delete out.images;
+  delete out.textures;
+  delete out.samplers;
+  out.asset = { version: '2.0', ...(out.asset && typeof out.asset === 'object' ? out.asset : {}) };
+  out.materials = [{ name: 'neutral', pbrMetallicRoughness: { baseColorFactor: [0.85, 0.83, 0.8, 1], metallicFactor: 0, roughnessFactor: 0.8 } }];
+  out.meshes = (gltf?.meshes ?? []).map((m: any) => ({ ...m, primitives: (m.primitives ?? []).map((p: any) => ({ ...p, material: 0 })) }));
+  out.buffers = [{ byteLength: binBytes.byteLength }];
+  if (Array.isArray(out.extensionsUsed)) out.extensionsUsed = out.extensionsUsed.filter((e: string) => !/texture|material/i.test(e));
+  if (Array.isArray(out.extensionsRequired)) out.extensionsRequired = out.extensionsRequired.filter((e: string) => !/texture|material/i.test(e));
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(out));
+  const jsonPad = (4 - (jsonBytes.byteLength % 4)) % 4;
+  const jsonChunkLen = jsonBytes.byteLength + jsonPad;
+  const binPad = (4 - (binBytes.byteLength % 4)) % 4;
+  const binChunkLen = binBytes.byteLength + binPad;
+  const totalLen = 12 + 8 + jsonChunkLen + 8 + binChunkLen;
+
+  const buf = new Uint8Array(totalLen);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, 0x46546C67, true); // 'glTF'
+  view.setUint32(4, 2, true);
+  view.setUint32(8, totalLen, true);
+
+  let offset = 12;
+  view.setUint32(offset, jsonChunkLen, true);
+  view.setUint32(offset + 4, 0x4E4F534A, true); // 'JSON'
+  offset += 8;
+  buf.set(jsonBytes, offset);
+  for (let i = 0; i < jsonPad; i++) buf[offset + jsonBytes.byteLength + i] = 0x20;
+  offset += jsonChunkLen;
+
+  view.setUint32(offset, binChunkLen, true);
+  view.setUint32(offset + 4, 0x004E4942, true); // 'BIN\0'
+  offset += 8;
+  buf.set(binBytes, offset);
+  return buf;
 }
 
 /** Pieces the built-in library has no model for; they look for a free one. */

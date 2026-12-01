@@ -304,7 +304,9 @@ describe('Value Engineered', () => {
     expect(veCategoryOf('Dining Chair, ~450 × 500 mm')).toBe('seating');
     expect(veCategoryOf('Bar Stool')).toBe('seating');
     expect(veCategoryOf('Planter, Ø 600 mm')).toBe('accessories');
-    expect(veCategoryOf('Double Bed, ~2000 × 1600 mm')).toBeNull();
+    expect(veCategoryOf('Double Bed, ~2000 × 1600 mm')).toBe('beds');
+    expect(veCategoryOf('King upholstered divan bed')).toBe('beds');
+    expect(veCategoryOf('Day bed lounge')).toBe('softSeating');
     expect(veCategoryOf('Wardrobe, ~890 × 600 mm')).toBeNull();
   });
 
@@ -321,6 +323,11 @@ describe('Value Engineered', () => {
     const perCategory = { mode: 'category' as const, categoryBrands: { softSeating: 'B&T Design', desking: '' } };
     expect(veRequest(sofa, perCategory)).toMatchObject({ path: '/api/ve-match', body: { brand: 'B&T Design', category: 'Soft Seating' }, chosen: true });
     expect(veRequest(bed, perCategory).path).toBe('/api/ve-match-auto');
+    expect(veRequest(bed, { mode: 'category', categoryBrands: { beds: 'Raha' } })).toMatchObject({
+      path: '/api/ve-match',
+      body: { brand: 'Raha', category: 'Beds & Bedroom' },
+      chosen: true,
+    });
     expect(veRequest(furniture('d', 'Dining Table'), perCategory).path).toBe('/api/ve-match-auto');
     // no brand given: auto detection
     expect(veRequest(sofa, { mode: 'brand', brand: '' }).path).toBe('/api/ve-match-auto');
@@ -414,5 +421,41 @@ describe('Value Engineered', () => {
 describe('netTotal', () => {
   it('adds the lines before VAT', () => {
     expect(netTotal([row('a', 'furniture', 'A', { qty: 3, rate: 10.1 }), row('b', 'furniture', 'B', { qty: 0.5, rate: 3 })])).toBe(31.8);
+  });
+  it('carries modelGlbUrl and custom aiHeaders across matchWithBoqFlow and furnishProducts', async () => {
+    const r = row('bed_1', 'furniture', 'Double Bed', { qty: 1, tagKeys: ['type:ft_bed1'] });
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+      const hdrs = init.headers as Record<string, string>;
+      expect(hdrs['x-ai-provider']).toBe('anthropic');
+      expect(hdrs['x-anthropic-api-key']).toBe('sk-ant-test');
+      return new Response(JSON.stringify({
+        results: {
+          bed_1: {
+            mid: {
+              status: 'success',
+              source: 'supabase-hybrid-batch',
+              product: {
+                brand: 'Raha',
+                model: 'Divan Bed Set',
+                imageUrl: 'https://cdn.example/bed.jpg',
+                modelGlbUrl: 'https://boqv-2.vercel.app/api/models/glb/bed.glb',
+                modelGlbDimensionsM: [1.9, 1.0, 2.1],
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    });
+    const byTier = await matchWithBoqFlow(
+      [{ id: 'bed_1', description: 'Double Bed', qty: 1, unit: 'Nos', scope: 'Furniture' }],
+      { tiers: ['mid'], token: 'tok', aiHeaders: { 'x-ai-provider': 'anthropic', 'x-anthropic-api-key': 'sk-ant-test' }, fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    const furnished = furnishProducts([r], byTier.get('mid')!, 'https://design-and-build-v2.vercel.app');
+    expect(furnished).toHaveLength(1);
+    expect(furnished[0]).toMatchObject({
+      modelGlbUrl: 'https://boqv-2.vercel.app/api/models/glb/bed.glb',
+      modelGlbDimensionsM: [1.9, 1.0, 2.1],
+      typeIds: ['ft_bed1'],
+    });
   });
 });
