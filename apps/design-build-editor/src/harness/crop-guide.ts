@@ -1,5 +1,5 @@
 // harness/crop-guide.ts
-// Client-only: rasterize the uploaded PDF's first page and crop it to the
+// Client-only: rasterize the selected PDF page and crop it to the
 // verified active building region (ROI) so the Guide image shows ONLY the
 // building footprint — not the full PDF page (title block, border, notes, etc).
 //
@@ -73,13 +73,13 @@ export async function cropGuideToRoi(
 }
 
 /**
- * Client-only: the first page of a PDF drawn as a PNG data URL, its long side at
+ * Client-only: a selected page of a PDF drawn as a PNG data URL, its long side at
  * most `maxEdgePx` (2x at most), on white. The AI reader's Guide for a PDF upload:
  * the model read the same page drawn as a picture on the server, and the Guide
  * needs browser-decodable raster bytes (never a raw PDF in a texture loader).
  * Undefined when the page cannot be drawn.
  */
-export async function renderPdfFirstPage(pdfBytes: Uint8Array, maxEdgePx = 3072): Promise<string | undefined> {
+export async function renderPdfFirstPage(pdfBytes: Uint8Array, maxEdgePx = 3072, pageNumber = 1): Promise<string | undefined> {
   try {
     const pdfjs = await import('pdfjs-dist');
     const workerUrl = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url);
@@ -87,7 +87,7 @@ export async function renderPdfFirstPage(pdfBytes: Uint8Array, maxEdgePx = 3072)
 
     const loadingTask = pdfjs.getDocument({ data: pdfBytes.slice() });
     const doc = await loadingTask.promise;
-    const page = await doc.getPage(1);
+    const page = await doc.getPage(pageNumber);
     const natural = page.getViewport({ scale: 1 });
     const scale = Math.min(2, maxEdgePx / Math.max(natural.width, natural.height, 1));
     const viewport = page.getViewport({ scale });

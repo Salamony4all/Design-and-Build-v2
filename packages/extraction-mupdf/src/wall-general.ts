@@ -354,72 +354,7 @@ export function detectWallsGeneral(
   }
   const cand = strips.filter((s) => !ladder.has(s));
 
-  // ---- 4. seeds
-  let Lpoche = 0, Ledge = 0;
-  const Lpen = new Map<number, number>();
-  const penKey = (p: number) => Math.round(p * 10) / 10;
-  for (const s of cand) {
-    if (s.cls === 'poche') Lpoche += len(s);
-    else if (s.cls === 'edge') Ledge += len(s);
-    else Lpen.set(penKey(s.pen), (Lpen.get(penKey(s.pen)) ?? 0) + len(s));
-  }
-  let totPen = 0;
-  for (const v of Lpen.values()) totPen += v;
-  let wMax = 0;
-  for (const [p, v] of Lpen) if (v >= 0.05 * totPen && p > wMax) wMax = p;
-  if (wMax <= 0) wMax = 1;
-  const penScore = new Map<string, number>();
-  for (const [p, v] of Lpen) penScore.set(`pen:${p}`, v * Math.min(1, p / wMax));
-  if (Ledge) penScore.set('edge', Ledge);
-  let bestPen = 0;
-  for (const v of penScore.values()) bestPen = Math.max(bestPen, v);
-  // A sheet may mix drafting styles (poche masonry beside hollow stud walls), so no
-  // class excludes another: poche bands always seed, and every pen (or fill-edge)
-  // class seeds when it carries at least half the evidence of the strongest class.
-  const ref = Math.max(bestPen, Lpoche);
-  const pocheMode = Lpoche > 0 && Lpoche >= 0.25 * bestPen;
-  const seedPens: number[] = [];
-  let edgeSeed = false;
-  for (const [k, v] of penScore) {
-    if (v < 0.5 * ref) continue;
-    if (k === 'edge') edgeSeed = true; else seedPens.push(Number(k.slice(4)));
-  }
-  const inSeedClass = (s: Strip) =>
-    s.cls === 'poche' ? true : s.cls === 'edge' ? edgeSeed : seedPens.includes(penKey(s.pen));
-  // recurring thicknesses within the seed class (10 mm bins, neighbours pooled)
-  const thk = new Map<number, number>();
-  const tBin = (s: Strip) => Math.round((s.t * S) / 10);
-  let thkTotal = 0;
-  for (const s of cand) if (inSeedClass(s)) { thk.set(tBin(s), (thk.get(tBin(s)) ?? 0) + len(s)); thkTotal += len(s); }
-  const good = new Set<number>();
-  for (const b of thk.keys()) {
-    if ((thk.get(b) ?? 0) + (thk.get(b - 1) ?? 0) + (thk.get(b + 1) ?? 0) >= 0.06 * thkTotal) good.add(b);
-  }
-  for (const s of cand) s.seed = inSeedClass(s) && (s.cls === 'poche' || good.has(tBin(s)));
-  let maxGood = 0;
-  for (const b of good) maxGood = Math.max(maxGood, b);
-  const tCap = good.size ? (1.6 * maxGood * 10) / S : tMax;
-  const growPen = seedPens.length ? 0.5 * Math.min(...seedPens) : 0.6 * wMax;
-  if (diag) {
-    diag.dirs = dirs;
-    diag.strips = strips.length;
-    diag.ladders = ladder.size;
-    diag.pocheM = Math.round((Lpoche * S) / 1000);
-    diag.edgeM = Math.round((Ledge * S) / 1000);
-    diag.penM = [...Lpen].map(([p, v]) => [p, Math.round((v * S) / 1000)]);
-    diag.pocheMode = pocheMode;
-    diag.seedPens = seedPens;
-    diag.edgeSeed = edgeSeed;
-    diag.goodThicknessMm = [...good].sort((a, b) => a - b).map((b) => b * 10);
-  }
-  const mayJoin = (s: Strip) => {
-    if (s.cls === 'poche') return true;
-    if (s.t > tCap) return false;
-    if (s.cls === 'edge') return edgeSeed || pocheMode;
-    return s.pen >= growPen;
-  };
-
-  // ---- 5. junction graph
+  // ---- 4. junction graph
   const doorMax = o.maxOpeningMm / S;
   const cell = Math.max(40, 3000 / S);
   const grid = new Map<string, number[]>();
@@ -586,6 +521,95 @@ export function detectWallsGeneral(
       if (!carriesDoor) for (const i of comp) excluded.add(i);
     }
   }
+
+  // ---- 5. seeds
+  const penKey = (p: number) => Math.round(p * 10) / 10;
+  // A pen that draws little but the sheet border is not a wall pen. The border is often the
+  // heaviest pen on the sheet, and its long bands would set the measure every other pen is
+  // judged by, so walls drawn in a lighter pen would never seed. A pen is left out of that
+  // choice when the frame found above holds 90% or more of the length it draws; a pen that
+  // also draws walls counts as before.
+  const borderPens = new Set<number>();
+  const framePenShare: Array<[number, number]> = [];
+  if (excluded.size) {
+    const drawn = new Map<number, number>(), onFrame = new Map<number, number>();
+    cand.forEach((s, i) => {
+      if (s.cls !== 'pen') return;
+      const k = penKey(s.pen);
+      drawn.set(k, (drawn.get(k) ?? 0) + len(s));
+      if (excluded.has(i)) onFrame.set(k, (onFrame.get(k) ?? 0) + len(s));
+    });
+    for (const [k, v] of onFrame) {
+      const share = v / drawn.get(k)!;
+      framePenShare.push([k, Math.round(share * 1000) / 1000]);
+      if (share >= 0.9) borderPens.add(k);
+    }
+  }
+  let Lpoche = 0, Ledge = 0;
+  const Lpen = new Map<number, number>();
+  for (const s of cand) {
+    if (s.cls === 'poche') Lpoche += len(s);
+    else if (s.cls === 'edge') Ledge += len(s);
+    else if (!borderPens.has(penKey(s.pen))) Lpen.set(penKey(s.pen), (Lpen.get(penKey(s.pen)) ?? 0) + len(s));
+  }
+  let totPen = 0;
+  for (const v of Lpen.values()) totPen += v;
+  let wMax = 0;
+  for (const [p, v] of Lpen) if (v >= 0.05 * totPen && p > wMax) wMax = p;
+  if (wMax <= 0) wMax = 1;
+  const penScore = new Map<string, number>();
+  for (const [p, v] of Lpen) penScore.set(`pen:${p}`, v * Math.min(1, p / wMax));
+  if (Ledge) penScore.set('edge', Ledge);
+  let bestPen = 0;
+  for (const v of penScore.values()) bestPen = Math.max(bestPen, v);
+  // A sheet may mix drafting styles (poche masonry beside hollow stud walls), so no
+  // class excludes another: poche bands always seed, and every pen (or fill-edge)
+  // class seeds when it carries at least half the evidence of the strongest class.
+  const ref = Math.max(bestPen, Lpoche);
+  const pocheMode = Lpoche > 0 && Lpoche >= 0.25 * bestPen;
+  const seedPens: number[] = [];
+  let edgeSeed = false;
+  for (const [k, v] of penScore) {
+    if (v < 0.5 * ref) continue;
+    if (k === 'edge') edgeSeed = true; else seedPens.push(Number(k.slice(4)));
+  }
+  const inSeedClass = (s: Strip) =>
+    s.cls === 'poche' ? true : s.cls === 'edge' ? edgeSeed : seedPens.includes(penKey(s.pen));
+  // recurring thicknesses within the seed class (10 mm bins, neighbours pooled)
+  const thk = new Map<number, number>();
+  const tBin = (s: Strip) => Math.round((s.t * S) / 10);
+  let thkTotal = 0;
+  for (const s of cand) if (inSeedClass(s)) { thk.set(tBin(s), (thk.get(tBin(s)) ?? 0) + len(s)); thkTotal += len(s); }
+  const good = new Set<number>();
+  for (const b of thk.keys()) {
+    if ((thk.get(b) ?? 0) + (thk.get(b - 1) ?? 0) + (thk.get(b + 1) ?? 0) >= 0.06 * thkTotal) good.add(b);
+  }
+  for (const s of cand) s.seed = inSeedClass(s) && (s.cls === 'poche' || good.has(tBin(s)));
+  let maxGood = 0;
+  for (const b of good) maxGood = Math.max(maxGood, b);
+  const tCap = good.size ? (1.6 * maxGood * 10) / S : tMax;
+  const growPen = seedPens.length ? 0.5 * Math.min(...seedPens) : 0.6 * wMax;
+  if (diag) {
+    diag.dirs = dirs;
+    diag.strips = strips.length;
+    diag.ladders = ladder.size;
+    diag.pocheM = Math.round((Lpoche * S) / 1000);
+    diag.edgeM = Math.round((Ledge * S) / 1000);
+    diag.penM = [...Lpen].map(([p, v]) => [p, Math.round((v * S) / 1000)]);
+    diag.pocheMode = pocheMode;
+    diag.seedPens = seedPens;
+    diag.edgeSeed = edgeSeed;
+    diag.goodThicknessMm = [...good].sort((a, b) => a - b).map((b) => b * 10);
+    diag.framePenShare = framePenShare;
+    diag.borderPens = [...borderPens];
+  }
+  const mayJoin = (s: Strip) => {
+    if (s.cls === 'poche') return true;
+    if (s.t > tCap) return false;
+    if (s.cls === 'edge') return edgeSeed || pocheMode;
+    return s.pen >= growPen;
+  };
+
   const acc = new Set<number>();
   cand.forEach((s, i) => { if (s.seed && !excluded.has(i)) acc.add(i); });
   const front = [...acc];

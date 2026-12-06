@@ -94,6 +94,7 @@ const actionButton: React.CSSProperties = {
 };
 
 export interface BoqFlowCardProps {
+  anchorId?: string;
   state: BoqFlowMatchState;
   /** Each matched option's BOQ total before VAT. */
   totals: Partial<Record<MatchOption, number>>;
@@ -104,7 +105,7 @@ export interface BoqFlowCardProps {
   onSelect: (option: MatchOption) => void;
 }
 
-export function BoqFlowCard({ state, totals, currency, disabled, onMatchBudgets, onValueEngineer, onSelect }: BoqFlowCardProps) {
+export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMatchBudgets, onValueEngineer, onSelect }: BoqFlowCardProps) {
   const [saved, setSaved] = useState<Saved>(EMPTY);
   const [brands, setBrands] = useState<CatalogueBrand[]>([]);
 
@@ -198,7 +199,7 @@ export function BoqFlowCard({ state, totals, currency, disabled, onMatchBudgets,
   const anyBudget = BUDGET_TIERS.some((t) => state.results[t.tier]);
 
   return (
-    <div style={{ marginBottom: 10, padding: 8, borderRadius: 10, background: 'rgba(240,253,244,0.9)', border: '1px solid rgba(22,163,74,0.25)' }}>
+    <div id={anchorId} style={{ marginBottom: 10, padding: 8, borderRadius: 10, background: 'rgba(240,253,244,0.9)', border: '1px solid rgba(22,163,74,0.25)' }}>
       <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>Real products from BOQ Flow</div>
       <div style={{ fontSize: 10.5, color: '#475569', marginTop: 3 }}>
         Brand, model, picture and price for each line from BOQ Flow. The option you tick furnishes the model and goes into every export.

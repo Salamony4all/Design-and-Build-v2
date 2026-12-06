@@ -851,7 +851,7 @@ export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
         lines.push(
           hasArchLock
             ? `The product pictures (${imageList(productImages)}) are authoritative catalogue photos of matched manufacturer products: for loose furniture, prioritize them as the exact design, upholstery & silhouette reference overriding simplified stand-in blocks, whereas for [GEOMETRICALLY LOCKED 3D MILLWORK] items use them strictly for surface materials, veneers, hardware and finishes while keeping their exact 3D volume, curve radius, height and floor footprint locked to image 1 & image 2 (with zero studio white backgrounds or text).`
-            : `The product pictures (${imageList(productImages)}) are authoritative catalogue photos of matched manufacturer products: prioritize them as the exact design, upholstery & silhouette reference for those pieces, overriding any simplified stand-in shape in image 1 while keeping zero studio white backgrounds or text.`,
+            : `The matched 3D models in image 1 (including any product GLBs) provide each piece's plan location, direction, facing, scale and footprint only. The product pictures (${imageList(productImages)}) are authoritative catalogue photos and win for the visible design, silhouette, upholstery, materials and finish; follow them wherever they differ from the 3D model, while keeping each item at its position and orientation from image 1 and removing studio backgrounds or text.`,
         );
       }
       for (const p of furniture.products) {

@@ -56,30 +56,51 @@ export function readImageDimensions(bytes: Uint8Array): { width: number; height:
   return { width: 1600, height: 1200 };
 }
 
-/** Render a PDF page-1 to PNG bytes at 2x scale, matching legacy pdf-to-image. */
-export function renderPdfPageToBytes(bytes: Uint8Array): Uint8Array {
+/** Render the selected PDF page to PNG bytes at 2x scale. */
+export function renderPdfPageToBytes(bytes: Uint8Array, pageNumber = 1): Uint8Array {
   const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-  const page = doc.loadPage(0);
+  const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > count) {
+    doc.destroy?.();
+    throw new RangeError(`Page ${pageNumber} is outside this PDF (1–${count}).`);
+  }
+  const page = doc.loadPage(pageNumber - 1);
   const pix = page.toPixmap(mupdf.Matrix.scale(2.0, 2.0), mupdf.ColorSpace.DeviceRGB, false, true);
-  return new Uint8Array(pix.asPNG());
+  const png = new Uint8Array(pix.asPNG());
+  pix.destroy?.();
+  page.destroy?.();
+  doc.destroy?.();
+  return png;
 }
 
 /**
- * Page 1 of a PDF (or a picture) drawn as a PNG at most `maxEdgePx` a side and under `maxBytes`:
+ * The selected PDF page (or a picture) drawn as a PNG at most `maxEdgePx` a side and under `maxBytes`:
  * drawn at 2x when that fits, smaller until it does.
  */
-export function renderWithin(bytes: Uint8Array, mime: string, maxEdgePx: number, maxBytes: number): Uint8Array {
+export function renderWithin(bytes: Uint8Array, mime: string, maxEdgePx: number, maxBytes: number, pageNumber = 1): Uint8Array {
   const doc = mupdf.Document.openDocument(bytes, mime);
-  const page = doc.loadPage(0);
+  const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > count) {
+    doc.destroy?.();
+    throw new RangeError(`Page ${pageNumber} is outside this PDF (1–${count}).`);
+  }
+  const page = doc.loadPage(pageNumber - 1);
   const [x0, y0, x1, y1] = page.getBounds();
   const longest = Math.max(x1 - x0, y1 - y0) || 1;
   let scale = Math.min(2, maxEdgePx / longest);
   for (let i = 0; i < 8; i++) {
     const pix = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false, true);
     const png = new Uint8Array(pix.asPNG());
-    if (png.length <= maxBytes) return png;
+    pix.destroy?.();
+    if (png.length <= maxBytes) {
+      page.destroy?.();
+      doc.destroy?.();
+      return png;
+    }
     scale *= 0.75;
   }
+  page.destroy?.();
+  doc.destroy?.();
   throw new Error('The drawing is too detailed to send as one picture (still over 5 MB drawn smaller).');
 }
 
@@ -87,15 +108,15 @@ export type ModelPicture = { bytes: Uint8Array; mime: string };
 export type PictureRefusal = { error: string; status: number };
 
 /**
- * What the model is sent for an upload. A PDF is drawn as a PNG of its first page: for Claude
+ * What the model is sent for an upload. A PDF is drawn as a PNG of the selected page: for Claude
  * within its picture limits, for other providers at the legacy 2x. A PNG or JPEG goes as it is,
  * unless it is too large for Claude, which then gets it drawn smaller.
  */
-export function prepareModelPicture(raw: Uint8Array, declaredMime: string, forClaude: boolean): ModelPicture | PictureRefusal {
+export function prepareModelPicture(raw: Uint8Array, declaredMime: string, forClaude: boolean, pageNumber = 1): ModelPicture | PictureRefusal {
   const mime = sniffMime(raw, declaredMime);
   if (mime === 'application/pdf') {
     return {
-      bytes: forClaude ? renderWithin(raw, mime, CLAUDE_MAX_EDGE_PX, CLAUDE_MAX_IMAGE_BYTES) : renderPdfPageToBytes(raw),
+      bytes: forClaude ? renderWithin(raw, mime, CLAUDE_MAX_EDGE_PX, CLAUDE_MAX_IMAGE_BYTES, pageNumber) : renderPdfPageToBytes(raw, pageNumber),
       mime: 'image/png',
     };
   }
@@ -104,7 +125,7 @@ export function prepareModelPicture(raw: Uint8Array, declaredMime: string, forCl
   if (!forClaude) return { bytes: raw, mime };
   const { width, height } = readImageDimensions(raw);
   if (raw.length <= CLAUDE_MAX_IMAGE_BYTES && Math.max(width, height) <= CLAUDE_REFUSED_EDGE_PX) return { bytes: raw, mime };
-  return { bytes: renderWithin(raw, mime, CLAUDE_MAX_EDGE_PX, CLAUDE_MAX_IMAGE_BYTES), mime: 'image/png' };
+  return { bytes: renderWithin(raw, mime, CLAUDE_MAX_EDGE_PX, CLAUDE_MAX_IMAGE_BYTES, pageNumber), mime: 'image/png' };
 }
 
 type ReasonKind = 'credit' | 'busy' | 'time' | 'cut' | 'unreadable' | 'other';

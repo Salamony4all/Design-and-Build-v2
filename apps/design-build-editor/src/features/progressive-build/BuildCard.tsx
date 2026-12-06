@@ -6,7 +6,7 @@
 
 'use client';
 import React from 'react';
-import { Check, ChevronDown, Download, Loader2, Sparkles, X, AlertTriangle } from 'lucide-react';
+import { Check, ChevronDown, Download, Loader2, Sparkles, X, AlertTriangle, ShoppingCart } from 'lucide-react';
 
 export type BuildStepState = 'pending' | 'active' | 'done' | 'review' | 'failed';
 
@@ -40,6 +40,7 @@ export interface BuildCardProps {
   onCancel?: () => void;
   onRender?: () => void;
   onExport?: () => void;
+  onMatchProducts?: () => void;
   onClose?: () => void;
   /** Extra content under the steps (review list). */
   children?: React.ReactNode;
@@ -128,6 +129,11 @@ export function BuildCard(props: BuildCardProps) {
               </button>
             )}
           </div>
+        )}
+        {props.onMatchProducts && (
+          <button type="button" className="db-bc__match" onClick={props.onMatchProducts}>
+            <ShoppingCart size={14} aria-hidden /> Match real products &amp; prices
+          </button>
         )}
         {props.onExport && (
           <p className="db-bc__suite">

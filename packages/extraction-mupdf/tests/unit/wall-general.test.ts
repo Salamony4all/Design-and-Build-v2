@@ -195,3 +195,65 @@ describe('general wall detector', () => {
     expect(shared.every((w) => !w.windows?.length)).toBe(true);
   });
 });
+
+// An A1 sheet at 1:200 (70.56 mm per pt) framed by a heavy double-line border (0.57 pt), with
+// a 30 m x 20 m floor drawn in a lighter pen: 250 mm outer walls and two 100 mm partitions.
+describe('general wall detector and the sheet border', () => {
+  const S2 = 70.5556;
+  const m2 = (v: number) => v / S2;
+  const framedSheet = (wallPen: number) => {
+    const v: any[] = [];
+    const rect = (x0: number, y0: number, x1: number, y1: number, w: number) => {
+      v.push(stroke([{ x: x0, y: y0 }, { x: x1, y: y0 }], w), stroke([{ x: x1, y: y0 }, { x: x1, y: y1 }], w));
+      v.push(stroke([{ x: x1, y: y1 }, { x: x0, y: y1 }], w), stroke([{ x: x0, y: y1 }, { x: x0, y: y0 }], w));
+    };
+    // the border: two frames 400 mm apart around the sheet
+    const b = m2(400);
+    rect(12, 12, 1179, 830, 0.57);
+    rect(12 + b, 12 + b, 1179 - b, 830 - b, 0.57);
+    // the floor
+    const o = { x: 300, y: 300 }, W = m2(30000), H = m2(20000), t = m2(250), p = m2(100);
+    rect(o.x, o.y, o.x + W, o.y + H, wallPen);
+    rect(o.x + t, o.y + t, o.x + W - t, o.y + H - t, wallPen);
+    for (const x of [m2(10000), m2(20000)]) {
+      v.push(stroke([{ x: o.x + x, y: o.y + t }, { x: o.x + x, y: o.y + H - t }], wallPen));
+      v.push(stroke([{ x: o.x + x + p, y: o.y + t }, { x: o.x + x + p, y: o.y + H - t }], wallPen));
+    }
+    return { vectors: v, o, W, H, t };
+  };
+  const read = (vectors: any[]) => {
+    const segs = collectSegments(vectors as any);
+    const diag: Record<string, any> = {};
+    const walls = detectWallsGeneral(segs, S2, undefined, {}, diag);
+    return { walls, diag };
+  };
+
+  it('finds walls drawn in a lighter pen than a heavy border', () => {
+    const { vectors, o, W, H, t } = framedSheet(0.15);
+    const { walls, diag } = read(vectors);
+    // the border pen is set aside, so the wall pen is measured on its own
+    expect(diag.borderPens).toEqual([0.6]);
+    // the four outer walls and the two partitions, all inside the floor
+    expect(walls.length).toBe(6);
+    for (const w of walls) {
+      for (const q of [w.a, w.b]) {
+        expect(q.x).toBeGreaterThan(o.x - 1);
+        expect(q.x).toBeLessThan(o.x + W + 1);
+        expect(q.y).toBeGreaterThan(o.y - 1);
+        expect(q.y).toBeLessThan(o.y + H + 1);
+      }
+    }
+    const outer = walls.filter((w) => Math.abs(w.thickness - t) < 0.3);
+    const partitions = walls.filter((w) => Math.abs(w.thickness * S2 - 100) < 15);
+    expect(outer).toHaveLength(4);
+    expect(partitions).toHaveLength(2);
+  });
+
+  it('keeps counting a border pen that draws the walls too', () => {
+    const { vectors } = framedSheet(0.57);
+    const { walls, diag } = read(vectors);
+    expect(diag.borderPens).toEqual([]);
+    expect(diag.framePenShare[0][1]).toBeLessThan(0.9);
+    expect(walls.length).toBe(6);
+  });
+});

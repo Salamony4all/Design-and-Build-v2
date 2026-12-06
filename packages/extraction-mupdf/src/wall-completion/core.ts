@@ -46,6 +46,41 @@ export interface WallCompletionInput {
   scaleMmPerPt: number;
   sourceHash: string;
   config?: Partial<WallCompletionConfig>;
+  /** How much face pairing may do on this drawing (FACE_PAIR_LIMITS when left out). */
+  facePairLimits?: FacePairLimits;
+}
+
+/**
+ * How much face pairing may do on one drawing.
+ *
+ * A sheet whose furniture is drawn as a hundred thousand paths of one-point strokes gave
+ * face pairing tens of millions of "pairs": after minutes of work, with the server busy
+ * throughout, it stopped on "Set maximum size exceeded" and the read lost its completion
+ * walls. The busiest test drawings look at 3.3 million segment pairs (a house set at 1/4")
+ * and keep 191,000 face pairs (the FBO lounge). Past either limit below, a drawing counts
+ * as too dense for face pairing: none of its face pairs are used, and the endpoint bridges
+ * are still made. Same drawing, same outcome: the limits count work, not time.
+ */
+export interface FacePairLimits {
+  /** Segment pairs looked at. */
+  maxTests: number;
+  /** Face pairs kept. */
+  maxPairs: number;
+}
+
+export const FACE_PAIR_LIMITS: FacePairLimits = { maxTests: 30_000_000, maxPairs: 500_000 };
+
+/** detectPairedFaces went past its limits: the drawing is too dense for face pairing. */
+export class FacePairLimitError extends Error {
+  /** Segment pairs looked at, and face pairs kept, when it stopped. */
+  readonly tested: number;
+  readonly kept: number;
+  constructor(tested: number, kept: number, limits: FacePairLimits) {
+    super(`Face pairing stopped after ${tested} segment pairs and ${kept} face pairs (limits ${limits.maxTests} and ${limits.maxPairs}).`);
+    this.name = 'FacePairLimitError';
+    this.tested = tested;
+    this.kept = kept;
+  }
 }
 
 /** §4 — register geometry already owned by trusted extractors. */
@@ -55,10 +90,14 @@ export function buildSourceOwnershipRegistry(input: WallCompletionInput): Source
   const doorClaimIds = input.acceptedDoors.map((o) => o.openingId);
   const annotationClaimIds = (input.annotations ?? []).map((o) => o.openingId);
   const claimed = new Set<string>([
-    ...trustedWallClaimIds, ...windowClaimIds, ...doorClaimIds, ...annotationClaimIds,
+    ...trustedWallClaimIds, ...input.claimedSourceIds, ...windowClaimIds, ...doorClaimIds, ...annotationClaimIds,
   ]);
   const allSegs = input.capturedLines;
-  const remaining = allSegs.filter((s) => !claimed.has(s.id));
+  const remaining = allSegs.filter((s) =>
+    !claimed.has(s.id) &&
+    !(s.sourceOperationId && claimed.has(s.sourceOperationId)) &&
+    !(s.sourceSubpathIds ?? []).some((id) => claimed.has(id)),
+  );
   const seen = new Set<string>();
   const duplicate: string[] = [];
   for (const s of allSegs) { if (seen.has(s.id)) duplicate.push(s.id); else seen.add(s.id); }
@@ -88,12 +127,14 @@ export function buildSourceOwnershipRegistry(input: WallCompletionInput): Source
  *    is asked once per segment, not once per pair it appears in.
  * The pairs, their order and every value in them are the same as when each pair was
  * worked out on its own (tests/unit/wall-completion-pairs.test.ts holds that version).
+ * Throws a FacePairLimitError on a drawing past `limits` (see FACE_PAIR_LIMITS).
  */
 export function detectPairedFaces(
   unclaimed: RawSegment[],
   cfg: WallCompletionConfig,
   protectedOpenings: ProtectedOpening[],
   existingWalls: AcceptedWall[],
+  limits: FacePairLimits = FACE_PAIR_LIMITS,
 ): FacePair[] {
   const cell = cfg.cellSizeM;
   const n = unclaimed.length;
@@ -135,6 +176,7 @@ export function detectPairedFaces(
 
   const pairs: FacePair[] = [];
   const seenPairs = new Set<string>();
+  let tested = 0;
   for (let i = 0; i < n; i++) {
     if (lengths[i] < cfg.minFaceLengthM) continue;
     const s = unclaimed[i];
@@ -145,6 +187,8 @@ export function detectPairedFaces(
       const arr = grid.get(`${cx + dx}:${cy + dy}`);
       if (!arr) continue;
       for (const j of arr) {
+        if (tested >= limits.maxTests) throw new FacePairLimitError(tested, pairs.length, limits);
+        tested++;
         const t = unclaimed[j];
         if (t.id <= s.id) continue; // dedupe unordered pairs deterministically
         const ds = dirOf(i), dt = dirOf(j);
@@ -204,6 +248,7 @@ export function detectPairedFaces(
           nearbyDoorEvidence: nearDoor, nearbyWindowEvidence: nearWin,
           candidateClassification: classification, confidence: Math.min(1, confidence),
         });
+        if (pairs.length > limits.maxPairs) throw new FacePairLimitError(tested, pairs.length, limits);
       }
     }
   }
@@ -325,39 +370,75 @@ export function deriveCompletionWall(pair: FacePair, cfg: WallCompletionConfig):
 }
 
 /**
- * §13 — collapse collinear/overlapping completion-wall centreline candidates that
- * occupy the same location (the paired-face detector emits one candidate per
- * source segment-ID pair, so parallel double-line faces produce 8+ duplicates at
- * a single gap). Two candidates are duplicates when their centreline endpoints are
- * both within `dupTolM` (or their midpoints coincide and they are near-parallel with
- * substantial overlap). Keeps the highest-confidence / longest representative.
+ * §13 — collapse overlapping face-pair candidates for one physical wall. Candidates
+ * are compared through a local midpoint grid and a source-face index, so fragmented
+ * pairs can match even when their midpoints are far apart. A duplicate must be nearly
+ * parallel, within 12 cm of the same centreline, and overlap for most of the shorter
+ * segment. Accepted, longer candidates take priority; returned walls keep input order.
  */
-function dedupeCompletionWalls(walls: CompletionWall[], cfg: WallCompletionConfig): CompletionWall[] {
-  const dupTolM = 0.6;
-  const kept: CompletionWall[] = [];
+export function dedupeCompletionWalls(walls: CompletionWall[], cfg: WallCompletionConfig): CompletionWall[] {
+  const dupTolM = Math.min(0.12, cfg.maxSeparationM * 0.4);
+  const prioritized = walls.map((wall, index) => ({ wall, index })).sort((a, b) =>
+    Number(b.wall.verdict === 'ACCEPT') - Number(a.wall.verdict === 'ACCEPT') ||
+    b.wall.lengthM - a.wall.lengthM || a.index - b.index,
+  );
+  const exhaustiveComparison = prioritized.length <= 4_096;
+  const kept: typeof prioritized = [];
+  const byFaceSource = new Map<string, number[]>();
   const mid = (w: CompletionWall) => ({
     x: (w.centrelineStartProjectM.x + w.centrelineEndProjectM.x) / 2,
     y: (w.centrelineStartProjectM.y + w.centrelineEndProjectM.y) / 2,
   });
-  for (const w of walls) {
+  const isDupOf = (a: CompletionWall, b: CompletionWall) => {
+    const aStart = a.centrelineStartProjectM, aEnd = a.centrelineEndProjectM;
+    const bStart = b.centrelineStartProjectM, bEnd = b.centrelineEndProjectM;
+    const aVec = sub(aEnd, aStart), bVec = sub(bEnd, bStart);
+    const aLength = len(aVec), bLength = len(bVec);
+    if (!(aLength > 0) || !(bLength > 0)) return false;
+    const aDir = scale(aVec, 1 / aLength), bDir = scale(bVec, 1 / bLength);
+    if (Math.abs(dot(aDir, bDir)) <= 0.98) return false;
+    const bMid = mid(b);
+    const offset = Math.abs((bMid.x - aStart.x) * aDir.y - (bMid.y - aStart.y) * aDir.x);
+    if (offset > dupTolM) return false;
+    const b0 = dot(sub(bStart, aStart), aDir), b1 = dot(sub(bEnd, aStart), aDir);
+    const overlap = Math.max(0, Math.min(aLength, Math.max(b0, b1)) - Math.max(0, Math.min(b0, b1)));
+    return overlap / Math.min(aLength, bLength) >= cfg.maxOverlapRatio;
+  };
+  // Nearby centres use the grid; overlapping fragments with a shared face also
+  // compare by that source ID, even when their midpoints sit in distant cells.
+  const cells = new Map<string, number[]>();
+  for (const candidate of prioritized) {
+    const w = candidate.wall;
     const wm = mid(w);
-    const wDir = norm(sub(w.centrelineEndProjectM, w.centrelineStartProjectM));
-    const isDup = kept.some((k) => {
-      const km = mid(k);
-      const sameSpot = dist(wm, km) < dupTolM;
-      if (!sameSpot) return false;
-      const kDir = norm(sub(k.centrelineEndProjectM, k.centrelineStartProjectM));
-      const parallel = Math.abs(dot(wDir, kDir)) > 0.98;
-      const endNear =
-        (dist(w.centrelineStartProjectM, k.centrelineStartProjectM) < dupTolM &&
-          dist(w.centrelineEndProjectM, k.centrelineEndProjectM) < dupTolM) ||
-        (dist(w.centrelineStartProjectM, k.centrelineEndProjectM) < dupTolM &&
-          dist(w.centrelineEndProjectM, k.centrelineStartProjectM) < dupTolM);
-      return parallel && endNear;
-    });
-    if (!isDup) kept.push(w);
+    const finite = Number.isFinite(wm.x) && Number.isFinite(wm.y);
+    const possible = new Set<number>();
+    if (exhaustiveComparison) {
+      for (let index = 0; index < kept.length; index++) possible.add(index);
+    } else if (finite) {
+      const cx = Math.floor(wm.x / dupTolM);
+      const cy = Math.floor(wm.y / dupTolM);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        for (const index of cells.get(`${cx + dx}:${cy + dy}`) ?? []) possible.add(index);
+      }
+    }
+    for (const sourceId of [w.faceA, w.faceB]) {
+      for (const index of byFaceSource.get(sourceId) ?? []) possible.add(index);
+    }
+    if ([...possible].some((index) => isDupOf(w, kept[index]!.wall))) continue;
+    const index = kept.push(candidate) - 1;
+    if (finite) {
+      const key = `${Math.floor(wm.x / dupTolM)}:${Math.floor(wm.y / dupTolM)}`;
+      const list = cells.get(key);
+      if (list) list.push(index);
+      else cells.set(key, [index]);
+    }
+    for (const sourceId of new Set([w.faceA, w.faceB])) {
+      const list = byFaceSource.get(sourceId);
+      if (list) list.push(index);
+      else byFaceSource.set(sourceId, [index]);
+    }
   }
-  return kept;
+  return kept.sort((a, b) => a.index - b.index).map(({ wall }) => wall);
 }
 
 /** Point-to-segment distance (plain, no RawSegment wrapper). */
@@ -391,26 +472,25 @@ function extendOpenEndpoints(
   walls: AcceptedWall[],
   protectedOpenings: ProtectedOpening[],
   cfg: WallCompletionConfig,
-): { a: Vec2; b: Vec2; lenM: number; connectedWallIds: string[] }[] {
-  const joinTol = cfg.joinTolM; // already in the coordinate unit (route passes point-scale)
-  const eps: { p: Vec2; outward: Vec2; dir: Vec2; wallId: string }[] = [];
+): { a: Vec2; b: Vec2; lenM: number; thicknessM: number; connectedWallIds: string[] }[] {
+  const joinTol = cfg.joinTolM; // geometry and tolerances are both in meters
+  const eps: { p: Vec2; outward: Vec2; dir: Vec2; wallId: string; thicknessM: number }[] = [];
   for (const w of walls) {
     const a = w.startM, b = w.endM;
     const dir = norm(sub(b, a));
     if (a && b) {
-      eps.push({ p: a, outward: scale(dir, -1), dir, wallId: w.physicalWallId });
-      eps.push({ p: b, outward: dir, dir, wallId: w.physicalWallId });
+      eps.push({ p: a, outward: scale(dir, -1), dir, wallId: w.physicalWallId, thicknessM: w.thicknessM });
+      eps.push({ p: b, outward: dir, dir, wallId: w.physicalWallId, thicknessM: w.thicknessM });
     }
   }
   const open = eps.filter((e) =>
     !eps.some((o) => o !== e && o.wallId !== e.wallId && dist(e.p, o.p) < joinTol));
-  // Protected openings: world centres (meters) -> coordinate unit (points).
-  const s2u = cfg.scaleMmPerPt / 1000;
+  // Wall geometry and protected-opening coordinates are both in meters.
   const openings = protectedOpenings.map((o) => ({
-    p: { x: o.worldCentre.x / s2u, y: o.worldCentre.y / s2u },
-    halfW: o.widthM / 2 / s2u,
+    p: o.worldCentre,
+    halfW: o.widthM / 2,
   }));
-  const out: { a: Vec2; b: Vec2; lenM: number; connectedWallIds: string[] }[] = [];
+  const out: { a: Vec2; b: Vec2; lenM: number; thicknessM: number; connectedWallIds: string[] }[] = [];
   const seen = new Set<string>();
   // Candidate corner: e and f are opposite-orientation (perpendicular) open ends,
   // each other's NEAREST such end (no long diagonal across the plan).
@@ -431,37 +511,183 @@ function extendOpenEndpoints(
     const f = nearest.get(e) ?? null;
     if (!f || nearest.get(f) !== e) continue; // must be mutual nearest
     const lenM = dist(e.p, f.p);
-    if (lenM < 0.2 || lenM > cfg.maxAutoExtensionM) continue;
+    if (lenM < 0.02 || lenM > cfg.maxAutoExtensionM) continue;
     const ef = norm(sub(f.p, e.p));
     const fe = scale(ef, -1);
     if (dot(e.outward, ef) < -0.2 || dot(f.outward, fe) < -0.2) continue; // not facing the gap
-    if (openings.some((o) => ptSegDist(o.p, e.p, f.p) < o.halfW + 2.0)) continue; // never seal opening
-    if (walls.some((w) => segmentIntersects(e.p, f.p, w.startM, w.endM))) continue; // don't cross walls
+    const c = cornerPoint(e.p, e.dir, f.p, f.dir, cfg.maxAutoExtensionM);
+    const legs: [Vec2, Vec2][] = ([[e.p, c], [f.p, c]] as [Vec2, Vec2][]).filter(([la, lb]) => dist(la, lb) >= 0.005);
+    if (legs.length === 0) continue;
+    // Only reject if an opening actually lies on/across one of the emitted bridge legs (in metres).
+    if (legs.some(([la, lb]) => openings.some((o) => ptSegDist(o.p, la, lb) < o.halfW + 0.08))) continue;
+    if (legs.some(([la, lb]) => walls.some((w) => w.physicalWallId !== e.wallId && w.physicalWallId !== f.wallId && segmentIntersects(la, lb, w.startM, w.endM)))) continue;
     const key = [e.wallId, f.wallId, e.p.x.toFixed(2), e.p.y.toFixed(2), f.p.x.toFixed(2), f.p.y.toFixed(2)]
       .sort().join('|');
     if (seen.has(key)) continue;
     seen.add(key);
-    // Emit the gap as a 90° axis-aligned L: a corner point C reached by extending
-    // each wall straight along its OWN axis. Pick C so both legs are orthogonal.
-    const c = cornerPoint(e.p, e.dir, f.p, f.dir);
-    out.push({ a: e.p, b: c, lenM: dist(e.p, c), connectedWallIds: [e.wallId, f.wallId] });
-    out.push({ a: f.p, b: c, lenM: dist(f.p, c), connectedWallIds: [e.wallId, f.wallId] });
+    const bridgeThicknessM = Math.max(0.08, Math.min(0.5, Math.min(e.thicknessM || 0.2, f.thicknessM || 0.2)));
+    for (const [la, lb] of legs) {
+      out.push({ a: la, b: lb, lenM: dist(la, lb), thicknessM: bridgeThicknessM, connectedWallIds: [e.wallId, f.wallId] });
+    }
   }
   return out;
 }
 
-/** §8 — corner point for a 90° axis-aligned L. dirE/dirF are the (perpendicular)
- * wall axis directions at the two open ends. We extend each wall straight along
- * its OWN axis; the corner is where those two orthogonal lines meet, which keeps
- * both legs horizontal/vertical (never diagonal). */
-function cornerPoint(e: Vec2, dirE: Vec2, f: Vec2, dirF: Vec2): Vec2 {
-  // dirE/dirF are unit, perpendicular. If dirE is horizontal, C shares e.y with f;
-  // if dirE is vertical, C shares e.x with f. dirF decides the complementary coord.
+/** §8 — corner point for an L-bridge. Extends each wall straight along its OWN axis
+ *  to their line intersection (exact horizontal/vertical for axis-aligned walls, and
+ *  exact angled miter for rotated wings). */
+function cornerPoint(e: Vec2, dirE: Vec2, f: Vec2, dirF: Vec2, maxExtM = 2.0): Vec2 {
+  const det = dirE.x * dirF.y - dirE.y * dirF.x;
+  if (Math.abs(det) >= 0.5) {
+    const dx = f.x - e.x;
+    const dy = f.y - e.y;
+    const t = (dx * dirF.y - dy * dirF.x) / det;
+    const ix = { x: e.x + dirE.x * t, y: e.y + dirE.y * t };
+    if (dist(e, ix) <= maxExtM * 1.5 && dist(f, ix) <= maxExtM * 1.5) return ix;
+  }
   const eHorizontal = Math.abs(dirE.x) > Math.abs(dirE.y);
   if (eHorizontal) {
     return { x: f.x, y: e.y };
   }
   return { x: e.x, y: f.y };
+}
+
+const NON_WALL_LAYER_RE = /^(?:a[-_]?)?(?:door|glass\s*door|win(?:dow)?|furn(?:iture)?|loose\s*furn|stair|escalator|text|dim(?:ension)?|hatch|grid|sanitary|equip(?:ment)?|annot|title|border)/i;
+
+function isEligibleWallCompletionSegment(s: RawSegment): boolean {
+  if (s.hasStroke === false && (!s.hasFill || (s.fillShade ?? 1) > 0.9)) return false;
+  if (typeof s.layer === 'string' && s.layer.trim() && NON_WALL_LAYER_RE.test(s.layer.trim())) return false;
+  return true;
+}
+
+function areFaceStylesCompatible(s: RawSegment, t: RawSegment): boolean {
+  const sHasStrokeInfo = typeof s.hasStroke === 'boolean';
+  const tHasStrokeInfo = typeof t.hasStroke === 'boolean';
+  if (sHasStrokeInfo && tHasStrokeInfo) {
+    const sStroked = s.hasStroke === true && (s.strokeWidthPt ?? 1) > 0;
+    const tStroked = t.hasStroke === true && (t.strokeWidthPt ?? 1) > 0;
+    if (sStroked !== tStroked) return false;
+  }
+  const wA = s.strokeWidthPt ?? 0;
+  const wB = t.strokeWidthPt ?? 0;
+  if (wA > 0 && wB > 0 && Math.max(wA, wB) > 2.2 * Math.min(wA, wB)) return false;
+  if (typeof s.shade === 'number' && typeof t.shade === 'number' && Math.abs(s.shade - t.shade) > 0.25) return false;
+  return true;
+}
+
+function centrelineShadowsExistingWall(pair: FacePair, walls: AcceptedWall[]): boolean {
+  const dAS_BS = dist(pair.faceAStart, pair.faceBStart);
+  const dAS_BE = dist(pair.faceAStart, pair.faceBEnd);
+  const bStart = dAS_BS <= dAS_BE ? pair.faceBStart : pair.faceBEnd;
+  const bEnd = dAS_BS <= dAS_BE ? pair.faceBEnd : pair.faceBStart;
+  const cStart = mid(pair.faceAStart, bStart);
+  const cEnd = mid(pair.faceAEnd, bEnd);
+  const cSeg: RawSegment = { id: pair.faceAId, a: cStart, b: cEnd };
+  const cLen = dist(cStart, cEnd);
+  if (!(cLen > 0)) return false;
+  const cDir = segDir(cSeg);
+  const cMid = segMid(cSeg);
+  const [c0, c1] = projectOnto(cSeg, cDir);
+  for (const w of walls) {
+    const wl: RawSegment = { id: w.physicalWallId, a: w.startM, b: w.endM };
+    const wLen = dist(w.startM, w.endM);
+    if (!(wLen > 0)) continue;
+    const wDir = segDir(wl);
+    if (Math.abs(dot(cDir, wDir)) <= 0.95) continue;
+    const perpD = distPointToSegLine(cMid, wl);
+    if (perpD >= w.thicknessM * 0.5 + pair.perpendicularSeparationM * 0.5 + 0.10) continue;
+    const [w0, w1] = projectOnto(wl, cDir);
+    const ov = Math.max(0, Math.min(c1, w1) - Math.max(c0, w0));
+    if (ov > 0.4 * Math.min(cLen, wLen)) return true;
+  }
+  return false;
+}
+
+/** Post-filter wall completion face pairs for style compatibility, existing-wall shadows, and stair/shelf ladders. */
+function filterSpuriousFacePairs(
+  facePairs: FacePair[],
+  unclaimed: RawSegment[],
+  existingWalls: AcceptedWall[],
+  cfg: WallCompletionConfig,
+): FacePair[] {
+  if (facePairs.length === 0) return facePairs;
+  const segById = new Map<string, RawSegment>(unclaimed.map((s) => [s.id, s]));
+  const cell = cfg.cellSizeM;
+  const grid = new Map<string, { seg: RawSegment; dir: Vec2; mid: Vec2 }[]>();
+  const minRungLen = cfg.minFaceLengthM * 0.75;
+  for (const seg of unclaimed) {
+    if (segLength(seg) < minRungLen) continue;
+    const sm = segMid(seg);
+    const k = `${Math.floor(sm.x / cell)}:${Math.floor(sm.y / cell)}`;
+    const arr = grid.get(k);
+    const entry = { seg, dir: segDir(seg), mid: sm };
+    if (arr) arr.push(entry);
+    else grid.set(k, [entry]);
+  }
+  const alongCache = new Map<string, boolean>();
+  const isAlongExisting = (seg: RawSegment): boolean => {
+    let hit = alongCache.get(seg.id);
+    if (hit === undefined) {
+      hit = faceCollinearWithWall(seg, existingWalls);
+      alongCache.set(seg.id, hit);
+    }
+    return hit;
+  };
+
+  return facePairs.filter((pair) => {
+    if (!['MISSING_STRUCTURAL_WALL', 'MISSING_PARTITION', 'WALL_FACE_CONTINUATION'].includes(pair.candidateClassification)) {
+      return true;
+    }
+    const s = segById.get(pair.faceAId);
+    const t = segById.get(pair.faceBId);
+    if (!s || !t) return false;
+    if (!areFaceStylesCompatible(s, t)) return false;
+    if (isAlongExisting(s) || isAlongExisting(t)) return false;
+    if (centrelineShadowsExistingWall(pair, existingWalls)) return false;
+
+    const axis = segDir(s);
+    const normal = { x: -axis.y, y: axis.x };
+    const cA = dot(s.a, normal);
+    const cB = dot(t.a, normal);
+    const cLo = Math.min(cA, cB);
+    const cHi = Math.max(cA, cB);
+    const cMid = (cLo + cHi) * 0.5;
+    const sep = pair.perpendicularSeparationM;
+    const [a0, a1] = projectOnto(s, axis);
+    const [b0, b1] = projectOnto(t, axis);
+    const ovStart = Math.max(a0, b0);
+    const ovEnd = Math.min(a1, b1);
+    const ovLen = Math.max(1e-6, ovEnd - ovStart);
+    const pm = mid(segMid(s), segMid(t));
+    const cx = Math.floor(pm.x / cell);
+    const cy = Math.floor(pm.y / cell);
+    const maxFaceW = Math.min(s.strokeWidthPt || Infinity, t.strokeWidthPt || Infinity);
+
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const entries = grid.get(`${cx + dx}:${cy + dy}`);
+      if (!entries) continue;
+      for (const { seg: u, dir: du, mid: um } of entries) {
+        if (u.id === s.id || u.id === t.id) continue;
+        const ang = Math.acos(Math.max(-1, Math.min(1, Math.abs(dot(axis, du)))));
+        if (ang > cfg.maxAngleDiffRad) continue;
+        const [u0, u1] = projectOnto(u, axis);
+        const uOv = Math.max(0, Math.min(ovEnd, u1) - Math.max(ovStart, u0));
+        if (uOv < 0.55 * ovLen) continue;
+        const cU = dot(um, normal);
+        // Interior blocker (allow only a lighter centreline on thin walls)
+        if (cU > cLo + 0.22 * sep && cU < cHi - 0.22 * sep) {
+          const isCenterline = sep <= 0.25 && Math.abs(cU - cMid) <= 0.12 * sep &&
+            (u.strokeWidthPt ?? 0) > 0 && maxFaceW < Infinity && u.strokeWidthPt! < 0.75 * maxFaceW;
+          if (!isCenterline) return false;
+        }
+        // Ladder / stair-tread / shelving rung adjacent on either outer side at ~1x separation
+        if ((cU >= cLo - 1.45 * sep && cU <= cLo - 0.60 * sep) || (cU >= cHi + 0.60 * sep && cU <= cHi + 1.45 * sep)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
 }
 
 /** §13 — orchestrator: build the finalized wall network. */
@@ -470,18 +696,28 @@ export function completeWalls(input: WallCompletionInput): {
   facePairs: FacePair[];
   completionWalls: CompletionWall[];
   finalized: import('./types').FinalizedWallNetwork;
+  /** Whether face pairing ran, or the drawing was too dense for it (FACE_PAIR_LIMITS). */
+  facePairing: { skipped: false } | { skipped: true; tested: number; kept: number };
 } {
   const cfg = { ...DEFAULT_WALL_COMPLETION_CONFIG, ...(input.config ?? {}) };
   const registry = buildSourceOwnershipRegistry(input);
-  const claimed = new Set<string>([
-    ...registry.trustedWallClaimIds, ...registry.windowClaimIds, ...registry.doorClaimIds, ...registry.annotationClaimIds,
-  ]);
-  const unclaimed = input.capturedLines.filter((s) => !claimed.has(s.id));
+  const remainingIds = new Set<string>(registry.remainingUnclaimedIds);
+  const unclaimed = input.capturedLines.filter((s) => remainingIds.has(s.id) && isEligibleWallCompletionSegment(s));
   const protectedOpenings: ProtectedOpening[] = [
     ...input.acceptedWindows, ...input.acceptedDoors, ...(input.annotations ?? []),
   ].filter((o) => o.protectionStatus !== 'UNRESOLVED');
 
-  const facePairs = detectPairedFaces(unclaimed, cfg, protectedOpenings, input.acceptedPhysicalWalls);
+  // A drawing too dense for face pairing gives no face pairs; the bridges below still run.
+  let facePairs: FacePair[];
+  let facePairing: { skipped: false } | { skipped: true; tested: number; kept: number } = { skipped: false };
+  try {
+    const rawPairs = detectPairedFaces(unclaimed, cfg, protectedOpenings, input.acceptedPhysicalWalls, input.facePairLimits);
+    facePairs = filterSpuriousFacePairs(rawPairs, unclaimed, input.acceptedPhysicalWalls, cfg);
+  } catch (e) {
+    if (!(e instanceof FacePairLimitError)) throw e;
+    facePairs = [];
+    facePairing = { skipped: true, tested: e.tested, kept: e.kept };
+  }
   const completionWallsRaw = facePairs
     .filter((p) => ['MISSING_STRUCTURAL_WALL', 'MISSING_PARTITION', 'WALL_FACE_CONTINUATION'].includes(p.candidateClassification))
     .map((p) => deriveCompletionWall(p, cfg));
@@ -507,7 +743,7 @@ export function completeWalls(input: WallCompletionInput): {
       centrelineStartProjectM: br.a,
       centrelineEndProjectM: br.b,
       lengthM: br.lenM,
-      thicknessM: 0.2,
+      thicknessM: br.thicknessM,
       direction,
       sourceSegmentIds: [],
       sourceOperationIds: [],
@@ -565,5 +801,5 @@ export function completeWalls(input: WallCompletionInput): {
     rawGeometryHash: input.sourceHash,
     rawEvidenceHash: input.sourceHash,
   };
-  return { registry, facePairs, completionWalls: allCompletionWalls, finalized };
+  return { registry, facePairs, completionWalls: allCompletionWalls, finalized, facePairing };
 }

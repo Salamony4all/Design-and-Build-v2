@@ -18,9 +18,12 @@ export {
   detectPairedFaces,
   deriveCompletionWall,
   buildSourceOwnershipRegistry,
+  FACE_PAIR_LIMITS,
+  FacePairLimitError,
 } from './wall-completion/core';
 export type {
   WallCompletionInput,
+  FacePairLimits,
 } from './wall-completion/core';
 export type {
   SourceOwnershipRegistry,
@@ -68,6 +71,8 @@ export type {
 } from './mupdf-pure-doors';
 export type { LineageStore, PaintedOperationLineage, SubpathLineage, SegmentLineage, MuVector } from './vector-device';
 export { collectPageVectors } from './vector-device';
+export { collectSegments } from './door-symbols';
+export type { Seg } from './door-symbols';
 export { detectCurvedWalls, curvedWallPieces, curvedBandUnder, CURVED_WALL_DEFAULTS } from './curved-walls';
 export type { CurvedWallConfig, CurvedWallSegment, CurvedWallPiece, CurvedPod, CurvedPodDoor, CurvedWallResult, CurvedWallKind } from './curved-walls';
 export { detectGlassPartitions, alongWalls, GLASS_DEFAULTS } from './glass-partitions';

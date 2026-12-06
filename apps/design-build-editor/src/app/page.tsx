@@ -219,8 +219,8 @@ const EditorSelectionManager = dynamic(
 const EMPTY_PLOT: NavAabb = { min: [-8, 0, -8], max: [8, 3, 8] };
 
 const MOCK_MODELS = {
-  chat: ['gemini-2.5-flash', 'gemini-2.5-pro', 'claude-sonnet'],
-  extraction: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  chat: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'claude-sonnet'],
+  extraction: ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
   render: ['nano-banana', 'comfyui-local'],
 };
 
@@ -233,7 +233,7 @@ const DIAG = {
   importState: 'idle' as Code06Status['importState'],
   currentStage: 'none',
   committedWalls: 0,
-  expectedWalls: 70,
+  expectedWalls: 0,
   eventLog: [] as unknown[],
   failNextBatch: { current: false },
   importOk: false,
@@ -289,6 +289,7 @@ const DIAG = {
   // ---- M2: finalized runtime wall map + count ownership ----
   originalWallCount: 0,
   completionWallCount: 0,
+  completionReviewCount: 0,
   finalizedWallCount: 0,
   curvedWallCount: 0,
   wallMapPass: false,
@@ -341,7 +342,7 @@ function sceneHasWallsNow(): boolean {
 
 /** Counts the result card shows, kept when a new read fails before it has built anything. */
 const KEPT_BUILD_COUNTS = [
-  'originalWallCount', 'completionWallCount', 'finalizedWallCount', 'committedWalls', 'expectedWalls',
+  'originalWallCount', 'completionWallCount', 'completionReviewCount', 'finalizedWallCount', 'committedWalls', 'expectedWalls',
   'curvedWallCount', 'windowsExtracted', 'windowsEligible', 'windowsInstalledNodes', 'windowInstallResults',
   'doorsAutoInstallable', 'installedDoors', 'doorInstallResults',
 ] as const;
@@ -495,6 +496,9 @@ export default function Home() {
 
   // §5: single-flight extraction — disables the Extract button while running.
   const [extractionBusy, setExtractionBusy] = useState(false);
+  // State updates are async. Hold a synchronous lock before awaiting the sheet picker,
+  // otherwise two fast start events can each open a chooser before extractionBusy rerenders.
+  const extractionStartRef = useRef(false);
 
   // ── Progressive Pure AI V3 state (spec §17-§19) ──
   const PROGRESSIVE_ENABLED = process.env.NEXT_PUBLIC_PROGRESSIVE_BUILD_V1 === 'true';
@@ -1399,10 +1403,11 @@ export default function Home() {
             const guideBytes = extractionBytesRef.current;
             const verifier = await import('@/harness/verified-image');
             let verified = verifier.createVerifiedImageDataUrl(guideBytes, undefined);
-            // A PDF read by AI: its first page drawn as the Guide picture (the page the model read).
+            // A PDF read by AI: draw the same selected sheet the model read.
             if (!verified.ok && verified.reason === 'PDF_NOT_RASTERIZED' && guideBytes?.length) {
               const { renderPdfFirstPage } = await import('@/harness/crop-guide');
-              const pageUrl = await renderPdfFirstPage(guideBytes);
+              const sourcePage = Number(liveResult.providerEvidence?.sourcePage);
+              const pageUrl = await renderPdfFirstPage(guideBytes, 3072, Number.isInteger(sourcePage) && sourcePage > 0 ? sourcePage : 1);
               if (pageUrl) verified = { ok: true, dataUrl: pageUrl, mime: 'image/png' };
             }
             let guideDataUrl: string | undefined;
@@ -1446,7 +1451,7 @@ export default function Home() {
                 onProgress: (kind, installed, _total) => {
                   setSceneReadyTick((t) => t + 1);
                   if (installed > 0) {
-                    push({ type: 'import-progress', event: { type: 'import-stage-progress', phase: kind, committed: installed, total: installed, label: `Installed ${installed} ${kind}` } } as never);
+                    push({ type: 'import-progress', event: { type: 'import-stage-progress', phase: kind, committed: installed, total: installed, label: `Installed ${installed} ${kind}` } });
                   }
                 },
               },
@@ -1733,6 +1738,59 @@ export default function Home() {
   }, [installInitialShell, onStage, push, pollImportCompletion]);
 
   /**
+   * The plan before its walls. A streamed read sends the drawing and the slab first (route
+   * stage 'stage-guide', with the page frame, slab and building region in `shell`), as soon
+   * as the walls are traced: they go on screen at once, the camera on them. The walls then
+   * join this same scene: startLiveImport reuses these ids, so guide and slab stay put.
+   */
+  const planShellRef = useRef<{ site: string; building: string; level: string; guide: string; slab: string } | null>(null);
+  const showPlanShell = useCallback(async (
+    shell: {
+      document: import('design-build-extraction-contracts').ExtractionResult['document'];
+      slab: import('design-build-extraction-contracts').ExtractionResult['slab'];
+      activeBuildingRegionMupdf: [number, number, number, number];
+    },
+    guideDataUrl: string,
+  ): Promise<boolean> => {
+    try {
+      const core = getPascalStores();
+      await ensureBuiltinPluginLoaded();
+      const drafts = prepareLiveDrafts({
+        document: shell.document,
+        slab: shell.slab,
+        walls: [],
+        providerEvidence: { kind: 'mupdf-pure', raw: { activeBuildingRegionMupdf: shell.activeBuildingRegionMupdf } },
+        audit: { documentFrame: shell.document },
+      } as unknown as import('design-build-extraction-contracts').ExtractionResult, { guideDataUrl });
+      const { initialShell, slab } = drafts;
+      const levelId = initialShell.ids.level;
+      const nodes: Record<string, unknown> = { ...initialShell.nodes, [slab.id]: slab.node };
+      const level = nodes[levelId] as { children?: string[] };
+      nodes[levelId] = { ...level, children: [...(level.children ?? []), slab.id] };
+      core.useScene.getState().setScene(nodes as never, initialShell.rootNodeIds as never, { installedPlugins: [builtinPlugin.id] });
+      core.useScene.getState().setInstalledPlugins([builtinPlugin.id]);
+      core.useScene.getState().loadScene();
+      liveGuideRef.current = { nodeId: initialShell.ids.guide, url: guideDataUrl };
+      planShellRef.current = { ...initialShell.ids, slab: slab.id };
+      setViewerVisible(true);
+      // The drawing in view as soon as the viewer has drawn its slab (a moment after the scene is
+      // set, longer on a slow machine), unless the walls have taken over by then.
+      let tries = 0;
+      const frameShell = () => {
+        if (!planShellRef.current) return;
+        if (collectBuildingBoxes().boxes.length) { goToView('3d'); return; }
+        if (++tries < 60) window.setTimeout(frameShell, 250);
+      };
+      window.setTimeout(frameShell, 250);
+      return true;
+    } catch (e) {
+      console.warn('[plan shell] the plan could not be shown before its walls:', e);
+      planShellRef.current = null;
+      return false;
+    }
+  }, [goToView, collectBuildingBoxes]);
+
+  /**
    * Change Set 2: run the staged Pascal import from a LIVE neutral ExtractionResult
    * (produced by the clean design-build-extraction-mupdf provider). Reuses the
    * SAME runStagedCode06Import runner + completion/framing handshake — only the
@@ -1788,20 +1846,31 @@ export default function Home() {
     await ensureBuiltinPluginLoaded();
 
     const guideDataUrl: string = guideDataUrlFromServer || liveGuideRef.current.url || BLANK_GUIDE_PNG;
-    const drafts = prepareLiveDrafts(result, { guideDataUrl });
+    // The plan already on screen for this read (showPlanShell): its ids are reused and its slab
+    // stays in the shell, so the walls go up on the guide and slab the user is looking at.
+    const shownPlan = planShellRef.current;
+    planShellRef.current = null;
+    const drafts = prepareLiveDrafts(result, { guideDataUrl, ...(shownPlan ? { ids: shownPlan } : {}) });
     liveGuideRef.current.nodeId = drafts.initialShell.ids.guide;
+    if (shownPlan) {
+      const levelId = drafts.initialShell.ids.level;
+      const level = drafts.initialShell.nodes[levelId] as unknown as { children?: string[] };
+      drafts.initialShell.nodes[drafts.slab.id] = drafts.slab.node;
+      drafts.initialShell.nodes[levelId] = { ...level, children: [...(level.children ?? []), drafts.slab.id] } as unknown as AnyNode;
+    }
 
     // --- WALL-COMPLETION INSTALL (MASTER CHECKPOINT §16): wire the detected
     // missing-wall / partition centreline candidates into the staged Pascal build
     // as native WallNodes. These complete only source-proven room boundaries
-    // (paired parallel faces, connected to the trusted 70-wall network, not
-    // furniture, not protected openings). Mirrors how the 70 trusted walls are
-    // staged in prepareLiveDrafts(). Flagged so it can be disabled if the visual
+    // (paired parallel faces, connected to the primary accepted wall network, not
+    // furniture, not protected openings). Review-only candidates stay out of the
+    // automatic build until explicitly accepted. Flagged so it can be disabled if the visual
     // audit rejects any candidate.
-    const WALL_COMPLETION_INSTALL_ENABLED = true; // M1.5: 70 originals + 18 completion = 88-wall shell
+    const WALL_COMPLETION_INSTALL_ENABLED = true;
     if (WALL_COMPLETION_INSTALL_ENABLED && completionWalls && completionWalls.length > 0) {
       const levelId = drafts.initialShell.ids.level;
-      for (const c of completionWalls) {
+      const installedCompletionIds: string[] = [];
+      for (const c of completionWalls.filter((candidate) => candidate?.verdict === 'ACCEPT')) {
         const id = `wall_${(c.completionWallId as string) || Math.random().toString(36).slice(2, 10)}`;
         const a = c.centrelineStartPascal ?? c.centrelineStartProjectM ?? c.centrelineStartM;
         const b = c.centrelineEndPascal ?? c.centrelineEndProjectM ?? c.centrelineEndM;
@@ -1828,14 +1897,12 @@ export default function Home() {
         }) as AnyNode;
         drafts.wallDrafts.push({ id, physicalWallId: c.completionWallId, node });
         drafts.initialShell.nodes[id] = node;
+        installedCompletionIds.push(id);
       }
       const levelNode = drafts.initialShell.nodes[levelId] as any;
       if (levelNode) {
         const existing = Array.isArray(levelNode.children) ? levelNode.children : [];
-        const completionIds = completionWalls
-          .map((c) => `wall_${(c.completionWallId as string) || ''}`)
-          .filter(Boolean);
-        levelNode.children = [...existing, ...completionIds];
+        levelNode.children = [...existing, ...installedCompletionIds];
         drafts.initialShell.nodes[levelId] = levelNode;
       }
       DIAG.expectedWalls = drafts.wallDrafts.length;
@@ -1894,7 +1961,7 @@ export default function Home() {
     }
 
     // ── M2 FINALIZED WALL MAP (read-only bookkeeping; does NOT touch M1 frame) ──
-    // Build ONE authoritative map over the combined drafts (70 originals first,
+    // Build ONE authoritative map over the combined drafts (primary walls first,
     // then accepted completion walls) and verify topology (dup/missing/nonWall=0).
     // NON-FATAL: a wall-map error must NEVER abort the import — it only downgrades
     // the topology verification flag.
@@ -2060,6 +2127,7 @@ export default function Home() {
         setSceneReadyTick((t) => t + 1);
       },
       isStreaming: isStreamingExtractionRef,
+      slabInstalled: !!shownPlan,
     });
     activeStagedHandleRef.current = handle;
     if (bufferedWindowDraftsRef.current.length > 0) {
@@ -2113,36 +2181,49 @@ export default function Home() {
    */
   const extractionAbortRef = useRef<AbortController | null>(null);
   /** The page chooser on screen for a multi-page set, with the answer it is waiting to give. */
-  const [pageChoice, setPageChoice] = useState<{ fileName: string; sheets: SheetList; resolve: (page: number | null) => void } | null>(null);
+  const [pageChoice, setPageChoice] = useState<{ fileName: string; sheets: SheetList; findLabel?: string; resolve: (page: number | null) => void } | null>(null);
   /** Ask which sheet to build. Resolves the 1-based sheet, 0 for "find it", null for cancel;
    *  a single-sheet PDF (or a set the server cannot list) resolves 0 without asking. */
-  const askWhichSheet = useCallback(async (fileName: string, bytes: Uint8Array): Promise<number | null> => {
+  const askWhichSheet = useCallback(async (
+    fileName: string,
+    bytes: Uint8Array,
+    options: { autoSuggested?: boolean; pipeline?: 'geometric' | 'ai' } = {},
+  ): Promise<number | null> => {
     if (roughPdfPageCount(bytes) === 1) return 0;
     let sheets: SheetList | null = null;
-    setExtractionProgress({ isExtracting: true, pipeline: 'geometric', stageText: 'Looking at the sheets…', progressPercent: 5, fileName });
+    setExtractionProgress({ isExtracting: true, pipeline: options.pipeline ?? 'geometric', stageText: 'Looking at the sheets…', progressPercent: 5, fileName });
     try {
       const r = await fetch('/api/extraction/pages', { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: bytes as unknown as BodyInit });
       sheets = r.ok ? await r.json() : null;
     } catch { sheets = null; }
     setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
     if (!sheets || !(sheets.pageCount > 1) || !sheets.pages?.length) return 0;
-    return new Promise((resolve) => setPageChoice({ fileName, sheets: sheets as SheetList, resolve }));
+    const list = sheets as SheetList;
+    return new Promise((resolve) => setPageChoice({
+      fileName,
+      sheets: list,
+      ...(options.autoSuggested ? { findLabel: 'Use suggested sheet' } : {}),
+      resolve: (page) => resolve(options.autoSuggested && page === 0 ? list.suggested : page),
+    }));
   }, []);
   /** Holds the current run's PDF bytes so the (separate-scope) import-completed
    *  handler can fetch live window specs without re-reading the attachment. */
   const extractionBytesRef = useRef<Uint8Array | null>(null);
 
   const runLiveGeometricExtraction = useCallback(async (source: import('design-build-conversation-core').AttachmentRef) => {
-    if (extractionBusy) {
+    if (extractionBusy || extractionStartRef.current) {
       console.warn('[Extract] ignored — a run is already in flight (extractionBusy=true). Cancel it or wait for completion.');
       return;
     }
+    extractionStartRef.current = true;
     const file = attachmentRepository.get(source.id);
     if (!file) {
+      extractionStartRef.current = false;
       push({ type: 'error', message: `Attachment file for ${source.name} not found in memory.` });
       return;
     }
     if (file.type && !file.type.includes('pdf') && !source.name.toLowerCase().endsWith('.pdf')) {
+      extractionStartRef.current = false;
       push({
         type: 'message',
         role: 'assistant',
@@ -2156,7 +2237,7 @@ export default function Home() {
     let chosenSheet = 0;
     try {
       const picked = await askWhichSheet(source.name, new Uint8Array(await file.arrayBuffer()));
-      if (picked === null) return;
+      if (picked === null) { extractionStartRef.current = false; return; }
       chosenSheet = picked;
     } catch { chosenSheet = 0; }
 
@@ -2167,6 +2248,8 @@ export default function Home() {
     const shownFileName = shownFileNameRef.current;
     const shownCounts = Object.fromEntries(KEPT_BUILD_COUNTS.map((k) => [k, (DIAG as Record<string, unknown>)[k]]));
     let wallsArrived = false;
+    // the drawing of the new plan went on screen before its walls (it replaced the model shown)
+    let shellShown = false;
     let readFailed = false;
     setDocked(true);
     setViewerVisible(true);
@@ -2189,6 +2272,7 @@ export default function Home() {
       push({ type: 'extraction-progress', event: { phase: 'slab', progress: 0.25, message: 'Measuring wall thicknesses' } });
       isStreamingExtractionRef.current = true;
       liveGuideRef.current = { nodeId: null, url: null };
+      planShellRef.current = null;
       windowSpecsRef.current = [];
       windowAuditRef.current = null;
       doorManifestRef.current = null;
@@ -2197,6 +2281,7 @@ export default function Home() {
       bufferedDoorDraftsRef.current = [];
       DIAG.originalWallCount = 0;
       DIAG.completionWallCount = 0;
+      DIAG.completionReviewCount = 0;
       DIAG.finalizedWallCount = 0;
       DIAG.committedWalls = 0;
       DIAG.expectedWalls = 0;
@@ -2204,10 +2289,10 @@ export default function Home() {
       DIAG.windowsExtracted = 0;
       DIAG.windowsEligible = 0;
       DIAG.windowsInstalledNodes = 0;
-      DIAG.windowInstallResults = null;
+      DIAG.windowInstallResults = [];
       DIAG.doorsAutoInstallable = 0;
       DIAG.installedDoors = 0;
-      DIAG.doorInstallResults = null;
+      DIAG.doorInstallResults = [];
       void import('@/features/furniture/architectural-features')
         .then((m) => {
           m.resetArchitecturalFeaturesState();
@@ -2221,12 +2306,16 @@ export default function Home() {
       let reconnecting = false;
       // With an AI provider set up, the user's key checks the furniture names (the read
       // itself stays the drawing's geometry).
-      const checkHeaders = furnitureCheckRef.current ? providerRequestHeaders('extraction') : {};
-      const checkFurniture = Object.keys(checkHeaders).length > 0;
+      // The same active provider can give a quick printed-scale hint. The scale hint
+      // supplements the in-house dimension vote; furniture naming remains user-toggleable.
+      const providerHeaders = providerRequestHeaders('extraction', 'scale-recognition');
+      const checkFurniture = furnitureCheckRef.current && Object.keys(providerHeaders).length > 0;
       const res = await fetchDrawingRead({
-        request: (signal) => fetch(`/api/extraction/mupdf?stream=true${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}`, {
+        // Furniture placement is part of the plan import. The geometric reader fixes
+        // each footprint to the drawing; the optional AI check only verifies its name.
+        request: (signal) => fetch(`/api/extraction/mupdf?stream=true&furniture=on${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}`, {
           method: 'POST',
-          headers: { ...checkHeaders, 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
+          headers: { ...providerHeaders, 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
           body: bytes as unknown as BodyInit,
           signal,
         }),
@@ -2294,6 +2383,7 @@ export default function Home() {
                 const extractedCurvedWalls: any[] = chunk.curvedWalls || [];
                 DIAG.originalWallCount = chunk.originalWallCount;
                 DIAG.completionWallCount = chunk.completionWallCount;
+                DIAG.completionReviewCount = chunk.completionReviewCount ?? 0;
                 DIAG.finalizedWallCount = chunk.finalizedWallCount;
                 setExtractionProgress({
                   isExtracting: true,
@@ -2318,8 +2408,14 @@ export default function Home() {
                   extractedCurvedWalls,
                 );
               } else if (chunk.type === 'stage-furniture') {
-                planFurnitureRef.current = chunk.furniture ?? null;
-                setPlanFurnitureTick((t) => t + 1);
+                const previousFurniture = planFurnitureRef.current;
+                const checkMadeNoChanges = !!previousFurniture && Array.isArray(chunk.furniture?.check?.changes) && chunk.furniture.check.changes.length === 0;
+                // An unchanged AI audit only adds its report. Skip rebuilding the same
+                // placed items; changed labels/types are reconciled after the first install.
+                if (!checkMadeNoChanges) {
+                  planFurnitureRef.current = chunk.furniture ?? null;
+                  setPlanFurnitureTick((t) => t + 1);
+                }
                 const checkNote = describeFurnitureCheck(chunk.furniture?.check);
                 if (checkNote) push({ type: 'message', role: 'assistant', id: nid(), text: checkNote });
               } else if (chunk.type === 'stage-windows') {
@@ -2384,6 +2480,10 @@ export default function Home() {
                 if (chunk.guideDataUrl) {
                   liveGuideRef.current.url = chunk.guideDataUrl;
                   applyLiveGuide();
+                  // the plan first: drawing and slab on screen while the walls are still being read
+                  if (chunk.shell && !extractedResult && await showPlanShell(chunk.shell, chunk.guideDataUrl)) {
+                    shellShown = true;
+                  }
                   try {
                     const gres = await fetch(chunk.guideDataUrl);
                     const blob = await gres.blob();
@@ -2418,6 +2518,7 @@ export default function Home() {
         // Fallback for non-streaming response
         const body = await res.json();
         const result = body.result as import('design-build-extraction-contracts').ExtractionResult;
+        DIAG.completionReviewCount = body.completionReviewCount ?? 0;
         const windowCount = body.windowSpecs?.length || 24;
         const doorCount = body.doorManifest?.accepted?.length || 25;
         windowSpecsRef.current = body.windowSpecs || [];
@@ -2480,13 +2581,19 @@ export default function Home() {
       push({ type: 'error', message: worded ? (e as Error).message : `Extraction failed: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
       if ((readFailed || DIAG.extractionState === 'failed') && !wallsArrived) {
-        // nothing of the new drawing was built: the card describes the model still on screen
-        for (const [k, v] of Object.entries(shownCounts)) (DIAG as Record<string, unknown>)[k] = v;
-        setExtractionProgress((prev) => ({ ...prev, isExtracting: false, fileName: shownFileName }));
+        if (!shellShown) {
+          // nothing of the new drawing was built: the card describes the model still on screen
+          for (const [k, v] of Object.entries(shownCounts)) (DIAG as Record<string, unknown>)[k] = v;
+          setExtractionProgress((prev) => ({ ...prev, isExtracting: false, fileName: shownFileName }));
+        } else {
+          // the new plan's drawing is on screen, without walls: the read stopped there
+          setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
+        }
       }
       setExtractionBusy(false);
+      extractionStartRef.current = false;
     }
-  }, [push, startLiveImport, nid, extractionBusy, askWhichSheet]);
+  }, [push, startLiveImport, showPlanShell, nid, extractionBusy, askWhichSheet]);
 
   /**
    * Change Set 3: AI (Gemini Multipass) extraction — active dynamic provider
@@ -2499,11 +2606,13 @@ export default function Home() {
   const startAiExtraction = useCallback(async (source: import('design-build-conversation-core').AttachmentRef) => {
     // §5: single-flight — ignore duplicate Extract submissions while running.
     // Log the skip so a stuck busy flag is never a silent no-op.
-    if (extractionBusy) {
+    if (extractionBusy || extractionStartRef.current) {
       console.warn('[Extract] ignored — a run is already in flight (extractionBusy=true). Cancel it or wait for completion.');
       return;
     }
+    extractionStartRef.current = true;
     console.info('[Extract] start AI extraction', { name: source.name, kind: source.kind });
+    setExtractMethod('ai');
     extractionAbortRef.current?.abort();
     const ac = new AbortController();
     extractionAbortRef.current = ac;
@@ -2537,14 +2646,28 @@ export default function Home() {
       }
       extractionBytesRef.current = bytes;
 
+      const isPdf = source.mime?.toLowerCase().includes('pdf') || source.kind === 'pdf' || /\.pdf$/i.test(source.name);
+      let selectedPage = 0;
+      if (isPdf) {
+        const picked = await askWhichSheet(source.name, bytes, { autoSuggested: true, pipeline: 'ai' });
+        if (picked === null) {
+          DIAG.extractionState = 'idle';
+          return;
+        }
+        selectedPage = picked;
+      }
+      const pageNumber = selectedPage || 1;
+
       DIAG.extractionState = 'extracting';
-      push({ type: 'extraction-progress', event: { phase: 'document', progress: 0.1, message: 'Running AI multipass (shell → core → fitout → FF&E)' } });
+      setExtractionProgress({ isExtracting: true, pipeline: 'ai', stageText: `Reading sheet ${pageNumber} with AI…`, progressPercent: 10, fileName: source.name });
+      push({ type: 'extraction-progress', event: { phase: 'document', progress: 0.1, message: `Running AI multipass on sheet ${pageNumber} (shell → core → fitout → FF&E)` } });
 
       const form = new FormData();
       const mime = source.mime || (source.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream');
       form.append('file', new Blob([bytes as BlobPart], { type: mime }), source.name);
+      if (selectedPage > 0) form.append('page', String(selectedPage));
 
-      const res = await fetch('/api/extraction/ai', { method: 'POST', body: form, signal: ac.signal, headers: providerRequestHeaders('extraction') });
+      const res = await fetch('/api/extraction/ai', { method: 'POST', body: form, signal: ac.signal, headers: providerRequestHeaders('extraction', 'plan-extraction') });
       DIAG.apiStatus = res.status;
       if (!res.ok) {
         DIAG.extractionState = 'failed';
@@ -2591,7 +2714,7 @@ export default function Home() {
       void installExtractionResult({
         runId: `ai-${Date.now().toString(36)}`,
         extractionMethod: 'ai',
-        source: { bytes, name: source.name },
+        source: { bytes, name: source.name, pageNumber },
         result,
       });
     } catch (e) {
@@ -2604,8 +2727,10 @@ export default function Home() {
       push({ type: 'error', message: `AI extraction error: ${(e as Error).message}` });
     } finally {
       setExtractionBusy(false);
+      setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
+      extractionStartRef.current = false;
     }
-  }, [push, startLiveImport, nid, extractionBusy]);
+  }, [push, startLiveImport, nid, extractionBusy, askWhichSheet]);
 
   // ── Progressive Pure AI V3 extraction (spec §17). Streams NDJSON from
   // /api/extraction/ai/progressive, applies each event via the shared installer.
@@ -2630,9 +2755,9 @@ export default function Home() {
   const runPascalSnapshotBuild = useCallback(async (
     result: import('design-build-extraction-contracts').ExtractionResult,
     bytes: Uint8Array | undefined,
-    opts: { runId: string; fileName: string },
+    opts: { runId: string; fileName: string; pageNumber?: number },
   ) => {
-    const { runId, fileName } = opts;
+    const { runId, fileName, pageNumber = 1 } = opts;
     activeRunIdRef.current = runId;
     // §Isolation: this is the AI (gemini) route. Mark mode + populate BOTH the
     // AI-specific holder (gates AI-only completion logic) and the mode-neutral
@@ -2641,19 +2766,22 @@ export default function Home() {
     aiResultRef.current = result;
     liveResultRef.current = result;
     activeRunModeRef.current = 'ai';
+    setExtractMethod('ai');
     setProgRunId(runId);
     setProgActive(true);
     progBuiltRef.current = true;
     setViewerVisible(true); // mount the real Pascal Viewer (shares the live useScene store)
     setProgReview([]);
-    setProgStages({
+    const initialStages: Record<BuildStage, StageCardState> = {
       guide: { status: 'running', startedAt: Date.now(), installed: 0, total: 0, review: 0 },
       slab: { status: 'pending', installed: 0, total: 0, review: 0 },
       walls: { status: 'pending', installed: 0, total: 0, review: 0 },
       windows: { status: 'pending', installed: 0, total: 0, review: 0 },
       doors: { status: 'pending', installed: 0, total: 0, review: 0 },
       furniture: { status: 'pending', installed: 0, total: 0, review: 0 },
-    });
+    };
+    progStagesRef.current = initialStages;
+    setProgStages(initialStages);
 
     const setStage = (stage: BuildStage, patch: Partial<StageCardState>) =>
       setProgStages((prev) => {
@@ -2673,6 +2801,9 @@ export default function Home() {
     const priorNodes = core.useScene.getState().nodes as Record<string, Record<string, unknown>>;
     const priorLevelId = Object.values(priorNodes).find((n) => n.type === 'level')?.id as string | undefined;
     const nodeCountBefore = Object.keys(priorNodes).length;
+    planFurnitureRef.current = null;
+    furnitureInstalledRef.current = null;
+    productsAppliedRef.current = false;
     if (priorLevelId) core.useScene.getState().deleteNodes([priorLevelId] as never);
     const levelId = `lvl_${runId}`;
     core.useScene.getState().createNodes([{ node: { id: levelId, type: 'level', name: fileName.replace(/\.[^.]+$/, '') || 'AI Project', children: [] }, parentId: undefined } as never]);
@@ -2716,13 +2847,13 @@ export default function Home() {
     // AI-native Guide: the uploaded plan image (PNG/JPEG) — verify the ACTUAL
     // byte signature and reject anything that isn't a browser-decodable raster
     // (never default unknown bytes to image/png). A PDF (AI mode takes PDFs too) is
-    // drawn as a picture first: its first page, the page the model read.
+    // drawn as a picture first: the selected page, the page the model read.
     const { createVerifiedImageDataUrl, autoCropDrawing } = await import('@/harness/verified-image');
     const { computeBuildingFrame } = await import('@/harness/building-frame');
     let guideVerified = createVerifiedImageDataUrl(bytes, undefined);
     if (!guideVerified.ok && guideVerified.reason === 'PDF_NOT_RASTERIZED' && bytes?.length) {
       const { renderPdfFirstPage } = await import('@/harness/crop-guide');
-      const pageUrl = await renderPdfFirstPage(bytes);
+      const pageUrl = await renderPdfFirstPage(bytes, 3072, pageNumber);
       if (pageUrl) guideVerified = { ok: true, dataUrl: pageUrl, mime: 'image/png' };
     }
     const rawGuideUrl = guideVerified.ok ? guideVerified.dataUrl : undefined;
@@ -2810,35 +2941,35 @@ export default function Home() {
       setStage('walls', { status: 'completed', completedAt: Date.now(), installed: wallRes.installed, total: result.walls?.length ?? 0 });
       setStage('windows', { status: 'completed', completedAt: Date.now(), installed: winLedger.installed, total: result.windows?.length ?? 0, review: winLedger.review, audit: { attempted: winLedger.attempted, skipped: winLedger.skipped, invalid: winLedger.invalid } });
       setStage('doors', { status: 'completed', completedAt: Date.now(), installed: doorLedger.installed, total: result.doors?.length ?? 0, review: doorLedger.review, audit: { attempted: doorLedger.attempted, skipped: doorLedger.skipped, invalid: doorLedger.invalid } });
-      // ── Furniture stage: terminal, never PENDING (Part B/Phase 8). Install only
-      // accepted furniture; review/rejected stay uninstalled. No Furniture V4
-      // provider call here — this just settles the stage from the validated result. ──
-      const furnitureItems = (result.furniture ?? []) as unknown as { familyId?: string; acceptance?: string }[];
-      const furnitureAccepted = furnitureItems.filter((f) => (f as { acceptance?: string }).acceptance !== 'rejected');
-      const furnitureRejected = furnitureItems.filter((f) => (f as { acceptance?: string }).acceptance === 'rejected');
-      let furnitureInstalled = 0;
-      if (furnitureAccepted.length > 0) {
-        try {
-          furnitureInstalled = installer.installFurniture(
-            { accepted: furnitureAccepted as never, review: [], rejected: furnitureRejected as never, audit: { attempted: furnitureItems.length, installed: furnitureAccepted.length } },
-            { runId, stage: 'furniture' },
-          );
-        } catch (fErr) {
-          console.warn('[PascalBuild] furniture install error', fErr);
-        }
-      }
+      // Use the geometric furniture contract for AI results too. This shares
+      // BOQ product matching, GLB fitting, photo rendering and takeoff behavior.
+      const furnitureItems = result.furniture ?? [];
+      const furnitureReviewIds = new Set((result.review ?? []).flatMap((r) => r.sourcePrimitiveIds ?? []));
+      const furnitureRejectedIds = new Set((result.rejectedItems ?? []).flatMap((r) => r.sourcePrimitiveIds ?? []));
+      const furnitureNeedsReview = furnitureItems.filter((f) => furnitureReviewIds.has(f.id) || furnitureRejectedIds.has(f.id));
+      const furnitureAccepted = furnitureItems.filter((f) => !furnitureReviewIds.has(f.id) && !furnitureRejectedIds.has(f.id));
+      const planFurnitureModule = await import('@/features/furniture/plan-furniture');
+      planFurnitureRef.current = planFurnitureModule.planFurnitureFromAi({ ...result, furniture: furnitureAccepted });
+      furnitureInstalledRef.current = null;
+      productsAppliedRef.current = false;
+      setPlanFurnitureTick((t) => t + 1);
       const furnitureOutcome = furnitureItems.length === 0
         ? 'SKIPPED_NO_FURNITURE'
-        : furnitureInstalled > 0 ? 'INSTALLED' : (furnitureAccepted.length > 0 ? 'FAILED_INSTALLATION' : 'PASSED_WITH_REVIEW');
+        : furnitureNeedsReview.length > 0
+          ? `${furnitureNeedsReview.length} NEED REVIEW`
+          : 'READY_FOR_SHARED_PLACEMENT';
       setStage('furniture', {
-        status: furnitureItems.length === 0 ? 'completed' : (furnitureInstalled > 0 ? 'completed' : (furnitureAccepted.length > 0 ? 'failed' : 'review')),
+        status: furnitureItems.length > 0 && furnitureAccepted.length === 0 ? 'review' : 'completed',
         completedAt: Date.now(),
-        installed: furnitureInstalled,
+        installed: 0,
         total: furnitureItems.length,
-        review: furnitureRejected.length,
+        review: furnitureNeedsReview.length,
         message: furnitureOutcome,
-        audit: { attempted: furnitureItems.length, accepted: furnitureAccepted.length, rejected: furnitureRejected.length, installed: furnitureInstalled },
+        audit: { attempted: furnitureItems.length, accepted: furnitureAccepted.length, rejected: furnitureNeedsReview.length, installed: 0 },
       });
+      if (furnitureNeedsReview.length > 0) {
+        push({ type: 'message', role: 'assistant', id: nid(), text: `${furnitureNeedsReview.length} AI furniture placement${furnitureNeedsReview.length === 1 ? '' : 's'} matched a review record and were held out of automatic placement.` });
+      }
       // diagnostics (Requirement 2/4/5)
       const perDoor = (doorLedger.perItem ?? []).map((d) => {
         const node = d.installationSucceeded && d.runtimeWallId ? Object.values(core.useScene.getState().nodes as Record<string, unknown>).find((n) => (n as Record<string, unknown>).metadata && ((n as Record<string, unknown>).metadata as Record<string, unknown>).sourceRecordId === d.openingId) as Record<string, unknown> | undefined : undefined;
@@ -2931,7 +3062,7 @@ export default function Home() {
       projectId?: string | null;
       runId: string;
       extractionMethod: 'ai' | 'geometric';
-      source?: { bytes?: Uint8Array; name?: string };
+      source?: { bytes?: Uint8Array; name?: string; pageNumber?: number };
       result: import('design-build-extraction-contracts').ExtractionResult;
       options?: Record<string, unknown>;
     }) => {
@@ -2944,19 +3075,20 @@ export default function Home() {
       await runPascalSnapshotBuild(
         result,
         source?.bytes,
-        { runId, fileName: source?.name ?? (result as { fileName?: string }).fileName ?? 'extraction' },
+        { runId, fileName: source?.name ?? (result as { fileName?: string }).fileName ?? 'extraction', pageNumber: source?.pageNumber },
       );
     },
     [runPascalSnapshotBuild],
   );
 
   const startProgressiveExtraction = useCallback(async (source: import('design-build-conversation-core').AttachmentRef) => {
-    if (extractionBusy) {
+    if (extractionBusy || extractionStartRef.current) {
       console.warn('[Extract] ignored — a run is already in flight (extractionBusy=true). Cancel it or wait for completion.');
       return;
     }
     console.info('[Extract] start Progressive V3 extraction', { name: source.name, kind: source.kind });
     if (!PROGRESSIVE_ENABLED) { void startAiExtraction(source); return; }
+    extractionStartRef.current = true;
     extractionAbortRef.current?.abort();
     const ac = new AbortController();
     extractionAbortRef.current = ac;
@@ -2968,14 +3100,16 @@ export default function Home() {
     setProgRunId(runId);
     setProgActive(true);
     setProgReview([]);
-    setProgStages({
+    const initialStages: Record<BuildStage, StageCardState> = {
       guide: { status: 'running', startedAt: Date.now(), installed: 0, total: 0, review: 0 },
       slab: { status: 'pending', installed: 0, total: 0, review: 0 },
       walls: { status: 'pending', installed: 0, total: 0, review: 0 },
       windows: { status: 'pending', installed: 0, total: 0, review: 0 },
       doors: { status: 'pending', installed: 0, total: 0, review: 0 },
       furniture: { status: 'pending', installed: 0, total: 0, review: 0 },
-    });
+    };
+    progStagesRef.current = initialStages;
+    setProgStages(initialStages);
     const setStage = (stage: BuildStage, patch: Partial<StageCardState>) =>
       setProgStages((prev) => {
         const next = { ...prev, [stage]: { ...prev[stage], ...patch } };
@@ -3070,10 +3204,14 @@ export default function Home() {
       const mime = source.mime || (source.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream');
       form.append('file', new Blob([bytes as BlobPart], { type: mime }), source.name);
 
-      const res = await fetch('/api/extraction/ai/progressive', { method: 'POST', body: form, signal: ac.signal, headers: providerRequestHeaders('extraction') });
+      const res = await fetch('/api/extraction/ai/progressive', { method: 'POST', body: form, signal: ac.signal, headers: providerRequestHeaders('extraction', 'plan-extraction') });
       if (!res.ok) {
         const j = await res.json().catch(() => ({})) as { code?: string; error?: string };
-        if (j.code === 'PROGRESSIVE_BUILD_DISABLED') { void startAiExtraction(source); return; }
+        if (j.code === 'PROGRESSIVE_BUILD_DISABLED') {
+          // Let this run's finally release the single-flight lock before AI starts.
+          setTimeout(() => { void startAiExtraction(source); }, 0);
+          return;
+        }
         push({ type: 'error', message: apiErrorMessage(res.status, j, 'Progressive extraction') });
         setStage('furniture', { status: 'failed' });
         return;
@@ -3267,6 +3405,7 @@ export default function Home() {
       guideEmitter.off('guide:texture-ready', onGuideReady);
       guideEmitter.off('guide:texture-failed', onGuideFailed);
       setExtractionBusy(false);
+      extractionStartRef.current = false;
       setTimeout(() => setProgActive(false), 4000);
     }
   }, [push, startAiExtraction, nid, extractionBusy, setSceneReadyTick, PROGRESSIVE_ENABLED]);
@@ -3685,7 +3824,8 @@ export default function Home() {
       error={aiRegistry.view.error}
       providers={aiRegistry.view.providers}
       activeProvider={aiRegistry.activeProvider}
-      activeModel={aiRegistry.view.activeExtractionModel?.modelId ?? null}
+      activeModel={aiRegistry.activeModel}
+      automatic={aiRegistry.automatic}
       availableModels={aiRegistry.availableModels}
       onSelectModel={aiRegistry.select}
       onOpenSettings={() => setSettingsOpen(true)}
@@ -3726,13 +3866,17 @@ export default function Home() {
   const aiSettled = aiStages
     ? Object.values(aiStages).every((s) => s.status === 'completed' || s.status === 'review' || s.status === 'failed' || s.status === 'cancelled')
     : false;
+  const aiSceneInstalled = aiStages?.walls.status === 'completed' && (aiStages.walls.installed ?? 0) > 0;
+  const modelReady = extractMethod === 'ai'
+    ? !extractionBusy && aiSettled && aiSceneInstalled
+    : isBuildComplete;
   const buildProgress = {
     committed: extractMethod === 'ai' ? aiCommitted : DIAG.committedWalls,
     // AI/Pascal mode has no fixed wall target — never surface the Geometric 70-wall count.
     total: extractMethod === 'ai' ? aiTotal : DIAG.expectedWalls,
     stage: extractMethod === 'ai' && aiStageLabel ? aiStageLabel : stageLabelOf(DIAG.currentStage),
     terminalState: extractMethod === 'ai'
-      ? (aiSettled ? 'project-ready' : (progActive ? 'building' : 'idle'))
+      ? (modelReady && !extractionBusy ? 'project-ready' : (progActive || extractionBusy ? 'building' : 'idle'))
       : terminalState,
   };
 
@@ -3752,7 +3896,7 @@ export default function Home() {
   const embedPlanNameRef = useRef<string | null>(null);
   const embedProductsRef = useRef<EmbedProduct[]>([]);
   const embedBuildCompleteRef = useRef(false);
-  embedBuildCompleteRef.current = isBuildComplete;
+  embedBuildCompleteRef.current = modelReady;
   const embedPostRef = useRef<(type: string, payload?: Record<string, unknown>) => void>(() => {});
   /** Select the drawn pieces that match and frame them (null: the whole model again). */
   const focusFurniture = (match: ((meta: Record<string, unknown>) => boolean) | null) => {
@@ -3900,7 +4044,7 @@ export default function Home() {
     embedPost('progress', { stage: buildProgress.stage, state: buildProgress.terminalState, committed: buildProgress.committed, total: buildProgress.total });
   }, [embedded, embedPlanName, embedPost, buildProgress.stage, buildProgress.terminalState, buildProgress.committed, buildProgress.total]);
   useEffect(() => {
-    if (!embedded || !isBuildComplete) return;
+    if (!embedded || !modelReady) return;
     const nodes = (getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, unknown> }).nodes;
     void import('@/features/boq/geometric-takeoff').then(({ computeSceneGeometricTakeoff }) => {
       embedPost('model-ready', {
@@ -3909,10 +4053,12 @@ export default function Home() {
         takeoff: computeSceneGeometricTakeoff(nodes, furnitureInstalledRef.current),
       });
     });
-  }, [embedded, embedPost, isBuildComplete]);
-  // Furniture: once the model is complete, the drawn pieces go in as stand-ins, then
-  // BOQ Flow's products (when any have arrived) are attached to the pieces they match.
+  }, [embedded, embedPost, modelReady]);
+  // Furniture goes in as soon as walls exist; BOQ Flow products can then attach to
+  // those drawing-anchored pieces whenever a match is selected.
   const furnitureInstalledRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  const furnitureInstallRequestedRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  const furnitureInstallQueueRef = useRef<Promise<void>>(Promise.resolve());
   // Products are on the pieces: an empty list then takes them off again (an option with none matched).
   const productsAppliedRef = useRef(false);
   const furnishWithProducts = useCallback(async () => {
@@ -3951,13 +4097,33 @@ export default function Home() {
   }, []);
   useEffect(() => {
     const f = planFurnitureRef.current;
-    if (!isBuildComplete || !f || furnitureInstalledRef.current === f) return;
-    furnitureInstalledRef.current = f;
-    void (async () => {
+    // Plan-anchored furniture can be installed as soon as the first wall nodes exist;
+    // don't make the completed wall/opening audit a prerequisite for placement.
+    if (!sceneHasWalls || !f || furnitureInstalledRef.current === f || furnitureInstallRequestedRef.current === f) return;
+    furnitureInstallRequestedRef.current = f;
+    const queued = furnitureInstallQueueRef.current.then(async () => {
+      if (furnitureInstalledRef.current === f) return;
       try {
         const mod = await import('@/features/furniture/plan-furniture');
         const r = await mod.installPlanFurniture(f);
+        furnitureInstalledRef.current = f;
         console.log(`[plan-furniture] ${r.installed} pieces placed from the drawing.`);
+        if (extractMethod === 'ai') {
+          setProgStages((prev) => {
+            const next = {
+              ...prev,
+              furniture: {
+                ...prev.furniture,
+                status: prev.furniture.review ? 'review' as const : 'completed' as const,
+                completedAt: Date.now(),
+                installed: r.installed,
+                total: f.pieces.length,
+              },
+            };
+            progStagesRef.current = next;
+            return next;
+          });
+        }
         const nodes = (getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, unknown> }).nodes;
         const { computeSceneGeometricTakeoff } = await import('@/features/boq/geometric-takeoff');
         embedPostRef.current('furniture-ready', {
@@ -3987,8 +4153,11 @@ export default function Home() {
       } catch (e) {
         console.warn('[plan-furniture] could not place the furniture:', e);
       }
-    })();
-  }, [isBuildComplete, planFurnitureTick, furnishWithProducts]);
+    }).finally(() => {
+      if (furnitureInstallRequestedRef.current === f) furnitureInstallRequestedRef.current = null;
+    });
+    furnitureInstallQueueRef.current = queued;
+  }, [sceneHasWalls, extractMethod, planFurnitureTick, furnishWithProducts]);
   // Each finished render is kept locally for standalone exports and sent to BOQ Flow when embedded.
   useEffect(() => {
     const onRender = (e: Event) => {
@@ -4248,6 +4417,15 @@ export default function Home() {
       setBoqFlowState((s) => ({ ...s, busy: false }));
     }
   }, [boqFlowState.busy, furnishBoqFlowOption]);
+
+  const openProductMatching = useCallback(() => {
+    computeAndSyncStandaloneTakeoff();
+    setRenderStudioOpen(false);
+    setRightRail('export');
+    window.setTimeout(() => {
+      document.getElementById('db-boqflow-matching')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 180);
+  }, [computeAndSyncStandaloneTakeoff]);
 
   // The open export panel follows the model while it is still being built (doors, windows and
   // furniture arrive after the walls).
@@ -4967,6 +5145,7 @@ export default function Home() {
         wallsTotal={DIAG.finalizedWallCount}
         wallsOriginal={DIAG.originalWallCount}
         wallsCompletion={DIAG.completionWallCount}
+        wallsCompletionReview={DIAG.completionReviewCount}
         wallsFinalized={DIAG.finalizedWallCount}
         windowsInstalled={DIAG.windowsInstalledNodes}
         windowsTotal={DIAG.windowsEligible || DIAG.windowsExtracted}
@@ -4988,6 +5167,7 @@ export default function Home() {
           computeAndSyncStandaloneTakeoff();
           setRightRail('export');
         } : undefined}
+        onMatchProducts={!embedded && sceneHasWalls ? openProductMatching : undefined}
         onCancel={extractionBusy ? () => extractionAbortRef.current?.abort() : undefined}
       />
       )}
@@ -5029,6 +5209,7 @@ export default function Home() {
           computeAndSyncStandaloneTakeoff();
           setRightRail('export');
         } : undefined}
+        onMatchProducts={!embedded && sceneHasWalls ? openProductMatching : undefined}
         hidden={renderStudioOpen}
       />
       )}
@@ -5096,6 +5277,7 @@ export default function Home() {
         <PageChooser
           fileName={pageChoice.fileName}
           sheets={pageChoice.sheets}
+          findLabel={pageChoice.findLabel}
           onPick={(page) => { pageChoice.resolve(page); setPageChoice(null); }}
           onCancel={() => { pageChoice.resolve(null); setPageChoice(null); }}
         />

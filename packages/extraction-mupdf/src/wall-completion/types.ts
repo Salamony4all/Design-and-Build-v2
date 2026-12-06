@@ -25,6 +25,15 @@ export interface RawSegment {
   a: Vec2;
   b: Vec2;
   sourceOperationId?: string;
+  /** Source subpaths that contributed this de-duplicated segment. */
+  sourceSubpathIds?: string[];
+  /** Optional stroke/fill/layer metadata preserved from MuPDF vector collection. */
+  strokeWidthPt?: number;
+  hasStroke?: boolean;
+  hasFill?: boolean;
+  shade?: number;
+  fillShade?: number;
+  layer?: string;
 }
 
 export interface ProtectedOpening {
@@ -190,7 +199,7 @@ export interface WallCompletionConfig {
   maxAngleDiffRad: number;
   maxAutoExtensionM: number;
   joinTolM: number; // endpoint join tolerance (open-endpoint detection)
-  scaleMmPerPt: number; // PDF points -> mm scale (for unit-correct opening checks)
+  scaleMmPerPt: number; // source-sheet scale retained for audit; geometry inputs are in meters
   cellSizeM: number;
 }
 

@@ -8,6 +8,8 @@ export const PROVIDER_HEADER = 'x-db-provider';
 export interface RequestProvider {
   providerId?: string;
   modelId?: string;
+  automatic?: boolean;
+  modelCandidates?: string[];
   providerType: 'gemini' | 'openai-compatible';
   baseUrl?: string;
   apiKey?: string;
@@ -67,6 +69,10 @@ export function readRequestProvider(req: Request): RequestProvider | null {
       providerType: j.providerType === 'openai-compatible' ? 'openai-compatible' : 'gemini',
       ...(str(j.providerId, 120) ? { providerId: str(j.providerId, 120) } : {}),
       ...(str(j.modelId, 200) ? { modelId: str(j.modelId, 200) } : {}),
+      ...(j.automatic === true ? { automatic: true } : {}),
+      ...(Array.isArray(j.modelCandidates)
+        ? { modelCandidates: j.modelCandidates.slice(0, 6).map((m) => str(m, 200)).filter((m): m is string => !!m) }
+        : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(str(j.apiKey, 500) ? { apiKey: str(j.apiKey, 500) } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),

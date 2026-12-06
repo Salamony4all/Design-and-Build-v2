@@ -27,6 +27,11 @@ const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
 export interface PrepareLiveDraftsOpts {
   /** Cropped guide image (dataURL) sized to the active building region. */
   guideDataUrl?: string;
+  /**
+   * Ids of a shell already on screen for this drawing (the plan shown before its walls
+   * arrived): the drafts reuse them, so the guide and the slab stay where they are.
+   */
+  ids?: InitialIds & { slab: string };
 }
 
 /**
@@ -39,11 +44,11 @@ export interface PrepareLiveDraftsOpts {
  * defect where guidePlaneTransform() used page dimensions/centre.
  */
 export function prepareLiveDrafts(result: ExtractionResult, opts?: PrepareLiveDraftsOpts): Code06Drafts {
-  const siteId = uid('site');
-  const buildingId = uid('building');
-  const levelId = uid('level');
-  const guideId = uid('guide');
-  const slabId = uid('slab');
+  const siteId = opts?.ids?.site ?? uid('site');
+  const buildingId = opts?.ids?.building ?? uid('building');
+  const levelId = opts?.ids?.level ?? uid('level');
+  const guideId = opts?.ids?.guide ?? uid('guide');
+  const slabId = opts?.ids?.slab ?? uid('slab');
 
   const doc = result.document;
   const metrics: PageMetrics = {

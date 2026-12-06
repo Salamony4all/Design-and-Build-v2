@@ -12,12 +12,13 @@ export interface SheetList { pageCount: number; shown: number; suggested: number
 export interface PageChooserProps {
   fileName: string;
   sheets: SheetList;
+  findLabel?: string;
   /** page: 1-based sheet, 0 = let the app find the plan */
   onPick: (page: number) => void;
   onCancel: () => void;
 }
 
-export function PageChooser({ fileName, sheets, onPick, onCancel }: PageChooserProps) {
+export function PageChooser({ fileName, sheets, findLabel, onPick, onCancel }: PageChooserProps) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     setMounted(true);
@@ -58,7 +59,7 @@ export function PageChooser({ fileName, sheets, onPick, onCancel }: PageChooserP
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
           <button type="button" onClick={onCancel} style={{ background: 'transparent', border: '1px solid rgba(148,163,184,0.35)', color: '#cbd5e1', borderRadius: 10, padding: '8px 14px', cursor: 'pointer' }}>Cancel</button>
-          <button type="button" onClick={() => onPick(0)} style={{ background: '#334155', border: 0, color: '#fff', borderRadius: 10, padding: '8px 14px', cursor: 'pointer' }}>Find it for me (slower)</button>
+          <button type="button" onClick={() => onPick(0)} style={{ background: '#334155', border: 0, color: '#fff', borderRadius: 10, padding: '8px 14px', cursor: 'pointer' }}>{findLabel ?? 'Find it for me (slower)'}</button>
           <button type="button" onClick={() => onPick(sheets.suggested)} style={{ background: '#2563eb', border: 0, color: '#fff', borderRadius: 10, padding: '8px 14px', cursor: 'pointer', fontWeight: 600 }}>Build sheet {sheets.suggested}</button>
         </div>
       </div>

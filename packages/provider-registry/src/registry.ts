@@ -35,6 +35,8 @@ export interface ProviderConfig {
 export interface ModelRef {
   providerId: string;
   modelId: string;
+  /** True when assigned by the development router rather than pinned by a user. */
+  automatic?: boolean;
 }
 
 export interface ProviderRegistryState {

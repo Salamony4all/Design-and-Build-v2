@@ -48,6 +48,8 @@ export interface ProgressiveBuildV3Props {
   onRender?: () => void;
   /** Open the export suite rail once the model is ready. */
   onExport?: () => void;
+  /** Open the BOQ Flow product-matching step after the model is ready. */
+  onMatchProducts?: () => void;
   /** Hide while another right-side panel is open. */
   hidden?: boolean;
 }
@@ -117,7 +119,7 @@ export function guideSignalApplicable(
   return true;
 }
 
-export function ProgressiveBuildV3({ active, stages, review, onCancel, onAcceptReview, onRetryFurniture, wallMap, structural, detail, fileName, onRender, onExport, hidden }: ProgressiveBuildV3Props) {
+export function ProgressiveBuildV3({ active, stages, review, onCancel, onAcceptReview, onRetryFurniture, wallMap, structural, detail, fileName, onRender, onExport, onMatchProducts, hidden }: ProgressiveBuildV3Props) {
   const [collapsed, setCollapsed] = React.useState(false);
   const [showReview, setShowReview] = React.useState(false);
   if (!active || hidden) return null;
@@ -175,6 +177,7 @@ export function ProgressiveBuildV3({ active, stages, review, onCancel, onAcceptR
       onCancel={onCancel}
       onRender={onRender}
       onExport={onExport}
+      onMatchProducts={onMatchProducts}
       ariaLabel="AI build progress"
     >
       {review.length > 0 && (

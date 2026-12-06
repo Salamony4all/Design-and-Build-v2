@@ -15,6 +15,7 @@ export interface AiExtractionControlsProps {
   providers: ProviderSummary[];
   activeProvider: ProviderSummary | null;
   activeModel: string | null;
+  automatic?: boolean;
   availableModels: string[];
   onSelectModel: (providerId: string, modelId: string) => void;
   onOpenSettings: () => void;
@@ -28,6 +29,10 @@ function statusDotClass(s: ProviderVerificationStatus | undefined): string {
 
 function formatModelLabel(modelId: string | null): string {
   if (!modelId) return 'Model';
+  if (modelId.includes('gemini-3.8-flash')) return 'Flash 3.8';
+  if (modelId.includes('gemini-3.5-flash-lite')) return 'Flash-Lite 3.5';
+  if (modelId.includes('gemini-3.5-flash')) return 'Flash 3.5';
+  if (modelId.includes('gemini-3.1-flash-lite')) return 'Flash-Lite 3.1';
   if (modelId.includes('gemini-2.5-flash')) return 'Flash 2.5';
   if (modelId.includes('gemini-2.5-pro')) return 'Pro 2.5';
   if (modelId.includes('gemini-2.0-flash')) return 'Flash 2.0';
@@ -46,6 +51,7 @@ export function AiExtractionControls(props: AiExtractionControlsProps) {
     providers,
     activeProvider,
     activeModel,
+    automatic = false,
     availableModels,
     onSelectModel,
     onOpenSettings,
@@ -85,9 +91,9 @@ export function AiExtractionControls(props: AiExtractionControlsProps) {
 
   return (
     <div className="db-gemini-model-wrapper" aria-label="AI extraction model">
-      <div className="db-gemini-model-pill" title={`Active: ${activeModel || 'Default model'}`}>
+      <div className="db-gemini-model-pill" title={automatic ? `Automatic development default: ${activeModel}. Choose a model to pin it.` : `Active: ${activeModel || 'Default model'}`}>
         <span className={statusDotClass(activeProvider.verificationStatus)} title={`Status: ${activeProvider.verificationStatus ?? 'UNTESTED'}`} />
-        <span className="db-gemini-model-label">{formatModelLabel(activeModel)}</span>
+        <span className="db-gemini-model-label">{automatic ? `Auto · ${formatModelLabel(activeModel)}` : formatModelLabel(activeModel)}</span>
         <ChevronDown className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
         <select
           className="db-gemini-model-select-overlay"
@@ -102,7 +108,10 @@ export function AiExtractionControls(props: AiExtractionControlsProps) {
           }}
         >
           {extractionProviders.map((p) => {
-            const pModels = (p.customModels && p.customModels.length > 0) ? p.customModels : availableModels;
+            const listedModels = (p.customModels && p.customModels.length > 0) ? p.customModels : availableModels;
+            const pModels = p.id === activeProvider.id && activeModel && !listedModels.includes(activeModel)
+              ? [activeModel, ...listedModels]
+              : listedModels;
             if (hasMultipleProviders) {
               return (
                 <optgroup key={p.id} label={p.label || (p.providerType === 'gemini' ? 'Google Gemini' : 'AI Provider')}>

@@ -263,6 +263,7 @@ export function ExportRail({
       {/* Real products and prices from BOQ Flow: its three budgets and its Value Engineer, the same matchers as BOQ Flow's own tables */}
       {boqFlow && onBoqFlowMatchBudgets && onBoqFlowValueEngineer && onBoqFlowSelect && (
         <BoqFlowCard
+          anchorId="db-boqflow-matching"
           state={boqFlow}
           // the ticked option's total is the BOQ shown here, with the user's own edits as they type
           totals={{ ...(boqFlowTotals ?? {}), ...(boqFlow.results[boqFlow.active] ? { [boqFlow.active]: netTotal } : {}) }}

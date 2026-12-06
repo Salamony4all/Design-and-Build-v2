@@ -67,6 +67,11 @@ export interface StagedImportCtx {
   onDoorsCommitted?: (count: number, total: number) => void;
   /** Flag indicating backend streaming is in progress */
   isStreaming?: { current: boolean };
+  /**
+   * The slab is already in the live scene (shown with the guide before the walls arrived):
+   * the slab stage then only reports itself, and the walls follow at once.
+   */
+  slabInstalled?: boolean;
 }
 
 /**
@@ -183,9 +188,9 @@ export function runStagedCode06Import(ctx: StagedImportCtx): StagedImportHandle 
         emit({ type: 'stage-started', phase, at: at(), bootstrapGen: ctx.bootstrapGen, registryKinds: ctx.registryKinds, sceneNodes: Object.keys(ctx.getLiveNodes()).length, dirty: ctx.getDirty() });
         const pre = validateSceneTree(ctx.getLiveNodes(), { rootNodeIds: rootIds });
         emit({ type: 'stage-validated', phase, at: at(), ok: pre.ok, issues: pre.issues.length });
-        ctx.commitNodes([ctx.drafts.slab.node], ctx.levelId);
+        if (!ctx.slabInstalled) ctx.commitNodes([ctx.drafts.slab.node], ctx.levelId);
         emit({ type: 'stage-completed', phase, at: at(), committed: 1 });
-        await tick(160);
+        await tick(ctx.slabInstalled ? 0 : 160);
       }
 
       // --- 2. WALL STAGES (Structural Envelope & Partitions) ---

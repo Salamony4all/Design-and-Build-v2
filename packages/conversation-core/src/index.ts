@@ -22,11 +22,12 @@ export type ChatCommand =
 // Progressive frozen-import build events (Checkpoint 2). Neutral, no Pascal
 // internals — the ChatPanel only renders these; it never triggers scene mutation.
 export type ImportStage =
-  | 'slab' | 'exterior-walls' | 'principal-internal-walls' | 'service-walls' | 'short-partitions' | 'columns' | 'import';
+  | 'slab' | 'exterior-walls' | 'principal-internal-walls' | 'service-walls' | 'short-partitions' | 'columns'
+  | 'furniture' | 'walls' | 'windows' | 'doors' | 'import';
 
 export type ProgressiveImportEvent =
   | { type: 'import-stage-started'; phase: ImportStage; committed: number; total: number }
-  | { type: 'import-stage-progress'; phase: ImportStage; committed: number; total: number; lastWallPhysicalId: string }
+  | { type: 'import-stage-progress'; phase: ImportStage; committed: number; total: number; lastWallPhysicalId?: string; label?: string }
   | { type: 'import-stage-completed'; phase: ImportStage; committed: number }
   | { type: 'import-completed'; walls: number; dirty: number; validationOk: boolean };
 

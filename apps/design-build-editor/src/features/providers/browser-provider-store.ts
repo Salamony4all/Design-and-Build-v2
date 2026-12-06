@@ -12,6 +12,7 @@
 // merged into the list so local development keeps working unchanged.
 
 import { getEphemeralEmbedSync } from '../embed/embed-bridge';
+import { automaticModelRoutingEnabled, chooseAutomaticModel, rankAutomaticModels, type AutoModelTask } from './model-routing';
 
 export type ProviderKind = 'chat' | 'extraction' | 'render';
 export type ProviderType = 'gemini' | 'openai-compatible';
@@ -39,6 +40,7 @@ export interface StoredProvider {
 export interface ModelRef {
   providerId: string;
   modelId: string;
+  automatic?: boolean;
 }
 
 export interface BrowserRegistry {
@@ -321,13 +323,13 @@ export async function providerFetch(url: string, init?: RequestInit): Promise<Re
       const v = await mergedView();
       return json({ activeChatModel: v.activeChatModel, activeExtractionModel: v.activeExtractionModel, activeRenderProvider: v.activeRenderProvider });
     }
-    const body = parseBody(init) as { slot?: string; providerId?: string; modelId?: string };
+    const body = parseBody(init) as { slot?: string; providerId?: string; modelId?: string; automatic?: boolean };
     if (!body.providerId || !body.modelId) return json({ error: 'providerId and modelId are required.', code: 'invalid-input' }, 400);
     const st = loadBrowserRegistry();
     const next: BrowserRegistry = { ...st };
     if (isBrowserProviderId(body.providerId)) {
       if (!st.providers.some((p) => p.id === body.providerId)) return json({ error: 'Provider not found.', code: 'not-found' }, 404);
-      next[slotKey(body.slot)] = { providerId: String(body.providerId), modelId: String(body.modelId) };
+      next[slotKey(body.slot)] = { providerId: String(body.providerId), modelId: String(body.modelId), ...(body.automatic ? { automatic: true } : {}) };
     } else {
       // A local dev server's provider: that server keeps the selection, as before.
       const res = await fetch(url, init);
@@ -359,6 +361,8 @@ export async function providerFetch(url: string, init?: RequestInit): Promise<Re
 export interface RequestProviderPayload {
   providerId?: string;
   modelId?: string;
+  automatic?: boolean;
+  modelCandidates?: string[];
   providerType?: ProviderType;
   baseUrl?: string;
   apiKey?: string;
@@ -433,15 +437,17 @@ export function boqFlowAiHeaders(): Record<string, string> {
  * when the provider for the slot is kept by a local dev server instead, which
  * then uses its own registry exactly as before.
  */
-export function providerRequestHeaders(slot: ProviderKind): Record<string, string> {
+export function providerRequestHeaders(slot: ProviderKind, task?: AutoModelTask): Record<string, string> {
   if (!hasBrowserStore()) return {};
   const st = loadBrowserRegistry();
   const byId = (id?: string) => (id ? st.providers.find((x) => x.id === id) : undefined);
-  const pick = (p: StoredProvider, modelId?: string): RequestProviderPayload => {
+  const pick = (p: StoredProvider, modelId?: string, automatic = false, modelTask: AutoModelTask = 'plan-extraction'): RequestProviderPayload => {
     const key = p.enabled ? apiKeyOf(p) : '';
+    const modelCandidates = automatic ? rankAutomaticModels(p.customModels, p.providerType, modelTask) : [];
     return {
       providerId: p.id,
-      ...(modelId ? { modelId } : {}),
+      ...(automatic && modelCandidates[0] ? { modelId: modelCandidates[0] } : modelId ? { modelId } : {}),
+      ...(automatic ? { automatic: true, modelCandidates } : {}),
       providerType: p.providerType,
       ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
       ...(key ? { apiKey: key } : {}),
@@ -460,7 +466,28 @@ export function providerRequestHeaders(slot: ProviderKind): Record<string, strin
   } else {
     const ref = slot === 'chat' ? st.activeChatModel ?? st.activeExtractionModel : st.activeExtractionModel;
     const p = byId(ref?.providerId);
-    if (ref && p) payload = pick(p, ref.modelId);
+    const modelTask: AutoModelTask = task ?? (slot === 'chat' ? 'chat' : 'plan-extraction');
+    if (ref?.automatic && automaticModelRoutingEnabled()) {
+      const summaries = st.providers.map((provider) => toSummary(provider));
+      const desiredKind = slot === 'chat' ? 'chat' : 'extraction';
+      const currentChoice = p?.enabled && apiKeyOf(p).length > 0
+        ? chooseAutomaticModel([toSummary(p)], desiredKind, modelTask)
+        : null;
+      const resolvedChoice = currentChoice ?? chooseAutomaticModel(summaries, desiredKind, modelTask)
+        ?? (slot === 'chat' ? chooseAutomaticModel(summaries, 'extraction', modelTask) : null);
+      const autoProvider = resolvedChoice ? byId(resolvedChoice.providerId) : undefined;
+      if (resolvedChoice && autoProvider) payload = pick(autoProvider, resolvedChoice.modelId, true, modelTask);
+    } else if (ref && p) {
+      // Production keeps the saved default model fixed; development can re-rank it per task.
+      payload = pick(p, ref.modelId, false, modelTask);
+    } else if (!ref && automaticModelRoutingEnabled()) {
+      const summaries = st.providers.map((provider) => toSummary(provider));
+      const desiredKind = slot === 'chat' ? 'chat' : 'extraction';
+      const choice = chooseAutomaticModel(summaries, desiredKind, modelTask)
+        ?? (slot === 'chat' ? chooseAutomaticModel(summaries, 'extraction', modelTask) : null);
+      const autoProvider = choice ? byId(choice.providerId) : undefined;
+      if (choice && autoProvider) payload = pick(autoProvider, choice.modelId, true, modelTask);
+    }
   }
   if (!payload) return {};
   return { [PROVIDER_HEADER]: toBase64(JSON.stringify(payload)) };

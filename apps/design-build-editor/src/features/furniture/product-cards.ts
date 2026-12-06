@@ -12,11 +12,13 @@
 
 import * as THREE from 'three';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
-import { cardNormal } from './card-orientation';
+import { cardNormal, effectiveCardFacing } from './card-orientation';
 
 /** Height of the coloured pad under a photo, in metres. */
 export const PAD_TOP_M = 0.03;
 const CARD_KEY = 'dbProductCard';
+/** Marks a photo card kept hidden in the interactive 3D view because a 3D GLB mesh represents the piece (revealed during render captures). */
+const HIDDEN_FOR_3D_KEY = 'dbHiddenFor3dModel';
 /** Marks the photo and silhouette planes of a card (kept out of picking and the model-line passes). */
 const CARD_MESH_KEY = 'dbProductCardMesh';
 /** What a card was made for (product, height, footprint): another one is made when it changes. */
@@ -337,11 +339,23 @@ const euler = new THREE.Euler();
 /** One plane, its foot on y = 0 (scaled per card). */
 const CARD_PLANE = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
 
-function makeCard(productId: string, cut: Cutout, kind: string, foot: readonly number[], heightM: number | undefined, sig: string, facing: number | null): THREE.Group {
+function makeCard(
+  productId: string,
+  cut: Cutout,
+  kind: string,
+  foot: readonly number[],
+  heightM: number | undefined,
+  sig: string,
+  facing: number | null,
+  initialRotationY = 0,
+  hiddenFor3dModel = false,
+): THREE.Group {
   const card = new THREE.Group();
   card.name = 'Product photo';
   card.userData[CARD_KEY] = productId;
   card.userData[SIG_KEY] = sig;
+  card.userData[HIDDEN_FOR_3D_KEY] = hiddenFor3dModel;
+  card.visible = !hiddenFor3dModel;
   const front = new THREE.Mesh(CARD_PLANE, cut.front);
   const back = new THREE.Mesh(CARD_PLANE, cut.back);
   for (const m of [front, back]) {
@@ -364,8 +378,8 @@ function makeCard(productId: string, cut: Cutout, kind: string, foot: readonly n
     parent.getWorldQuaternion(parentQ);
     parent.getWorldPosition(cardPos);
     euler.setFromQuaternion(parentQ, 'YXZ');
-    // the item's own turn (plan furniture stands unturned, but the editor can turn it)
-    const worldFacing = facing === null ? null : facing - euler.y;
+    // Only apply turns added after initial placement (3D GLB assets carry fitted initialRotationY).
+    const worldFacing = effectiveCardFacing(facing, euler.y, initialRotationY);
     camera.getWorldDirection(viewDir);
     if (viewDir.y < -0.9) {
       // Top view: flat inside the footprint, the photo's foot towards the piece's front.
@@ -439,7 +453,9 @@ export function syncProductCards(): { cards: number; waiting: number } {
       const foot = Array.isArray(n.metadata.sizeM) ? (n.metadata.sizeM as number[]) : [0.8, 0.8];
       const heightM = typeof product?.heightM === 'number' ? product.heightM : undefined;
       const facing = typeof n.metadata.facing === 'number' && Number.isFinite(n.metadata.facing) ? (n.metadata.facing as number) : null;
-      const sig = `${product?.id ?? ''}|${heightM ?? ''}|${foot.map((v) => Math.round(v * 100)).join('x')}|${facing === null ? '' : Math.round(facing * 1000)}`;
+      const initialRotationY = typeof n.metadata.initialRotationY === 'number' && Number.isFinite(n.metadata.initialRotationY) ? (n.metadata.initialRotationY as number) : 0;
+      const hiddenFor3dModel = Boolean(n.metadata.modelSource);
+      const sig = `${product?.id ?? ''}|${heightM ?? ''}|${foot.map((v) => Math.round(v * 100)).join('x')}|${facing === null ? '' : Math.round(facing * 1000)}|${Math.round(initialRotationY * 1000)}|${hiddenFor3dModel ? 1 : 0}`;
       const have = obj.children.filter((c) => c.userData[CARD_KEY]);
       if (want && product?.id && have.length === 1 && have[0].userData[SIG_KEY] === sig) {
         cards++;
@@ -447,7 +463,7 @@ export function syncProductCards(): { cards: number; waiting: number } {
       }
       for (const c of have) obj.remove(c);
       if (want && product?.id) {
-        obj.add(makeCard(product.id, want, String(n.metadata.kind ?? ''), foot, heightM, sig, facing));
+        obj.add(makeCard(product.id, want, String(n.metadata.kind ?? ''), foot, heightM, sig, facing, initialRotationY, hiddenFor3dModel));
         cards++;
       }
     }
@@ -457,11 +473,13 @@ export function syncProductCards(): { cards: number; waiting: number } {
   return { cards, waiting };
 }
 
-/** Show or hide every product photo (the plain plan is captured without them). */
+/** Show or hide every product photo (the plain plan is captured without them; 3D GLB items keep their card hidden in live view). */
 export function setProductCardsVisible(visible: boolean): void {
   try {
     for (const obj of stores().sceneRegistry.nodes.values()) {
-      for (const c of obj.children) if (c.userData[CARD_KEY]) c.visible = visible;
+      for (const c of obj.children) {
+        if (c.userData[CARD_KEY]) c.visible = visible && !c.userData[HIDDEN_FOR_3D_KEY];
+      }
     }
   } catch {
     /* scene not ready */
@@ -469,16 +487,25 @@ export function setProductCardsVisible(visible: boolean): void {
 }
 
 /**
- * Take the coloured pads from under the product photos, keeping the photos: AI renders
- * would draw the pads as rugs and the code colours as upholstery. Returns the undo.
+ * Take the coloured pads (or 3D proxy meshes when a product photo exists) from under the product photos,
+ * keeping/revealing the photos for AI renders. Returns the undo.
  */
 export function hideProductPads(): () => void {
   const hidden: THREE.Object3D[] = [];
+  const revealedCards: THREE.Object3D[] = [];
   try {
     for (const obj of stores().sceneRegistry.nodes.values()) {
-      if (!obj.children.some((c) => c.userData[CARD_KEY])) continue;
+      const cardChildren = obj.children.filter((c) => c.userData[CARD_KEY]);
+      if (cardChildren.length === 0) continue;
       for (const c of obj.children) {
-        if (c.userData[CARD_KEY] || !c.visible) continue;
+        if (c.userData[CARD_KEY]) {
+          if (c.userData[HIDDEN_FOR_3D_KEY] && !c.visible) {
+            c.visible = true;
+            revealedCards.push(c);
+          }
+          continue;
+        }
+        if (!c.visible) continue;
         c.visible = false;
         hidden.push(c);
       }
@@ -488,6 +515,7 @@ export function hideProductPads(): () => void {
   }
   return () => {
     for (const o of hidden) o.visible = true;
+    for (const c of revealedCards) c.visible = false;
   };
 }
 

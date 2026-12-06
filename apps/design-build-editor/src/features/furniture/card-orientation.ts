@@ -11,6 +11,19 @@ export function wrapAngle(a: number): number {
 }
 
 /**
+ * Effective world facing of a product card mounted under an object whose current world yaw
+ * is `parentYawY` and whose fitted initial placement yaw was `initialRotationY`.
+ */
+export function effectiveCardFacing(
+  facing: number | null | undefined,
+  parentYawY: number,
+  initialRotationY = 0,
+): number | null {
+  if (facing === null || facing === undefined || !Number.isFinite(facing)) return null;
+  return facing - (parentYawY - (Number.isFinite(initialRotationY) ? initialRotationY : 0));
+}
+
+/**
  * Plan angle of the photo side of a standing card. With a known front (`facing`, plan
  * angle) the card stays turned with its product and swings towards the camera
  * (`toCamera`, plan angle from the piece) by at most `limit`, so it never shows edge-on:

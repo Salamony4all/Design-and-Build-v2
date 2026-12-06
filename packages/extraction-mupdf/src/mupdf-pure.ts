@@ -191,7 +191,7 @@ export interface MuPdfPureResult {
   /** Real-world scale (mm per PDF point), derived from the drawing's dimension
    *  text via MuPDF — no pdf2json. Used to convert walls to meters. */
   scaleMmPerPt: number;
-  scaleSource: 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block';
+  scaleSource: PureScaleSource;
   /** which wall stages produced `accepted`: the fill-based legacy stages or the general detector */
   wallEngine?: 'legacy' | 'general';
   /** why that engine was chosen (diagnostic) */
@@ -1443,7 +1443,7 @@ function derivePureScaleMmPerPt(
   return { mmPerPt: 1, source: 'fallback' };
 }
 
-export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block';
+export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block' | 'ai-assisted';
 
 /**
  * Final scale. The legacy rule above (largest number on the sheet / building width)
@@ -1458,6 +1458,7 @@ function resolveScale(
   vectors: MuVector[],
   pageBounds: Bounds,
   legacy: { mmPerPt: number; source: 'dim-text' | 'fallback' },
+  aiScaleHintMmPerPt?: number,
 ): { mmPerPt: number; source: PureScaleSource } {
   try {
     const json = (page.toStructuredText('preserve-whitespace') as unknown as { asJSON: () => string }).asJSON();
@@ -1469,10 +1470,18 @@ function resolveScale(
     );
     if (est) {
       const legacyAgrees = legacy.source === 'dim-text' && Math.abs(est.mmPerPt - legacy.mmPerPt) / legacy.mmPerPt <= 0.03;
-      if (!legacyAgrees) return { mmPerPt: est.mmPerPt, source: est.source };
+      // Preserve the established result when strong in-house evidence already
+      // agrees; an AI hint is only eligible when the in-house detector has no result.
+      if (legacyAgrees) return legacy;
+      return { mmPerPt: est.mmPerPt, source: est.source };
     }
   } catch {
     // no text layer / unexpected structure: keep the legacy value
+  }
+  // The model may read an explicit printed ratio that the PDF's text layer missed.
+  // It never replaces dimension-line voting or an in-house title-block result.
+  if (Number.isFinite(aiScaleHintMmPerPt) && aiScaleHintMmPerPt! >= 1 && aiScaleHintMmPerPt! <= 1000) {
+    return { mmPerPt: aiScaleHintMmPerPt!, source: 'ai-assisted' };
   }
   return legacy;
 }
@@ -1482,7 +1491,8 @@ export function extractPureWallResult(
   pageNumber?: number,
   legacyForRecall?: { insideRoi: { id: string; a: Vec2; b: Vec2 }[]; sourcePageWidth: number },
   cfg?: PureWallConfig,
-  captureLineage?: false
+  captureLineage?: false,
+  aiScaleHintMmPerPt?: number,
 ): MuPdfPureResult;
 
 export function extractPureWallResult(
@@ -1490,7 +1500,8 @@ export function extractPureWallResult(
   pageNumber: number,
   legacyForRecall: { insideRoi: { id: string; a: Vec2; b: Vec2 }[]; sourcePageWidth: number } | undefined,
   cfg: PureWallConfig | undefined,
-  captureLineage: true
+  captureLineage: true,
+  aiScaleHintMmPerPt?: number,
 ): MuPdfLineageAuditResult;
 
 export function extractPureWallResult(
@@ -1498,7 +1509,8 @@ export function extractPureWallResult(
   pageNumber = 0,
   legacyForRecall?: { insideRoi: { id: string; a: Vec2; b: Vec2 }[]; sourcePageWidth: number },
   cfg: PureWallConfig = PURE_DEFAULTS,
-  captureLineage = false
+  captureLineage = false,
+  aiScaleHintMmPerPt?: number,
 ): MuPdfPureResult | MuPdfLineageAuditResult {
   const t0 = Date.now();
   const doc = mupdf.Document.openDocument(data as any, 'application/pdf');
@@ -1910,6 +1922,7 @@ export function extractPureWallResult(
     vectors,
     pageBoundsMupdf,
     derivePureScaleMmPerPt(page, roiMupdf),
+    aiScaleHintMmPerPt,
   );
   const pureResult: MuPdfPureResult = {
     pageBoundsMupdf,

@@ -20,6 +20,7 @@ export interface RailProps {
   wallsTotal?: number;
   wallsOriginal?: number;
   wallsCompletion?: number;
+  wallsCompletionReview?: number;
   wallsFinalized?: number;
   windowsInstalled?: number;
   windowsTotal?: number;
@@ -43,6 +44,7 @@ export interface RailProps {
   failed?: boolean;
   onRender?: () => void;
   onExport?: () => void;
+  onMatchProducts?: () => void;
   onCancel?: () => void;
 }
 
@@ -97,10 +99,16 @@ export function BuildProgressRail(p: RailProps) {
       onCancel={p.onCancel}
       onRender={p.onRender}
       onExport={p.onExport}
+      onMatchProducts={p.onMatchProducts}
       ariaLabel="Build progress"
     >
       {review > 0 && status !== 'running' ? (
         <p className="db-bc__note">{review === 1 ? '1 opening was left for review' : `${review} openings were left for review`}</p>
+      ) : null}
+      {(p.wallsCompletionReview ?? 0) > 0 && status !== 'running' ? (
+        <p className="db-bc__note">
+          {p.wallsCompletionReview === 1 ? '1 possible wall completion was left out' : `${p.wallsCompletionReview} possible wall completions were left out`} because the drawing evidence was uncertain.
+        </p>
       ) : null}
     </BuildCard>
   );

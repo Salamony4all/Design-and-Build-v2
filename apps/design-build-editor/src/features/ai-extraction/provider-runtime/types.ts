@@ -27,6 +27,7 @@ export interface ProviderSummary {
 export interface ModelRef {
   providerId: string;
   modelId: string;
+  automatic?: boolean;
 }
 
 /** Response body of GET /api/providers. */
@@ -42,6 +43,7 @@ export interface SelectModelRequest {
   slot: ProviderKind;
   providerId: string;
   modelId: string;
+  automatic?: boolean;
 }
 
 /** Single-source-of-truth view consumed by the landing AI controls. */

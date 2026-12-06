@@ -7,14 +7,16 @@ import { NextRequest, NextResponse, after } from 'next/server';
 import type { ExtractionResult } from 'design-build-extraction-contracts';
 import type { MuPdfPureWindowResult, MuPdfPureDoorResult } from 'design-build-extraction-mupdf';
 import { completeWalls } from 'design-build-extraction-mupdf';
-import type { RawSegment, ProtectedOpening } from 'design-build-extraction-mupdf';
+import type { AcceptedWall, RawSegment, ProtectedOpening } from 'design-build-extraction-mupdf';
 import { choosePlanPage } from './plan-page';
 import { createExtractionRunStore, extractionKey, streamRun, type ExtractionRunStore } from './extraction-runs';
 import { checkFurnitureWithAi, type FurnitureCheckReport } from './furniture-ai';
 import { readRequestProvider } from '@/features/providers/request-provider';
+import { automaticModelRoutingEnabled, rankAutomaticModels, type AutoModelTask } from '@/features/providers/model-routing';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
 const MAX_BYTES = 25 * 1024 * 1024; // 25 MB
 const ALLOWED_MIME = new Set([
@@ -43,24 +45,27 @@ async function extractMultiPagePlanCandidate(
   doc: any,
   bytes: Uint8Array,
   collectPageVectors: (page: any, skipImages: boolean, pageIndex: number) => any,
-  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean) => any,
+  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean, aiScaleHintMmPerPt?: number) => any,
   step?: (message: string) => Promise<void>,
   /** 0-based page the user chose in the page chooser; skips the search for the plan. */
   chosenPage?: number,
+  scaleHintForPage?: (page: any) => Promise<number | undefined>,
 ) {
   const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
   if (chosenPage !== undefined && chosenPage >= 0 && chosenPage < count && count > 1) {
     const page = doc.loadPage(chosenPage);
     const captured = collectPageVectors(page, false, chosenPage);
     await step?.(`Tracing the walls of page ${chosenPage + 1}`);
-    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true);
+    const scaleHint = await scaleHintForPage?.(page);
+    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true, scaleHint);
     return { pageIndex: chosenPage, page, captured, wallRaw };
   }
   if (count <= 1) {
     const page = doc.loadPage(0);
     const captured = collectPageVectors(page, false, 0);
     await step?.('Tracing the walls');
-    const wallRaw = extractPureWallResult(bytes, 0, undefined, undefined, true);
+    const scaleHint = await scaleHintForPage?.(page);
+    const wallRaw = extractPureWallResult(bytes, 0, undefined, undefined, true, scaleHint);
     return { pageIndex: 0, page, captured, wallRaw };
   }
   const limit = Math.min(count, 25);
@@ -106,7 +111,8 @@ async function extractMultiPagePlanCandidate(
   const page = doc.loadPage(planIdx);
   const captured = collectPageVectors(page, false, planIdx);
   await step?.(`Tracing the walls of page ${planIdx + 1}`);
-  const wallRaw = extractPureWallResult(bytes, planIdx, undefined, undefined, true);
+  const scaleHint = await scaleHintForPage?.(page);
+  const wallRaw = extractPureWallResult(bytes, planIdx, undefined, undefined, true, scaleHint);
   return { pageIndex: planIdx, page, captured, wallRaw };
 }
 
@@ -119,6 +125,195 @@ function fail(code: string, message: string, status: number, detail?: string) {
 
 type MupdfLib = typeof import('design-build-extraction-mupdf');
 type Pt = { x: number; y: number };
+type ScaleAi = { runtime: import('design-build-extraction-ai').AiModelRuntime; modelId: string };
+
+function requestModelForTask(p: ReturnType<typeof readRequestProvider>, task: AutoModelTask): string | undefined {
+  if (!p) return undefined;
+  if (p.automatic && automaticModelRoutingEnabled()) {
+    return rankAutomaticModels(p.modelCandidates, p.providerType, task)[0] || p.modelId;
+  }
+  return p.modelId || p.modelCandidates?.[0];
+}
+
+/** Resolve the active provider only for this request; its key is never persisted. */
+async function scaleAiFor(req: NextRequest): Promise<ScaleAi | null> {
+  const p = readRequestProvider(req);
+  const modelId = requestModelForTask(p, 'scale-recognition');
+  if (!p?.apiKey || !modelId || (p.providerType === 'openai-compatible' && !p.baseUrl)) return null;
+  try {
+    const { createModelRuntime, GOOGLE_MODEL_MAP } = await import('design-build-extraction-ai');
+    return {
+      runtime: createModelRuntime({
+        providerId: p.providerId ?? 'browser',
+        providerType: p.providerType,
+        ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
+        apiKey: p.apiKey,
+        ...(p.headers ? { headers: p.headers } : {}),
+      }),
+      modelId: GOOGLE_MODEL_MAP[modelId] || modelId,
+    };
+  } catch {
+    console.warn('[MuPdfRoute] Scale model setup unavailable; continuing with in-house scale detection.');
+    return null;
+  }
+}
+
+/** Read an explicit printed ratio from the chosen sheet. A short timeout and every failure
+ *  fall back to the in-house dimension and title-block detectors. */
+async function recognizePrintedScale(
+  mupdf: typeof import('mupdf'),
+  page: any,
+  ai: ScaleAi | null,
+): Promise<number | undefined> {
+  if (!ai) return undefined;
+  let pix: any;
+  try {
+    const bounds = page.getBounds() as number[];
+    const width = Math.max(1, (bounds[2] ?? 1) - (bounds[0] ?? 0));
+    const height = Math.max(1, (bounds[3] ?? 1) - (bounds[1] ?? 0));
+    const zoom = 1600 / Math.max(width, height);
+    pix = page.toPixmap(mupdf.Matrix.scale(zoom, zoom), mupdf.ColorSpace.DeviceRGB, false, true);
+    const png = Buffer.from(pix.asPNG());
+    pix.destroy?.();
+    pix = null;
+    if (png.length > 4_000_000) return undefined;
+    const answer = await ai.runtime.generate({
+      prompt: 'Read only the explicit printed architectural drawing scale on this sheet. Do not estimate scale from room sizes, dimensions, page size, or visual appearance. If an explicit ratio such as SCALE 1:50 is legible, return JSON {"denominator":50,"evidence":"SCALE 1:50","confidence":0.95}. If no explicit ratio is legible, return {"denominator":null,"evidence":"","confidence":0}.',
+      imageBase64: png.toString('base64'),
+      imageMimeType: 'image/png',
+      modelId: ai.modelId,
+      json: true,
+      timeoutMs: 6000,
+    });
+    const raw = answer.text.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
+    const parsed = JSON.parse(raw) as { denominator?: unknown; evidence?: unknown; confidence?: unknown };
+    const denominator = Number(parsed.denominator);
+    const evidence = typeof parsed.evidence === 'string' ? parsed.evidence : '';
+    const confidence = Number(parsed.confidence);
+    if (!Number.isInteger(denominator) || denominator < 5 || denominator > 1000 || !Number.isFinite(confidence) || confidence < 0.82) return undefined;
+    const ratio = new RegExp(`\\b1\\s*[:/]\\s*${denominator}\\b`);
+    if (!/scale/i.test(evidence) || !ratio.test(evidence)) return undefined;
+    return denominator * 25.4 / 72;
+  } catch {
+    console.warn('[MuPdfRoute] Printed-scale AI hint unavailable; continuing with in-house scale detection.');
+    return undefined;
+  } finally {
+    pix?.destroy?.();
+  }
+}
+
+function completionMetersPerPoint(pureResult: any): number {
+  const scale = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
+  return Number.isFinite(scale) && scale > 0 ? scale : 13.12766664766308 / 1000;
+}
+
+function completionPointToMeters(point: Pt, metersPerPoint: number): Pt {
+  return { x: point.x * metersPerPoint, y: point.y * metersPerPoint };
+}
+
+function completionMetersToPoint(point: Pt, metersPerPoint: number): Pt {
+  return { x: point.x / metersPerPoint, y: point.y / metersPerPoint };
+}
+
+function acceptedWallsForCompletion(pureResult: any): AcceptedWall[] {
+  const metersPerPoint = completionMetersPerPoint(pureResult);
+  return (pureResult.accepted ?? []).filter((wall: any) => wall.centerline?.a && wall.centerline?.b).map((wall: any) => ({
+    physicalWallId: wall.physicalWallId ?? wall.id,
+    startM: completionPointToMeters(wall.centerline.a, metersPerPoint),
+    endM: completionPointToMeters(wall.centerline.b, metersPerPoint),
+    thicknessM: typeof wall.thickness === 'number'
+      ? wall.thickness * metersPerPoint
+      : (wall.thicknessM ?? 0.2),
+    sourceSegmentIds: [...new Set([...(wall.sourceSubpathIds ?? []), ...(wall.sourceStrokeIds ?? [])])],
+  }));
+}
+
+function completionSegmentsForVectors(
+  vectors: any[],
+  collectSegments: (vectors: any[]) => any[],
+  metersPerPoint: number,
+  roiMupdf?: [number, number, number, number],
+  applyRoi = false,
+): RawSegment[] {
+  const layerByOp = new Map<string, string>();
+  for (const v of vectors) {
+    const layer = typeof v?.layer === 'string' ? v.layer.trim() : '';
+    if (!layer) continue;
+    const keys = [v.id, v.opId, v.sourceRootId, ...(Array.isArray(v.subpathIds) ? v.subpathIds : [])];
+    for (const k of keys) {
+      if (typeof k === 'string' && k) layerByOp.set(k, layer);
+    }
+  }
+  const padPt = applyRoi && Array.isArray(roiMupdf) && roiMupdf.length === 4 ? (4.0 / metersPerPoint) : 0;
+  const rx0 = applyRoi && roiMupdf ? roiMupdf[0] - padPt : -Infinity;
+  const ry0 = applyRoi && roiMupdf ? roiMupdf[1] - padPt : -Infinity;
+  const rx1 = applyRoi && roiMupdf ? roiMupdf[2] + padPt : Infinity;
+  const ry1 = applyRoi && roiMupdf ? roiMupdf[3] + padPt : Infinity;
+  const inRoi = (x: number, y: number) => x >= rx0 && x <= rx1 && y >= ry0 && y <= ry1;
+
+  const out: RawSegment[] = [];
+  for (const segment of collectSegments(vectors)) {
+    if (applyRoi && roiMupdf) {
+      const mx = (segment.a.x + segment.b.x) * 0.5;
+      const my = (segment.a.y + segment.b.y) * 0.5;
+      if (!inRoi(segment.a.x, segment.a.y) && !inRoi(segment.b.x, segment.b.y) && !inRoi(mx, my)) continue;
+    }
+    const layer =
+      layerByOp.get(segment.op) ??
+      (Array.isArray(segment.sourceSubpathIds)
+        ? segment.sourceSubpathIds.map((id: string) => layerByOp.get(id)).find(Boolean)
+        : undefined);
+    out.push({
+      id: segment.id,
+      a: completionPointToMeters(segment.a, metersPerPoint),
+      b: completionPointToMeters(segment.b, metersPerPoint),
+      sourceOperationId: segment.op,
+      sourceSubpathIds: segment.sourceSubpathIds ?? [],
+      strokeWidthPt: typeof segment.w === 'number' ? segment.w : undefined,
+      hasStroke: typeof segment.stroke === 'boolean' ? segment.stroke : undefined,
+      hasFill: typeof segment.fill === 'boolean' ? segment.fill : undefined,
+      shade: typeof segment.shade === 'number' ? segment.shade : undefined,
+      fillShade: typeof segment.fillShade === 'number' ? segment.fillShade : undefined,
+      ...(layer ? { layer } : {}),
+    });
+  }
+  return out;
+}
+
+function protectedOpeningFromInterval(
+  openingId: string,
+  openingType: ProtectedOpening['openingType'],
+  physicalWallId: string | undefined,
+  interval: { from: number; to: number; unit?: string } | undefined,
+  acceptedWalls: AcceptedWall[],
+  metersPerPoint: number,
+): ProtectedOpening | null {
+  if (!physicalWallId || !interval || interval.unit && interval.unit !== 'mupdf-point') return null;
+  const wall = acceptedWalls.find((candidate) => candidate.physicalWallId === physicalWallId);
+  if (!wall) return null;
+  const dx = wall.endM.x - wall.startM.x;
+  const dy = wall.endM.y - wall.startM.y;
+  const length = Math.hypot(dx, dy);
+  if (!(length > 0)) return null;
+  const fromM = Math.min(interval.from, interval.to) * metersPerPoint;
+  const toM = Math.max(interval.from, interval.to) * metersPerPoint;
+  if (!(toM > fromM)) return null;
+  const ux = dx / length;
+  const uy = dy / length;
+  const worldStart = { x: wall.startM.x + ux * fromM, y: wall.startM.y + uy * fromM };
+  const worldEnd = { x: wall.startM.x + ux * toM, y: wall.startM.y + uy * toM };
+  return {
+    openingId,
+    openingType,
+    selectedPhysicalWallId: physicalWallId,
+    worldStart,
+    worldEnd,
+    worldCentre: { x: (worldStart.x + worldEnd.x) / 2, y: (worldStart.y + worldEnd.y) / 2 },
+    widthM: toM - fromM,
+    confidence: 'VERIFIED',
+    protectionStatus: 'VERIFIED_OPENING',
+  };
+}
 
 /**
  * Drops from the wall reader's walls what is no wall: where the drawing hatches its walls,
@@ -226,7 +421,8 @@ interface FurnitureAi {
 async function furnitureAiFor(req: NextRequest, mupdf: typeof import('mupdf')): Promise<FurnitureAi | null> {
   if (req.nextUrl.searchParams.get('furnitureCheck') !== 'ai') return null;
   const p = readRequestProvider(req);
-  if (!p?.apiKey || !p.modelId) return null;
+  const selectedModelId = requestModelForTask(p, 'furniture-check');
+  if (!p?.apiKey || !selectedModelId) return null;
   if (p.providerType === 'openai-compatible' && !p.baseUrl) return null;
   const { createModelRuntime, GOOGLE_MODEL_MAP } = await import('design-build-extraction-ai');
   const { FURNITURE_CHECK_VERSION } = await import('design-build-extraction-mupdf');
@@ -238,10 +434,85 @@ async function furnitureAiFor(req: NextRequest, mupdf: typeof import('mupdf')): 
       apiKey: p.apiKey,
       ...(p.headers ? { headers: p.headers } : {}),
     }),
-    modelId: GOOGLE_MODEL_MAP[p.modelId] || p.modelId,
+    modelId: GOOGLE_MODEL_MAP[selectedModelId] || selectedModelId,
     mupdf,
     version: FURNITURE_CHECK_VERSION,
   };
+}
+
+/**
+ * Furniture is read from the drawing only when asked for: ?furniture=on on the request, or
+ * DB_FURNITURE_READ=on on the server (?furniture=off turns it off again). On a sheet whose
+ * furniture layers hold a hundred thousand strokes it took two minutes and more, after the
+ * model itself was ready, and the read did not end until it had.
+ */
+function furnitureWanted(req: NextRequest): boolean {
+  const asked = req.nextUrl.searchParams.get('furniture');
+  if (asked === 'on') return true;
+  if (asked === 'off') return false;
+  return process.env.DB_FURNITURE_READ === 'on';
+}
+
+/** The answer's furniture when none was read. */
+const NO_FURNITURE = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
+
+/**
+ * The plan's picture under the model: the page drawn at about 1600 px on its longer side,
+ * cut to the building. Never fatal: undefined when it cannot be drawn.
+ */
+async function renderGuide(mupdf: typeof import('mupdf'), page: any, pureResult: any, logLabel: string): Promise<string | undefined> {
+  try {
+    const [px0, py0, px1, py1] = pureResult.pageBoundsMupdf;
+    const [rx0, ry0, rx1, ry1] = pureResult.activeBuildingRegionMupdf;
+    const pageWpt = px1 - px0;
+    const pageHpt = py1 - py0;
+    const zoom = Math.max(1600 / pageWpt, 1600 / pageHpt);
+    const matrix = mupdf.Matrix.scale(zoom, zoom);
+    const pix = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, false);
+    const W = pix.getWidth();
+    const H = pix.getHeight();
+    const left = Math.max(0, Math.min(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
+    const right = Math.min(W, Math.max(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
+    const top = Math.max(0, Math.min(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
+    const bottom = Math.min(H, Math.max(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
+    const cw = right - left;
+    const ch = bottom - top;
+    if (!(cw > 10 && ch > 10)) return undefined;
+    const full = Buffer.from(pix.getPixels() as unknown as Uint8Array);
+    const cropped = Buffer.alloc(cw * ch * 4);
+    for (let y = 0; y < ch; y++) {
+      const srcRow = (top + y) * pix.getStride() + left * 3;
+      const dstRow = y * cw * 4;
+      for (let x = 0; x < cw; x++) {
+        cropped[dstRow + x * 4] = full[srcRow + x * 3];
+        cropped[dstRow + x * 4 + 1] = full[srcRow + x * 3 + 1];
+        cropped[dstRow + x * 4 + 2] = full[srcRow + x * 3 + 2];
+        cropped[dstRow + x * 4 + 3] = 255;
+      }
+    }
+    const { encodePng } = await import('@/harness/encode-png');
+    const pngBuf = encodePng(cropped, cw, ch);
+    return `data:image/png;base64,${pngBuf.toString('base64')}`;
+  } catch (ge) {
+    console.warn(`[${logLabel}] guide rendering skipped:`, ge);
+    return undefined;
+  }
+}
+
+/**
+ * What the client needs to show the drawing and the slab before the walls arrive: the page
+ * frame, the slab (the building's rectangle) and the building region the guide is cut to.
+ * All three come from the traced page alone, so they are the ones the walls arrive with.
+ */
+function planShell(toExtractionResult: MupdfLib['toExtractionResult'], pureResult: any, fileName: string) {
+  const plan = toExtractionResult(pureResult, { fileName });
+  return { document: plan.document, slab: plan.slab, activeBuildingRegionMupdf: pureResult.activeBuildingRegionMupdf };
+}
+
+/** A drawing too dense for face pairing (FACE_PAIR_LIMITS) keeps only its endpoint bridges. */
+function logFacePairing(logLabel: string, facePairing: { skipped: boolean; tested?: number; kept?: number }) {
+  if (!facePairing.skipped) return;
+  console.log(`[${logLabel}] Wall completion: the drawing is too dense for face pairing (${facePairing.tested} segment pairs looked at, ${facePairing.kept} face pairs); endpoint bridges only.`);
 }
 
 async function furnitureFor(
@@ -253,6 +524,7 @@ async function furnitureFor(
   extraWalls: { a: Pt; b: Pt; t?: number }[] = [],
   claimedVectorIds?: ReadonlySet<string>,
   ai?: FurnitureAi | null,
+  onDetected?: (furniture: any) => Promise<void> | void,
 ) {
   const none = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
   if (pureResult.scaleSource === 'fallback') return none;
@@ -281,6 +553,13 @@ async function furnitureFor(
       undefined,
       ai ? { broadPieces: (rows) => { dropped = rows.filter((r) => !r.decision); } } : undefined,
     );
+    // Send geometry and deterministic furniture names immediately. The model check
+    // can then improve labels while the browser places these plan-anchored pieces.
+    try {
+      await onDetected?.(serializeFurniture(lib, createCoordinateFrame, pureResult, read));
+    } catch {
+      /* a disconnected stream must not stop the local furniture read */
+    }
     let found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[]; diagnostics: any } = read;
     // The readers' names checked by the user's vision model: renamed, removed or added pieces.
     let check: FurnitureCheckReport | undefined;
@@ -294,84 +573,89 @@ async function furnitureFor(
         mPerPt: pureResult.scaleMmPerPt / 1000,
         runtime: ai.runtime,
         modelId: ai.modelId,
+        timeoutMs: 18_000,
       });
       found = { ...read, pieces: checked.pieces, types: checked.types };
       check = checked.check;
       console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped}${check.refused ? `: ${check.refused}` : ''})` : ''}.`);
     }
-    if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...none, layers: found.layers, ...(check ? { check } : {}) };
-    const frameIn = lib.documentFrameFromPure(pureResult);
-    const cf = createCoordinateFrame({
-      pageBoundsPt: frameIn.pageBoundsPt,
-      scaleMmPerPt: frameIn.scaleMmPerPt,
-      pageWidthM: frameIn.widthM,
-      pageHeightM: frameIn.heightM,
-    });
-    const toM = (p: Pt) => {
-      const [x, y] = cf.toPascal(p.x, p.y);
-      return { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
-    };
-    // A page direction as an angle in the plan frame.
-    const planAngle = (c: Pt, a: number) => {
-      const [x0, y0] = cf.toPascal(c.x, c.y);
-      const [x1, y1] = cf.toPascal(c.x + Math.cos(a) * 10, c.y + Math.sin(a) * 10);
-      return Math.round(Math.atan2(y1 - y0, x1 - x0) * 1000) / 1000;
-    };
-    const pieces = found.pieces.map((p: any) => ({
-      id: p.id,
-      typeId: p.typeId,
-      layer: p.layer,
-      family: p.family,
-      kind: p.kind,
-      ...(p.subtype ? { subtype: p.subtype } : {}),
-      ...(p.room ? { room: p.room } : {}),
-      ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
-      ...(typeof p.confidence === 'number' ? { confidence: p.confidence } : {}),
-      ...(typeof p.clusterCount === 'number' ? { clusterCount: p.clusterCount } : {}),
-      ...(p.customModel ? { customModel: true } : {}),
-      shape: p.shape,
-      widthM: p.widthM,
-      depthM: p.depthM,
-      heightM: p.heightM,
-      areaM2: p.areaM2,
-      angle: p.angle,
-      ...(p.label ? { label: p.label } : {}),
-      ...(typeof p.facing === 'number' ? { facing: planAngle(p.center, p.facing), facingBy: p.facingBy } : {}),
-      centerM: toM(p.center),
-      outlineM: p.outline.map(toM),
-      ...(Array.isArray(p.subParts) && p.subParts.length
-        ? {
-            subParts: p.subParts.map((sp: any) => ({
-              role: sp.role,
-              outlineM: sp.outline.map(toM),
-              ...(sp.dashed ? { dashed: true } : {}),
-            })),
-          }
-        : {}),
-      ...(p.aiCheck ? { aiCheck: p.aiCheck } : {}),
-    }));
-    const zones = (found.zones ?? []).map((z: any) => ({
-      id: z.id,
-      kind: z.kind,
-      shape: z.shape,
-      centerM: toM(z.center),
-      widthM: z.widthM,
-      depthM: z.depthM,
-      ...(typeof z.radiusM === 'number' ? { radiusM: z.radiusM } : {}),
-      ...(Array.isArray(z.innerRadiiM) && z.innerRadiiM.length ? { innerRadiiM: z.innerRadiiM } : {}),
-      outlineM: (z.outline ?? []).map(toM),
-      ...(z.label ? { label: z.label } : {}),
-      ...(z.roomContext ? { roomContext: z.roomContext } : {}),
-      ...(z.layer ? { layer: z.layer } : {}),
-    }));
-    const facing = pieces.filter((p: any) => typeof p.facing === 'number').length;
-    const broadCount = pieces.filter((p: any) => p.sourceMode === 'broad').length;
-    console.log(`[MuPdfRoute] Furniture: ${pieces.length} pieces (${broadCount} broad) in ${found.types.length} types, ${zones.length} zones from ${found.layers.length} layers, ${facing} facing a known way (${found.diagnostics.ms} ms).`);
-    return { pieces, types: found.types, ...(zones.length ? { zones } : {}), layers: found.layers, ...(check ? { check } : {}) };
+    const output = serializeFurniture(lib, createCoordinateFrame, pureResult, found, check);
+    const facing = output.pieces.filter((p: any) => typeof p.facing === 'number').length;
+    const broadCount = output.pieces.filter((p: any) => p.sourceMode === 'broad').length;
+    console.log(`[MuPdfRoute] Furniture: ${output.pieces.length} pieces (${broadCount} broad) in ${output.types.length} types, ${(output.zones ?? []).length} zones from ${output.layers.length} layers, ${facing} facing a known way (${read.diagnostics.ms} ms).`);
+    return output;
   } catch (e) {
     console.warn('[MuPdfRoute] furniture detection skipped:', e);
     return none;
   }
+}
+
+function serializeFurniture(
+  lib: FurnitureLib,
+  createCoordinateFrame: typeof import('design-build-coordinate-frame').createCoordinateFrame,
+  pureResult: any,
+  found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[] },
+  check?: FurnitureCheckReport,
+) {
+  if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...NO_FURNITURE, layers: found.layers ?? [], ...(check ? { check } : {}) };
+  const frameIn = lib.documentFrameFromPure(pureResult);
+  const cf = createCoordinateFrame({
+    pageBoundsPt: frameIn.pageBoundsPt,
+    scaleMmPerPt: frameIn.scaleMmPerPt,
+    pageWidthM: frameIn.widthM,
+    pageHeightM: frameIn.heightM,
+  });
+  const toM = (p: Pt) => {
+    const [x, y] = cf.toPascal(p.x, p.y);
+    return { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+  };
+  const planAngle = (c: Pt, a: number) => {
+    const [x0, y0] = cf.toPascal(c.x, c.y);
+    const [x1, y1] = cf.toPascal(c.x + Math.cos(a) * 10, c.y + Math.sin(a) * 10);
+    return Math.round(Math.atan2(y1 - y0, x1 - x0) * 1000) / 1000;
+  };
+  const pieces = found.pieces.map((p: any) => ({
+    id: p.id,
+    typeId: p.typeId,
+    layer: p.layer,
+    family: p.family,
+    kind: p.kind,
+    ...(p.subtype ? { subtype: p.subtype } : {}),
+    ...(p.room ? { room: p.room } : {}),
+    ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+    ...(typeof p.confidence === 'number' ? { confidence: p.confidence } : {}),
+    ...(typeof p.clusterCount === 'number' ? { clusterCount: p.clusterCount } : {}),
+    ...(p.customModel ? { customModel: true } : {}),
+    shape: p.shape,
+    widthM: p.widthM,
+    depthM: p.depthM,
+    heightM: p.heightM,
+    areaM2: p.areaM2,
+    angle: p.angle,
+    ...(p.label ? { label: p.label } : {}),
+    ...(typeof p.facing === 'number' ? { facing: planAngle(p.center, p.facing), facingBy: p.facingBy } : {}),
+    centerM: toM(p.center),
+    outlineM: p.outline.map(toM),
+    ...(Array.isArray(p.subParts) && p.subParts.length
+      ? { subParts: p.subParts.map((sp: any) => ({ role: sp.role, outlineM: sp.outline.map(toM), ...(sp.dashed ? { dashed: true } : {}) })) }
+      : {}),
+    ...(p.aiCheck ? { aiCheck: p.aiCheck } : {}),
+  }));
+  const zones = (found.zones ?? []).map((z: any) => ({
+    id: z.id,
+    kind: z.kind,
+    shape: z.shape,
+    centerM: toM(z.center),
+    widthM: z.widthM,
+    depthM: z.depthM,
+    ...(typeof z.radiusM === 'number' ? { radiusM: z.radiusM } : {}),
+    ...(Array.isArray(z.innerRadiiM) && z.innerRadiiM.length ? { innerRadiiM: z.innerRadiiM } : {}),
+    outlineM: (z.outline ?? []).map(toM),
+    ...(z.label ? { label: z.label } : {}),
+    ...(z.roomContext ? { roomContext: z.roomContext } : {}),
+    ...(z.layer ? { layer: z.layer } : {}),
+  }));
+  return { pieces, types: found.types, ...(zones.length ? { zones } : {}), layers: found.layers, ...(check ? { check } : {}) };
 }
 
 /**
@@ -529,17 +813,26 @@ export async function POST(req: NextRequest) {
 
   let release: (() => void) | null = null;
   try {
-    const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
+    const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, collectSegments, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
     const curvedLib = { detectCurvedWalls, curvedWallPieces, curvedBandUnder, documentFrameFromPure, arcWalls };
     const { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts } = await import('design-build-extraction-mupdf');
     const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure, pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts };
-    // The user's vision model checks the furniture names when the request asks for it.
-    const furnitureAi = await furnitureAiFor(req, mupdf);
+    // Furniture only when asked for (furnitureWanted); then the user's vision model checks
+    // the furniture names when the request asks for that too.
+    const readFurniture = furnitureWanted(req);
+    const scaleAi = await scaleAiFor(req);
+    const furnitureAi = readFurniture ? await furnitureAiFor(req, mupdf) : null;
     // Glass partitions are walls too: wall completion must not lay solid copies over them.
     const offGlass = (pureResult: any, walls: any[]) => {
       const glass = (pureResult.accepted ?? []).filter((w: any) => w.glass)
         .map((w: any) => ({ a: w.centerline.a, b: w.centerline.b, thickness: w.thickness }));
-      return glass.length ? walls.filter((c) => !alongWalls(glass, c.centrelineStartProjectM, c.centrelineEndProjectM, 2)) : walls;
+      const metersPerPoint = completionMetersPerPoint(pureResult);
+      return glass.length ? walls.filter((c) => !alongWalls(
+        glass,
+        completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
+        completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
+        2,
+      )) : walls;
     };
     const { createCoordinateFrame } = await import('design-build-coordinate-frame');
     const { captureDoorAnnotations, DEFAULT_ANNOTATION_OPTIONS } = await import('design-build-extraction-annotations');
@@ -550,7 +843,7 @@ export async function POST(req: NextRequest) {
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
       // A read with the AI furniture check is a read of its own (another answer for the same file).
-      const runKey = extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '');
+      const runKey = extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
       const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
           const tPdf0 = Date.now();
@@ -562,16 +855,33 @@ export async function POST(req: NextRequest) {
             extractPureWallResult as any,
             (message) => sendChunk({ type: 'stage-progress', message }),
             chosenPage,
+            scaleAi ? async (scalePage) => {
+              await sendChunk({ type: 'stage-progress', message: 'Checking the printed scale' });
+              return recognizePrintedScale(mupdf, scalePage, scaleAi);
+            } : undefined,
           );
           const pageBoundsMupdf: [number, number, number, number] = (() => {
             const b = page.getBounds() as unknown as number[];
             return [b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, b[3] ?? 0];
           })();
+          const pureResult = wallRaw.pureResult;
+          console.log(`[MuPdfRoute Stream] Scale resolved: ${pureResult.scaleSource} (${Number(pureResult.scaleMmPerPt).toFixed(4)} mm/PDF pt) on sheet ${pageIndex + 1}.`);
+
+          // STAGE 1 CHUNK: the plan. The drawing under the model and the slab it stands on are
+          // known once the walls are traced: the client shows them while the rest is read.
+          if ((pureResult.accepted ?? []).length > 0) {
+            await sendChunk({ type: 'stage-progress', message: 'Drawing the plan' });
+            const guideDataUrl = await renderGuide(mupdf, page, pureResult, 'MuPdfRoute Stream');
+            if (guideDataUrl) {
+              await sendChunk({ type: 'stage-guide', guideDataUrl, shell: planShell(toExtractionResult, pureResult, fileName) });
+            }
+          }
+
+          await sendChunk({ type: 'stage-progress', message: 'Finding the doors' });
           const tAnn0 = Date.now();
           const annCapture = captureDoorAnnotations(page, DEFAULT_ANNOTATION_OPTIONS, undefined, pageIndex);
           const annotationCaptureMs = Date.now() - tAnn0;
 
-          const pureResult = wallRaw.pureResult;
           // doors are read first, against every wall: a wall that holds one stays
           let earlyDoorResult: MuPdfPureDoorResult | null = null;
           try {
@@ -589,6 +899,16 @@ export async function POST(req: NextRequest) {
           const doorHosts = new Set((earlyDoorResult?.accepted ?? []).map((a) => String(a.selectedPhysicalWallId ?? '')));
           const { full: wallsForOpenings, gone: notWalls } = dropWallsNotWalls({ wallsNotWalls, furnitureTextsFromStructuredText }, pureResult, captured.vectors as any[], page, doorHosts);
           if (notWalls.size) console.log(`[MuPdfRoute Stream] dropped ${notWalls.size} walls that are furniture or label boxes`);
+          let earlyWindowResult: MuPdfPureWindowResult | null = null;
+          try {
+            earlyWindowResult = runWindowPipeline({
+              vectors: captured.vectors,
+              wallResult: wallsForOpenings,
+              pageBoundsMupdf,
+            }, PURE_WINDOW_DEFAULTS, false) as MuPdfPureWindowResult;
+          } catch (we) {
+            console.warn('[MuPdfRoute Stream] early window extraction warning:', we);
+          }
           const geometryHash = acceptedGeometryHash(pureResult.accepted);
           const evidenceHash = acceptedEvidenceHash(pureResult.accepted);
           const result = toExtractionResult(pureResult, { fileName });
@@ -601,54 +921,32 @@ export async function POST(req: NextRequest) {
           // Wall completion calculation
           await sendChunk({ type: 'stage-progress', message: 'Closing the gaps between walls' });
           let completionWalls: any[] = [];
+          let completionReviewCount = 0;
           let finalizedWallCount = pureResult.accepted.length;
           let wallCompletionHash = '';
           let finalizedTopologyHash = '';
           try {
-            const wcLines: RawSegment[] = [];
-            for (const v of captured.vectors as any[]) {
-              const op = (v as any).id;
-              const pts = (v as any).points as Array<{ x: number; y: number }> | undefined;
-              if (pts && pts.length >= 2) {
-                for (let i = 0; i + 1 < pts.length; i++) {
-                  wcLines.push({ id: `${op}:L${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
-                }
-                continue;
-              }
-              const subpaths = (v as any).subpaths as Array<Array<{ x: number; y: number }>> | undefined;
-              if (subpaths) {
-                for (let si = 0; si < subpaths.length; si++) {
-                  const sp = subpaths[si];
-                  for (let i = 0; i + 1 < sp.length; i++) {
-                    wcLines.push({ id: `${op}:s${si}:L${i}`, a: sp[i], b: sp[i + 1], sourceOperationId: op });
-                  }
-                }
-                continue;
-              }
-              const cmds = (v as any).commands as Array<any> | undefined;
-              if (cmds) {
-                let cur: { x: number; y: number } | undefined;
-                for (const c of cmds) {
-                  if (c.op === 'M') cur = c.p0 ?? c.p1;
-                  else if (c.op === 'L') { if (cur) wcLines.push({ id: `${op}:cL`, a: cur, b: c.p1, sourceOperationId: op }); cur = c.p1; }
-                  else if (c.op === 'C') { if (cur) wcLines.push({ id: `${op}:cL`, a: cur, b: c.p3, sourceOperationId: op }); cur = c.p3; }
-                }
-              }
-            }
-            const acceptedPhysicalWalls = pureResult.accepted.map((w: any) => {
-              const a = w.centerline?.a ?? w.startM ?? w.a ?? { x: 0, y: 0 };
-              const b = w.centerline?.b ?? w.endM ?? w.b ?? { x: 0, y: 0 };
-              const thickness = typeof w.thickness === 'number'
-                ? (w.thickness * pureResult.scaleMmPerPt) / 1000
-                : (w.thicknessM ?? 0.2);
-              return {
-                physicalWallId: w.physicalWallId ?? w.id,
-                startM: { x: a.x, y: a.y },
-                endM: { x: b.x, y: b.y },
-                thicknessM: thickness,
-                sourceSegmentIds: w.sourceSubpathIds ?? [],
-              };
-            });
+            const metersPerPoint = completionMetersPerPoint(pureResult);
+            const acceptedPhysicalWalls = acceptedWallsForCompletion(pureResult);
+            const wcLines = completionSegmentsForVectors(
+              captured.vectors as any[],
+              collectSegments,
+              metersPerPoint,
+              pureResult.activeBuildingRegionMupdf,
+              acceptedPhysicalWalls.length >= 4,
+            );
+            const protectedOpenings: ProtectedOpening[] = [
+              ...((earlyWindowResult?.accepted ?? []).filter((w) => !notWalls.has(String(w.selectedPhysicalWallId ?? ''))).map((w) =>
+                protectedOpeningFromInterval(w.openingRegionId, 'WINDOW', w.selectedPhysicalWallId, w.wallLocalInterval, acceptedPhysicalWalls, metersPerPoint),
+              )),
+              ...((earlyDoorResult?.accepted ?? []).filter((d) => !notWalls.has(String(d.selectedPhysicalWallId ?? ''))).map((d) =>
+                protectedOpeningFromInterval(d.doorAssemblyId, 'DOOR', d.selectedPhysicalWallId, d.wallLocalInterval, acceptedPhysicalWalls, metersPerPoint),
+              )),
+            ].filter((opening): opening is ProtectedOpening => Boolean(opening));
+            const wcClaimedIds = [
+              ...(earlyWindowResult?.accepted ?? []).flatMap((w) => [...(w.sourceSegmentIds ?? []), ...(w.sourceSubpathIds ?? [])]),
+              ...(earlyDoorResult?.accepted ?? []).flatMap((d) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
+            ];
             const frameIn = documentFrameFromPure(pureResult);
             const cf = createCoordinateFrame({
               pageBoundsPt: frameIn.pageBoundsPt,
@@ -656,24 +954,21 @@ export async function POST(req: NextRequest) {
               pageWidthM: frameIn.widthM,
               pageHeightM: frameIn.heightM,
             });
-            const scalePtToM = pureResult.scaleMmPerPt / 1000;
             const wc = completeWalls({
               acceptedPhysicalWalls,
               capturedLines: wcLines,
-              claimedSourceIds: (pureResult.accepted ?? []).flatMap((w: any) => w.sourceSubpathIds ?? []),
-              acceptedWindows: [],
-              acceptedDoors: [],
+              claimedSourceIds: wcClaimedIds,
+              acceptedWindows: protectedOpenings.filter((o) => o.openingType === 'WINDOW'),
+              acceptedDoors: protectedOpenings.filter((o) => o.openingType === 'DOOR'),
               scaleMmPerPt: pureResult.scaleMmPerPt,
               sourceHash: geometryHash,
-              config: {
-                joinTolM: 0.35 / scalePtToM,
-                maxAutoExtensionM: 2.0 / scalePtToM,
-                scaleMmPerPt: pureResult.scaleMmPerPt,
-              },
+              config: { joinTolM: 0.35, maxAutoExtensionM: 2, scaleMmPerPt: pureResult.scaleMmPerPt },
             });
             completionWalls = wc.completionWalls.map((c) => {
-              const [ax, az] = cf.toPascal(c.centrelineStartProjectM.x, c.centrelineStartProjectM.y);
-              const [bx, bz] = cf.toPascal(c.centrelineEndProjectM.x, c.centrelineEndProjectM.y);
+              const startPt = completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint);
+              const endPt = completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint);
+              const [ax, az] = cf.toPascal(startPt.x, startPt.y);
+              const [bx, bz] = cf.toPascal(endPt.x, endPt.y);
               return {
                 ...c,
                 sourceHash: geometryHash,
@@ -681,9 +976,12 @@ export async function POST(req: NextRequest) {
                 centrelineEndPascal: { x: bx, y: bz },
               };
             });
-            finalizedWallCount = wc.finalized.finalizedWallCount;
+            completionReviewCount = completionWalls.filter((c) => c.verdict === 'REVIEW').length;
+            completionWalls = completionWalls.filter((c) => c.verdict === 'ACCEPT');
+            finalizedWallCount = pureResult.accepted.length + completionWalls.length;
             wallCompletionHash = wc.finalized.wallCompletionHash;
             finalizedTopologyHash = wc.finalized.finalizedTopologyHash;
+            logFacePairing('MuPdfRoute Stream', wc.facePairing);
           } catch (wce) {
             console.warn('[MuPdfRoute Stream] wall completion warning:', wce);
           }
@@ -693,9 +991,13 @@ export async function POST(req: NextRequest) {
           const wallsResult = curved.dropWallIds.size
             ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
             : result;
-          completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(c.centrelineStartProjectM, c.centrelineEndProjectM)));
+          const metersPerPoint = completionMetersPerPoint(pureResult);
+          completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(
+            completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
+            completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
+          )));
 
-          // STAGE 1 CHUNK: Stream Walls immediately (in under 250ms!)
+          // STAGE 2 CHUNK: the walls (the plan went first)
           await sendChunk({
             type: 'stage-walls',
             result: wallsResult,
@@ -709,22 +1011,19 @@ export async function POST(req: NextRequest) {
             sourceHash: geometryHash,
             originalWallCount: pureResult.accepted.length,
             completionWallCount: completionWalls.length,
+            completionReviewCount,
             finalizedWallCount,
           });
 
-          // STAGE 2: Window extraction
+          // STAGE 3: Window extraction
           let windowSpecs: import('@/features/window-pilot/install-pilot-windows').LiveWindowContract[] = [];
-          // every window read, in kept walls or not: what furniture may not take
           let windowLines: { provenance: { sourcePrimitiveIds: string[] } }[] = [];
           let windowAudit: any = null;
           try {
-            const winResult = runWindowPipeline({
-              vectors: captured.vectors,
-              wallResult: wallsForOpenings,
-              pageBoundsMupdf,
-            }, PURE_WINDOW_DEFAULTS, false) as MuPdfPureWindowResult;
+            const winResult = earlyWindowResult;
+            if (!winResult) throw new Error('window extraction failed');
             const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-            windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: r.sourceSegmentIds ?? [] } }));
+            windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: [...(r.sourceSegmentIds ?? []), ...(r.sourceSubpathIds ?? [])] } }));
             const accepted = (winResult.accepted ?? []).filter((r) => !notWalls.has(String(r.selectedPhysicalWallId ?? '')));
             windowSpecs = accepted.map((r) => {
               const from = r.wallLocalInterval?.from ?? 0;
@@ -758,14 +1057,14 @@ export async function POST(req: NextRequest) {
             console.warn('[MuPdfRoute Stream] window extraction warning:', we);
           }
 
-          // STAGE 2 CHUNK: Stream Windows
+          // STAGE 3 CHUNK: Stream Windows
           await sendChunk({
             type: 'stage-windows',
             windowSpecs,
             windowAudit,
           });
 
-          // STAGE 3: Door extraction
+          // STAGE 4: Door extraction
           let doorSpecs: Array<{
             id: string;
             wallId: string;
@@ -828,7 +1127,7 @@ export async function POST(req: NextRequest) {
             console.warn('[MuPdfRoute Stream] door extraction warning:', de);
           }
 
-          // STAGE 3 CHUNK: Stream Doors
+          // STAGE 4 CHUNK: Stream Doors
           await sendChunk({
             type: 'stage-doors',
             acceptedDoors: [...doorSpecs, ...curved.doorSpecs],
@@ -837,64 +1136,47 @@ export async function POST(req: NextRequest) {
             doorManifest,
           });
 
-          // STAGE 4: Guide rendering
-          let guideDataUrl: string | undefined;
-          try {
-            const [px0, py0, px1, py1] = pureResult.pageBoundsMupdf;
-            const [rx0, ry0, rx1, ry1] = pureResult.activeBuildingRegionMupdf;
-            const pageWpt = px1 - px0;
-            const pageHpt = py1 - py0;
-            const zoom = Math.max(1600 / pageWpt, 1600 / pageHpt);
-            const matrix = mupdf.Matrix.scale(zoom, zoom);
-            const pix = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, false);
-            const W = pix.getWidth();
-            const H = pix.getHeight();
-            const left = Math.max(0, Math.min(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
-            const right = Math.min(W, Math.max(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
-            const top = Math.max(0, Math.min(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
-            const bottom = Math.min(H, Math.max(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
-            const cw = right - left;
-            const ch = bottom - top;
-
-            if (cw > 10 && ch > 10) {
-              const full = Buffer.from(pix.getPixels() as unknown as Uint8Array);
-              const cropped = Buffer.alloc(cw * ch * 4);
-              for (let y = 0; y < ch; y++) {
-                const srcRow = (top + y) * pix.getStride() + left * 3;
-                const dstRow = y * cw * 4;
-                for (let x = 0; x < cw; x++) {
-                  cropped[dstRow + x * 4] = full[srcRow + x * 3];
-                  cropped[dstRow + x * 4 + 1] = full[srcRow + x * 3 + 1];
-                  cropped[dstRow + x * 4 + 2] = full[srcRow + x * 3 + 2];
-                  cropped[dstRow + x * 4 + 3] = 255;
+          // Start furniture after the windows and doors have been sent. The browser
+          // has already started the staged 3D build, so furniture and its optional AI
+          // name check run while the model continues to install and validate.
+          let furniturePromise: Promise<Awaited<ReturnType<typeof furnitureFor>>> | null = null;
+          let initialFurnitureSent = false;
+          if (readFurniture) {
+            const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
+            furniturePromise = furnitureFor(
+              furnitureLib,
+              createCoordinateFrame,
+              captured.vectors as any[],
+              page,
+              wallsForOpenings,
+              curved.facingWalls,
+              claimedForFurniture,
+              furnitureAi,
+              async (detected) => {
+                const hasFurniture = detected.pieces.length || (detected.zones?.length ?? 0) > 0;
+                if (hasFurniture) {
+                  await sendChunk({ type: 'stage-furniture', furniture: detected });
+                  initialFurnitureSent = true;
                 }
-              }
-              const { encodePng } = await import('@/harness/encode-png');
-              const pngBuf = encodePng(cropped, cw, ch);
-              guideDataUrl = `data:image/png;base64,${pngBuf.toString('base64')}`;
-            }
-          } catch (ge) {
-            console.warn('[MuPdfRoute Stream] guide rendering warning:', ge);
-          }
-
-          // STAGE 4 CHUNK: Stream Guide
-          if (guideDataUrl) {
-            await sendChunk({
-              type: 'stage-guide',
-              guideDataUrl,
-            });
+                if (furnitureAi) await sendChunk({ type: 'stage-progress', message: 'Checking furniture names with AI while the model builds' });
+              },
+            );
           }
 
           // STAGE 5 CHUNK: furniture, fittings and fixtures from the drawing's furniture layers
-          // (or unclaimed interior blocks on layerless drawings; runs after walls, windows and doors).
+          // (or unclaimed interior blocks on layerless drawings; runs after walls, windows and doors),
+          // only when asked for (furnitureWanted).
           // furniture reads against every wall the wall reader found (its own readers set aside
           // what is furniture), so a dropped tag or bar never comes back as a piece
-          const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
-          if (furnitureAi) await sendChunk({ type: 'stage-progress', message: 'Checking the furniture names with AI' });
-          const furniture = await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture, furnitureAi);
-          // also with no pieces left when the AI check ran: the client is told what it found
-          if (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0 || (furniture as any).check) {
-            await sendChunk({ type: 'stage-furniture', furniture });
+          let furniture: Awaited<ReturnType<typeof furnitureFor>> = NO_FURNITURE;
+          if (furniturePromise) {
+            furniture = await furniturePromise;
+            // Send the AI-reviewed type labels as a small update; the geometry already
+            // arrived above and remains anchored to the drawing.
+            const furnitureCheck = (furniture as { check?: FurnitureCheckReport }).check;
+            if (furnitureCheck || (!initialFurnitureSent && (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0))) {
+              await sendChunk({ type: 'stage-furniture', furniture });
+            }
           }
 
           // FINAL CHUNK: Stream complete
@@ -944,6 +1226,7 @@ export async function POST(req: NextRequest) {
       extractPureWallResult as any,
       undefined,
       chosenPage,
+      scaleAi ? async (scalePage) => recognizePrintedScale(mupdf, scalePage, scaleAi) : undefined,
     );
     const pageBoundsMupdf: [number, number, number, number] = (() => {
       const b = page.getBounds() as unknown as number[];
@@ -955,10 +1238,11 @@ export async function POST(req: NextRequest) {
     const annotationCaptureMs = Date.now() - tAnn0;
     const tCaptureMs = Date.now() - tPdf0;
 
-    // Walls: frozen wall extractor opens the PDF itself (its internal capture is
-    // out of scope / trusted). Windows below REUSE the vectors captured above so
+    // The pure wall extractor reads this selected sheet into the neutral result.
+    // Windows below REUSE the captured vectors above so
     // the geometric window pipeline never re-opens or re-parses the PDF.
     const pureResult = wallRaw.pureResult;
+    console.log(`[MuPdfRoute] Scale resolved: ${pureResult.scaleSource} (${Number(pureResult.scaleMmPerPt).toFixed(4)} mm/PDF pt) on sheet ${pageIndex + 1}.`);
     // doors are read first, against every wall: a wall that holds one stays
     let earlyDoorResult: MuPdfPureDoorResult | null = null;
     try {
@@ -1183,89 +1467,45 @@ export async function POST(req: NextRequest) {
 
     // --- Wall-completion stage (MASTER CHECKPOINT §3-§14): recover missing wall
     // and partition boundaries from paired parallel source faces. Runs AFTER the
-    // trusted 70-wall extractor, consumes the SAME captured vectors, never reopens
+    // primary wall extraction, consumes the SAME captured vectors, never reopens
     // the PDF. Produces a finalized wall-topology result; completion walls become
     // Pascal WallNodes downstream (§16). Columns are NOT used to close rooms.
     let completionWalls: any[] = [];
+    let completionReviewCount = 0;
     let finalizedWallCount = pureResult.accepted.length;
     let wallCompletionHash = '';
     let finalizedTopologyHash = '';
     const tWc0 = Date.now();
     try {
-      const wcLines: RawSegment[] = [];
-      for (const v of captured.vectors as any[]) {
-        const op = (v as any).id;
-        // Prefer explicit polyline points.
-        const pts = (v as any).points as Array<{ x: number; y: number }> | undefined;
-        if (pts && pts.length >= 2) {
-          for (let i = 0; i + 1 < pts.length; i++) {
-            wcLines.push({ id: `${op}:L${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
-          }
-          continue;
-        }
-        // Fallback: subpaths (each is an array of points).
-        const subpaths = (v as any).subpaths as Array<Array<{ x: number; y: number }>> | undefined;
-        if (subpaths) {
-          for (let si = 0; si < subpaths.length; si++) {
-            const sp = subpaths[si];
-            for (let i = 0; i + 1 < sp.length; i++) {
-              wcLines.push({ id: `${op}:s${si}:L${i}`, a: sp[i], b: sp[i + 1], sourceOperationId: op });
-            }
-          }
-          continue;
-        }
-        // Fallback: commands (M/L/C) producing line segments.
-        const cmds = (v as any).commands as Array<any> | undefined;
-        if (cmds) {
-          let cur: { x: number; y: number } | undefined;
-          for (const c of cmds) {
-            if (c.op === 'M') cur = c.p0 ?? c.p1;
-            else if (c.op === 'L') { if (cur) wcLines.push({ id: `${op}:cL`, a: cur, b: c.p1, sourceOperationId: op }); cur = c.p1; }
-            else if (c.op === 'C') { if (cur) wcLines.push({ id: `${op}:cL`, a: cur, b: c.p3, sourceOperationId: op }); cur = c.p3; }
-          }
-        }
-      }
-      const acceptedPhysicalWalls = pureResult.accepted.map((w: any) => {
-        const a = w.centerline?.a ?? w.startM ?? w.a ?? { x: 0, y: 0 };
-        const b = w.centerline?.b ?? w.endM ?? w.b ?? { x: 0, y: 0 };
-        const thickness = typeof w.thickness === 'number'
-          ? (w.thickness * pureResult.scaleMmPerPt) / 1000
-          : (w.thicknessM ?? 0.2);
-        return {
-          physicalWallId: w.physicalWallId ?? w.id,
-          startM: { x: a.x, y: a.y },
-          endM: { x: b.x, y: b.y },
-          thicknessM: thickness,
-          sourceSegmentIds: w.sourceSubpathIds ?? [],
-        };
-      });
+      const metersPerPoint = completionMetersPerPoint(pureResult);
+      const acceptedPhysicalWalls = acceptedWallsForCompletion(pureResult);
+      const wcLines = completionSegmentsForVectors(
+        captured.vectors as any[],
+        collectSegments,
+        metersPerPoint,
+        pureResult.activeBuildingRegionMupdf,
+        acceptedPhysicalWalls.length >= 4,
+      );
       const protectedOpenings: ProtectedOpening[] = [
-        ...(winResult?.accepted ?? []).map((w: any) => ({
-          openingId: w.windowAssemblyId ?? `win_${w.id}`,
-          openingType: 'WINDOW' as const,
-          selectedPhysicalWallId: w.selectedPhysicalWallId,
-          worldStart: w.worldStartM ?? { x: 0, y: 0 },
-          worldEnd: w.worldEndM ?? { x: 0, y: 0 },
-          worldCentre: w.worldCentreM ?? { x: 0, y: 0 },
-          widthM: w.widthM ?? 1,
-          confidence: 'VERIFIED' as const,
-          protectionStatus: 'VERIFIED_OPENING' as const,
-        })),
-        ...(doorResult?.accepted ?? []).map((d: any) => ({
-          openingId: d.doorAssemblyId ?? `door_${d.id}`,
-          openingType: 'DOOR' as const,
-          selectedPhysicalWallId: d.selectedPhysicalWallId,
-          worldStart: d.worldStartM ?? { x: 0, y: 0 },
-          worldEnd: d.worldEndM ?? { x: 0, y: 0 },
-          worldCentre: d.worldCentreM ?? { x: 0, y: 0 },
-          widthM: d.widthM ?? 0.9,
-          confidence: 'VERIFIED' as const,
-          protectionStatus: 'VERIFIED_OPENING' as const,
-        })),
-      ];
+        ...(winResult?.accepted ?? []).map((w: any) => protectedOpeningFromInterval(
+          w.openingRegionId,
+          'WINDOW',
+          w.selectedPhysicalWallId,
+          w.wallLocalInterval,
+          acceptedPhysicalWalls,
+          metersPerPoint,
+        )),
+        ...(doorResult?.accepted ?? []).map((d: any) => protectedOpeningFromInterval(
+          d.doorAssemblyId,
+          'DOOR',
+          d.selectedPhysicalWallId,
+          d.wallLocalInterval,
+          acceptedPhysicalWalls,
+          metersPerPoint,
+        )),
+      ].filter((opening): opening is ProtectedOpening => Boolean(opening));
       const wcClaimedIds: string[] = [
-        ...(pureResult.accepted ?? []).flatMap((w: any) => w.sourceSubpathIds ?? []),
-        ...(winResult?.accepted ?? []).flatMap((w: any) => w.sourceSegmentIds ?? []),
+        ...(winResult?.accepted ?? []).flatMap((w: any) => [...(w.sourceSegmentIds ?? []), ...(w.sourceSubpathIds ?? [])]),
         ...(doorResult?.accepted ?? []).flatMap((d: any) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
       ];
       const frameIn = documentFrameFromPure(pureResult);
@@ -1275,7 +1515,6 @@ export async function POST(req: NextRequest) {
         pageWidthM: frameIn.widthM,
         pageHeightM: frameIn.heightM,
       });
-      const scalePtToM = pureResult.scaleMmPerPt / 1000; // PDF points -> meters
       const wc = completeWalls({
         acceptedPhysicalWalls,
         capturedLines: wcLines,
@@ -1284,20 +1523,16 @@ export async function POST(req: NextRequest) {
         acceptedDoors: protectedOpenings.filter((o) => o.openingType === 'DOOR'),
         scaleMmPerPt: pureResult.scaleMmPerPt,
         sourceHash: geometryHash,
-        // Coordinates are in PDF points; thresholds are authored in meters, so
-        // convert meters -> points by dividing by (mmPerPt/1000).
-        config: {
-          joinTolM: 0.35 / scalePtToM,
-          maxAutoExtensionM: 2.0 / scalePtToM,
-          scaleMmPerPt: pureResult.scaleMmPerPt,
-        },
+        config: { joinTolM: 0.35, maxAutoExtensionM: 2, scaleMmPerPt: pureResult.scaleMmPerPt },
       });
       // Transform completion-wall centreline into the Pascal world frame so the
-      // staged build installs them in the SAME coordinate space as the 70 trusted
+      // staged build installs them in the SAME coordinate space as the primary
       // walls (cf.toPascal); otherwise they land in raw PDF-point space.
       completionWalls = wc.completionWalls.map((c) => {
-        const [ax, az] = cf.toPascal(c.centrelineStartProjectM.x, c.centrelineStartProjectM.y);
-        const [bx, bz] = cf.toPascal(c.centrelineEndProjectM.x, c.centrelineEndProjectM.y);
+        const startPt = completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint);
+        const endPt = completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint);
+        const [ax, az] = cf.toPascal(startPt.x, startPt.y);
+        const [bx, bz] = cf.toPascal(endPt.x, endPt.y);
         return {
           ...c,
           sourceHash: geometryHash,
@@ -1305,9 +1540,12 @@ export async function POST(req: NextRequest) {
           centrelineEndPascal: { x: bx, y: bz },
         };
       });
-      finalizedWallCount = wc.finalized.finalizedWallCount;
+      completionReviewCount = completionWalls.filter((c) => c.verdict === 'REVIEW').length;
+      completionWalls = completionWalls.filter((c) => c.verdict === 'ACCEPT');
+      finalizedWallCount = pureResult.accepted.length + completionWalls.length;
       wallCompletionHash = wc.finalized.wallCompletionHash;
       finalizedTopologyHash = wc.finalized.finalizedTopologyHash;
+      logFacePairing('MuPdfRoute', wc.facePairing);
       console.log(`[MuPdfRoute] Wall completion: ${completionWalls.length} completion walls (finalized=${finalizedWallCount}).`);
     } catch (wce) {
       if (typeof console !== 'undefined' && typeof console.warn === 'function') {
@@ -1318,55 +1556,22 @@ export async function POST(req: NextRequest) {
 
     // Curved walls, glass partitions and pods; straight copies of them are dropped.
     const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
-    // furniture reads against every wall the wall reader found (its own readers set aside
-    // what is furniture), so a dropped tag or bar never comes back as a piece
-    const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts);
-    const furniture = await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, claimedForFurniture, furnitureAi);
+    // furniture (only when asked for: furnitureWanted) reads against every wall the wall reader
+    // found (its own readers set aside what is furniture), so a dropped tag or bar never comes
+    // back as a piece
+    const furniture = readFurniture
+      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi)
+      : NO_FURNITURE;
     const wallsResult = curved.dropWallIds.size
       ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
       : result;
-    completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(c.centrelineStartProjectM, c.centrelineEndProjectM)));
+    const metersPerPoint = completionMetersPerPoint(pureResult);
+    completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(
+      completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
+      completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
+    )));
 
-    let guideDataUrl: string | undefined;
-    try {
-      const [px0, py0, px1, py1] = pureResult.pageBoundsMupdf;
-      const [rx0, ry0, rx1, ry1] = pureResult.activeBuildingRegionMupdf;
-      const pageWpt = px1 - px0;
-      const pageHpt = py1 - py0;
-      const zoom = Math.max(1600 / pageWpt, 1600 / pageHpt);
-      const matrix = mupdf.Matrix.scale(zoom, zoom);
-      const pix = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, false);
-      const W = pix.getWidth();
-      const H = pix.getHeight();
-      const left = Math.max(0, Math.min(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
-      const right = Math.min(W, Math.max(Math.round((rx0 - px0) * zoom), Math.round((rx1 - px0) * zoom)));
-      const top = Math.max(0, Math.min(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
-      const bottom = Math.min(H, Math.max(Math.round((ry0 - py0) * zoom), Math.round((ry1 - py0) * zoom)));
-      const cw = right - left;
-      const ch = bottom - top;
-
-      if (cw > 10 && ch > 10) {
-        const full = Buffer.from(pix.getPixels() as unknown as Uint8Array);
-        const cropped = Buffer.alloc(cw * ch * 4);
-        for (let y = 0; y < ch; y++) {
-          const srcRow = (top + y) * pix.getStride() + left * 3;
-          const dstRow = y * cw * 4;
-          for (let x = 0; x < cw; x++) {
-            cropped[dstRow + x * 4] = full[srcRow + x * 3];
-            cropped[dstRow + x * 4 + 1] = full[srcRow + x * 3 + 1];
-            cropped[dstRow + x * 4 + 2] = full[srcRow + x * 3 + 2];
-            cropped[dstRow + x * 4 + 3] = 255;
-          }
-        }
-        const { encodePng } = await import('@/harness/encode-png');
-        const pngBuf = encodePng(cropped, cw, ch);
-        guideDataUrl = `data:image/png;base64,${pngBuf.toString('base64')}`;
-      }
-    } catch (ge) {
-      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-        console.warn('[MuPdfRoute] guide rendering skipped:', ge);
-      }
-    }
+    const guideDataUrl = await renderGuide(mupdf, page, pureResult, 'MuPdfRoute');
 
     console.log('[MuPdfRoute] Returning compact production response.');
     const payload = {
@@ -1386,6 +1591,7 @@ export async function POST(req: NextRequest) {
       columnContracts,
       columnAudit,
       completionWalls,
+      completionReviewCount,
       finalizedWallCount,
       wallCompletionHash,
       finalizedTopologyHash,

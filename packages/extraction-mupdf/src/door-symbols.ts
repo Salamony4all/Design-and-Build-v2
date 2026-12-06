@@ -68,6 +68,8 @@ export interface HostedDoorSymbol {
 export interface Seg {
   id: string;
   op: string;
+  /** MuPDF subpath vectors that contributed this geometrically de-duplicated segment. */
+  sourceSubpathIds: string[];
   a: Vec2;
   b: Vec2;
   len: number;
@@ -166,11 +168,13 @@ export function collectSegments(vectors: MuVector[]): Seg[] {
             prev.fill = true;
           } else prev.stroke = true;
           if (shade < (prev.shade ?? 1)) prev.shade = shade;
+          const sourceSubpathId = v.subpaths?.length ? `${v.id}:s${si}` : v.id;
+          if (!prev.sourceSubpathIds.includes(sourceSubpathId)) prev.sourceSubpathIds.push(sourceSubpathId);
           continue;
         }
         // same id scheme as the legacy leaf ids / the route's claimed-source registry
         byKey.set(key, {
-          id: `${v.id}:L${i}`, op, a, b, len, w, fill: isFill, stroke: !isFill, shade,
+          id: `${v.id}:L${i}`, op, sourceSubpathIds: [v.subpaths?.length ? `${v.id}:s${si}` : v.id], a, b, len, w, fill: isFill, stroke: !isFill, shade,
           ...(isFill ? { fillOp: op, fillShade: shade } : {}),
         });
       }

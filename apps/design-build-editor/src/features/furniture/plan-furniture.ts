@@ -1,5 +1,5 @@
 // features/furniture/plan-furniture.ts
-// Furniture read from the drawing (the extraction route's 'stage-furniture') becomes
+// Furniture read from geometric drawing layers or normalized AI candidates becomes
 // Pascal items. Each piece is a simple stand-in built from its own traced footprint,
 // so the 3D space is furnished exactly where and as big as the plan draws it: seats
 // and sofas as upholstered blocks, tables as a top on a stem, plants as a pot and
@@ -77,6 +77,176 @@ export interface PlanFurniture {
   types?: { id: string; kind: string; subtype?: string; sourceMode?: 'layer' | 'broad'; customModel?: boolean; shape: string; widthM: number; depthM: number; count: number }[];
   zones?: PlanArchitecturalZone[];
   layers?: string[];
+}
+
+type AiPlanFurnitureInput = {
+  furniture?: Array<{
+    id: string;
+    familyId: string;
+    positionM: { x: number; y: number };
+    rotationDeg: number;
+    widthM: number;
+    depthM: number;
+    heightM: number;
+    provenance?: { confidence?: number };
+  }>;
+  furnitureFamilies?: Array<{ familyId: string; label: string; defaultHeightM?: number; category?: string }>;
+  providerEvidence?: Record<string, unknown>;
+};
+
+function aiPieceKind(text: string, category = ''): string {
+  const t = `${text} ${category}`.toLowerCase();
+  const c = category.toLowerCase();
+  if (/\b(sofas?|settees?|couches?|loveseats?|benches|bench|banquettes?|booths?|chaises?)\b/.test(t)) return 'sofa';
+  if (/\b(chairs?|seats?|stools?|armchairs?|poufs?|ottomans?|recliners?)\b/.test(t)) return 'seat';
+  if (/\b(side[- ]?table|coffee table|occasional table)\b/.test(t)) return 'side-table';
+  if (/\b(tables?|desks?|workstations?|counters?|reception)\b/.test(t)) return /\b(desks?|workstations?|counters?|reception)\b/.test(t) ? 'desk' : 'table';
+  if (/\b(beds?|bunks?|headboards?)\b/.test(t)) return 'bed';
+  if (/\b(cabinet|credenza|sideboard|shelf|shelving|wardrobe|locker|cupboard|drawer|storage)\b/.test(t)) return 'storage';
+  if (/\b(plant|planter|tree|greenery)\b/.test(t)) return 'plant';
+  if (/\b(screen|display|monitor|television|wall art|artwork)\b/.test(t)) return 'screen';
+  if (/\b(wc|toilets?|basins?|urinals?|showers?|baths?|vanities|sanitary)\b/.test(t)) return 'sanitary';
+  if (/\b(equipment|appliance|fridge|refrigerator|oven|printer|copier)\b/.test(t)) return 'equipment';
+  if (/\b(joinery|millwork|kiosk|island|built[- ]in)\b/.test(t)) return 'joinery';
+  if (c === 'bed') return 'bed';
+  if (c === 'sanitary') return 'sanitary';
+  if (c === 'seating') return 'seat';
+  if (c === 'storage') return 'storage';
+  if (c === 'appliance') return 'equipment';
+  return 'unknown';
+}
+
+function aiPieceSubtype(text: string): string | undefined {
+  const t = text.toLowerCase().replace(/[_-]+/g, ' ');
+  if (/\bretail kiosk\b/.test(t)) return 'retail-kiosk';
+  if (/\breception (counter|desk)\b/.test(t)) return 'reception-counter';
+  if (/\bbar counter\b/.test(t)) return 'bar-counter';
+  if (/\bkitchen counter\b/.test(t)) return 'kitchen-counter';
+  if (/\b(island|kitchen island)\b/.test(t)) return 'island';
+  if (/\bslat screen\b/.test(t)) return 'slat-screen';
+  if (/\bbooth\b/.test(t)) return 'booth';
+  if (/\bbanquette\b/.test(t)) return 'banquette';
+  if (/\bl sofa\b/.test(t)) return 'l-sofa';
+  if (/\b(wc|toilets?)\b/.test(t)) return 'wc';
+  if (/\b(basins?|lavatories|vanities)\b/.test(t)) return 'basin';
+  if (/\bshowers?\b/.test(t)) return 'shower';
+  if (/\bbathtub|bath tub\b/.test(t)) return 'bathtub';
+  if (/\burinal\b/.test(t)) return 'urinal';
+  if (/\b(task|office|operator|staff) chair\b/.test(t)) return 'task-chair';
+  if (/\b(dining|meeting|conference|visitor|guest|cafe) chair\b/.test(t)) return 'dining-chair';
+  if (/\barmchair|lounge chair|recliner\b/.test(t)) return 'armchair';
+  if (/\b(bar )?stool\b/.test(t)) return 'stool';
+  if (/\bcoffee table\b/.test(t)) return 'coffee-table';
+  if (/\b(meeting|conference|boardroom) table\b/.test(t)) return 'meeting-table';
+  if (/\b(dining|canteen|cafe) table\b/.test(t)) return 'dining-table';
+  if (/\bside table\b/.test(t)) return 'side-table';
+  if (/\b(wardrobe|closet|armoire)\b/.test(t)) return 'wardrobe';
+  if (/\bcredenza|sideboard\b/.test(t)) return 'credenza';
+  if (/\b(shelf|shelving|bookcase|rack)\b/.test(t)) return 'shelving';
+  if (/\b(single|twin) bed\b/.test(t)) return 'single-bed';
+  if (/\b(double|queen|king) bed\b/.test(t)) return 'double-bed';
+  if (/\bsofa|settee|couch\b/.test(t)) return 'sofa';
+  if (/\bplant|planter\b/.test(t)) return 'plant';
+  if (/\bscreen|partition\b/.test(t)) return 'screen';
+  return undefined;
+}
+
+function aiZoneForPoint(evidence: Record<string, unknown> | undefined, x: number, y: number): string | undefined {
+  const zones = Array.isArray(evidence?.zones) ? evidence.zones as Array<Record<string, unknown>> : [];
+  for (const zone of zones) {
+    const boundary = Array.isArray(zone.boundary) ? zone.boundary as unknown[] : [];
+    const points = boundary.map((p) => Array.isArray(p) && p.length >= 2 ? [Number(p[0]), Number(p[1])] as const : null)
+      .filter((p): p is readonly [number, number] => !!p && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    if (points.length < 3) continue;
+    let inside = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const [xi, yi] = points[i];
+      const [xj, yj] = points[j];
+      if (((yi > y) !== (yj > y)) && x < ((xj - xi) * (y - yi)) / ((yj - yi) || Number.EPSILON) + xi) inside = !inside;
+    }
+    if (inside) {
+      const name = typeof zone.name === 'string' ? zone.name.trim() : '';
+      return /\b(w\.?c\.?|toilets?|restrooms?|washrooms?|bathrooms?|lavatories?)\b/i.test(name) ? 'wc' : (name || undefined);
+    }
+  }
+  return undefined;
+}
+
+/** Convert image-model furniture records into the same spatial contract used by the geometric BOQ path. */
+export function planFurnitureFromAi(result: AiPlanFurnitureInput): PlanFurniture {
+  const families = new Map((result.furnitureFamilies ?? []).map((f) => [f.familyId, f]));
+  const evidence = result.providerEvidence;
+  const pieces: PlanFurniturePiece[] = [];
+  for (const item of result.furniture ?? []) {
+    const familyId = String(item.familyId ?? 'catalog:unknown');
+    const family = families.get(familyId);
+    const familySlug = familyId.replace(/^catalog:/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase() || 'unknown';
+    const label = family?.label || familySlug.replace(/-/g, ' ');
+    const semanticText = `${familySlug} ${label}`;
+    const widthM = Number(item.widthM);
+    const depthM = Number(item.depthM);
+    const heightM = Number(item.heightM ?? family?.defaultHeightM ?? 0.8);
+    const x = Number(item.positionM?.x);
+    const y = Number(item.positionM?.y);
+    const angle = (Number(item.rotationDeg) || 0) * Math.PI / 180;
+    if (![widthM, depthM, heightM, x, y, angle].every(Number.isFinite) || widthM <= 0 || depthM <= 0 || heightM <= 0 || widthM > 20 || depthM > 20 || heightM > 8) continue;
+
+    const kind = aiPieceKind(semanticText, family?.category);
+    const subtype = aiPieceSubtype(semanticText);
+    const room = aiZoneForPoint(evidence, x, y);
+    const shape = /\b(round|circular|oval)\b/i.test(semanticText) ? 'round'
+      : /\b(curved|crescent|arc)\b/i.test(semanticText) ? 'curved'
+        : /\bl[- ]?shaped\b/i.test(semanticText) ? 'l-shape' : 'rectangular';
+    const typeSlug = `${familySlug.slice(0, 12)}-${Math.round(widthM * 100)}x${Math.round(depthM * 100)}-${(room ?? 'any').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 6)}`;
+    const typeId = `ai-${typeSlug}`.slice(0, 40).replace(/-+$/g, '');
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const outlineM = [[-widthM / 2, -depthM / 2], [widthM / 2, -depthM / 2], [widthM / 2, depthM / 2], [-widthM / 2, depthM / 2]].map(([lx, ly]) => ({
+      x: x + lx * cos - ly * sin,
+      y: y + lx * sin + ly * cos,
+    }));
+    const customModel = kind === 'joinery' || ['retail-kiosk', 'bar-counter', 'reception-counter', 'kitchen-counter', 'island', 'booth', 'banquette', 'slat-screen'].includes(subtype ?? '');
+    pieces.push({
+      id: item.id,
+      typeId,
+      layer: 'ai-furniture',
+      family: familySlug,
+      kind,
+      ...(subtype ? { subtype } : {}),
+      ...(room ? { room } : {}),
+      confidence: item.provenance?.confidence,
+      customModel,
+      shape,
+      widthM,
+      depthM,
+      heightM,
+      areaM2: widthM * depthM,
+      angle,
+      centerM: { x, y },
+      outlineM,
+      label,
+    });
+  }
+  const groups = new Map<string, PlanFurniturePiece[]>();
+  for (const piece of pieces) {
+    const group = groups.get(piece.typeId) ?? [];
+    group.push(piece);
+    groups.set(piece.typeId, group);
+  }
+  return {
+    pieces,
+    types: [...groups.entries()].map(([id, group]) => ({
+      id,
+      kind: group[0].kind,
+      ...(group[0].subtype ? { subtype: group[0].subtype } : {}),
+      customModel: group[0].customModel,
+      shape: group[0].shape,
+      widthM: group[0].widthM,
+      depthM: group[0].depthM,
+      count: group.length,
+    })),
+    layers: ['ai-furniture'],
+  };
 }
 
 export const PLAN_FURNITURE_SOURCE = 'plan-furniture';
@@ -498,8 +668,8 @@ export interface FurnishResult {
 const isSwatchCardUrl = (url?: string): boolean => /\/fitout-v2\/|\/fabrication\//i.test(url || '');
 
 /**
- * Attach BOQ Flow's products to the drawn pieces they match: each matched loose-furniture
- * item with a real product photo stands by its own cut-out photo on a subtle anchor pad;
+ * Attach BOQ Flow's products to the drawn pieces they match: a supplied product GLB is
+ * fitted to the plan footprint and facing, while its catalogue photo stays the render reference;
  * bespoke 3D-locked architectural pieces (kiosks, counters, slat screens, feature columns)
  * ALWAYS keep full 3D procedural geometry (`pad: false`) while passing any photo as a design
  * reference; Fit-Out & Fabrication wall/glazing/ceiling items bind directly to scene walls
@@ -566,15 +736,55 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     const effArchLocked = archLocked || isArchitectural3DLockedPiece({ ...piece, subtype: effectiveSubtype });
     if (effArchLocked) meta.architecturalLock = true;
     const photo = !!product && !effArchLocked && hasProductPhoto(product.id);
-    const glbUrl = !photo && !effArchLocked && product?.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl)
+    const glbUrl = !effArchLocked && product?.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl)
       ? product.modelGlbUrl
       : undefined;
     const pascalMatch = !photo && !glbUrl && !effArchLocked ? resolvePascalCatalogAsset(piece, product) : null;
     const materialPreset = inferMaterialPreset(product);
     const glassDoors = !!product && /\b(glass\s*door|smoked\s*glass|fluted\s*glass|vitrine)\b/i.test(product.description);
     const name = product ? productLabel(product) : (effectiveSubtype ? SUBTYPE_LABEL[effectiveSubtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
-    if (photo && product) {
-      // Real product photo cutout stands on a thin coloured pad at the exact plan orientation
+    if (glbUrl && product) {
+      // The GLB supplies the fitted 3D location and direction. Product cutouts and
+      // catalogue photos remain attached separately and continue to drive renders.
+      const dimsM: [number, number, number] = product.modelGlbDimensionsM ?? [
+        Math.max(0.2, piece.widthM),
+        Math.max(0.2, heightM ?? 0.85),
+        Math.max(0.2, piece.depthM),
+      ];
+      const isPolyHaven = /\/api\/models\/glb\//i.test(glbUrl);
+      const freeModelId = glbUrl.match(/\/api\/models\/glb\/([^/?#]+)\.glb(?:[?#]|$)/i)?.[1] ?? product.id;
+      const fitted = fitFreeModel(
+        { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
+        {
+          provider: isPolyHaven ? 'Poly Haven' : 'Manufacturer product',
+          id: isPolyHaven ? freeModelId : product.id,
+          name,
+          license: isPolyHaven ? 'CC0' : 'manufacturer',
+          authors: [],
+          pageUrl: glbUrl,
+          src: glbUrl,
+          dimensionsM: dimsM,
+        },
+      );
+      const imageUrl = product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl)
+        ? product.imageUrl
+        : undefined;
+      asset = {
+        ...fitted.asset,
+        name,
+        thumbnail: imageUrl ?? (isPolyHaven ? fitted.asset.thumbnail : THUMB),
+      };
+      rotation = [0, fitted.rotationY, 0];
+      meta.modelSource = {
+        provider: isPolyHaven ? 'Poly Haven' : 'Manufacturer product',
+        license: isPolyHaven ? 'CC0' : 'manufacturer',
+        src: glbUrl,
+        purpose: 'plan-location-and-facing',
+      };
+      delete meta.geometrySpec;
+      delete meta.catalogId;
+    } else if (photo && product) {
+      // The product photo card stays at the plan anchor and follows its orientation.
       const recipe = toCustomModelRecipe(piece, colour?.hex, { pad: true, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) });
       try {
         const dims = boxOf(buildCustomFurnitureGroup(recipe));
@@ -596,34 +806,6 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
       } catch {
         asset.name = name;
       }
-    } else if (glbUrl && product) {
-      const dimsM: [number, number, number] = product.modelGlbDimensionsM ?? [
-        Math.max(0.2, piece.widthM),
-        Math.max(0.2, heightM ?? 0.85),
-        Math.max(0.2, piece.depthM),
-      ];
-      const fitted = fitFreeModel(
-        { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
-        {
-          provider: 'Poly Haven',
-          id: product.id,
-          name,
-          license: 'CC0',
-          authors: [],
-          pageUrl: glbUrl,
-          src: glbUrl,
-          dimensionsM: dimsM,
-        },
-      );
-      asset = {
-        ...fitted.asset,
-        name,
-        ...(product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl) ? { thumbnail: product.imageUrl } : {}),
-      };
-      rotation = [0, fitted.rotationY, 0];
-      meta.modelSource = { provider: 'URL GLB', src: glbUrl };
-      delete meta.geometrySpec;
-      delete meta.catalogId;
     } else if (pascalMatch) {
       asset = { ...pascalMatch.asset, name };
       rotation = [0, pascalMatch.rotationY, 0];
@@ -662,6 +844,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     if (product) {
       placed++;
       const imageUrl = product.imageUrl && (/^https?:\/\/|^data:image\//i.test(product.imageUrl)) ? product.imageUrl : undefined;
+      meta.initialRotationY = rotation[1] ?? 0;
       meta.product = {
         id: product.id,
         description: product.description,
@@ -676,7 +859,10 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
         ...(product.finishes?.length ? { finishes: product.finishes } : {}),
         ...(heightM ? { heightM } : {}),
       };
-    } else delete meta.product;
+    } else {
+      delete meta.initialRotationY;
+      delete meta.product;
+    }
     scene().updateNode(hit.id, { name, rotation, metadata: meta, asset });
   }
   return {

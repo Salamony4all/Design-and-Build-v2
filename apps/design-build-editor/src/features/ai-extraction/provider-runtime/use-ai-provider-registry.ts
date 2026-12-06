@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchProviders, selectExtractionModel } from './api';
 import { PROVIDERS_CHANGED_EVENT } from '../../providers/browser-provider-store';
+import { automaticModelRoutingEnabled, chooseAutomaticModel, rankAutomaticModels } from '../../providers/model-routing';
 import type {
   AiProviderRegistryView,
   ModelRef,
@@ -73,6 +74,10 @@ export interface UseAiProviderRegistry {
   view: AiProviderRegistryView;
   /** The active extraction provider summary, or null. */
   activeProvider: ProviderSummary | null;
+  /** Selected model, or the development default when no model has been pinned. */
+  activeModel: string | null;
+  /** True when the model was assigned by development auto-routing. */
+  automatic: boolean;
   /** Models for the active extraction provider. */
   availableModels: string[];
   /** Derived readiness for AI extraction (single source of truth for gating). */
@@ -153,24 +158,45 @@ export function useAiProviderRegistry(onOpenSettings: () => void): UseAiProvider
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const activeProvider = useMemo(
-    () => resolveActiveExtractionProvider(view.providers, view.activeExtractionModel),
+  const automaticChoice = useMemo(
+    () => {
+      const active = view.activeExtractionModel;
+      if (active?.automatic && automaticModelRoutingEnabled()) {
+        const provider = view.providers.find((p) => p.id === active.providerId);
+        if (provider?.enabled && provider.hasApiKey && provider.verificationStatus !== 'TEST_FAILED') {
+          const candidates = rankAutomaticModels(provider.customModels, provider.providerType, 'plan-extraction');
+          if (candidates.length) return { providerId: provider.id, modelId: candidates[0], candidates };
+        }
+        return chooseAutomaticModel(view.providers, 'extraction', 'plan-extraction');
+      }
+      return active ? null : chooseAutomaticModel(view.providers, 'extraction', 'plan-extraction');
+    },
     [view.providers, view.activeExtractionModel],
   );
-  const availableModels = useMemo(
-    () => resolveAvailableModels(activeProvider),
-    [activeProvider],
+  const effectiveSelection = automaticChoice
+    ? { providerId: automaticChoice.providerId, modelId: automaticChoice.modelId, automatic: true }
+    : view.activeExtractionModel?.automatic && automaticModelRoutingEnabled() ? null : view.activeExtractionModel;
+  const activeProvider = useMemo(
+    () => resolveActiveExtractionProvider(view.providers, effectiveSelection),
+    [view.providers, effectiveSelection],
   );
+  const availableModels = useMemo(() => {
+    const listed = resolveAvailableModels(activeProvider);
+    if (effectiveSelection?.automatic && !listed.includes(effectiveSelection.modelId)) return [effectiveSelection.modelId, ...listed];
+    return listed;
+  }, [activeProvider, effectiveSelection]);
 
   // Single readiness derivation for AI extraction gating (pure, testable).
   const { canRunAiExtraction, blockingReason } = useMemo(
-    () => deriveAiExtractionReadiness(view, activeProvider, availableModels),
-    [view, activeProvider, availableModels],
+    () => deriveAiExtractionReadiness({ ...view, activeExtractionModel: effectiveSelection }, activeProvider, availableModels),
+    [view, effectiveSelection, activeProvider, availableModels],
   );
 
   return {
     view,
     activeProvider,
+    activeModel: effectiveSelection?.modelId ?? null,
+    automatic: effectiveSelection?.automatic === true,
     availableModels,
     canRunAiExtraction,
     blockingReason,

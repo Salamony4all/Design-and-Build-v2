@@ -320,8 +320,8 @@ export function Composer(props: ComposerProps) {
           <p className="db-landing-card__hint">
             {method === 'geometric'
               ? props.aiReady && props.furnitureCheck && props.onFurnitureCheck
-                ? 'Exact geometry from CAD PDFs; your AI key checks what each piece of furniture is.'
-                : 'Exact geometry from CAD PDFs. No AI key needed.'
+                ? 'CAD geometry and furniture locations come from the drawing; your AI key checks furniture names.'
+                : 'CAD geometry and furniture locations come from the drawing. No AI key needed.'
               : 'Reads scans and images too, using your AI key.'}
           </p>
         </div>

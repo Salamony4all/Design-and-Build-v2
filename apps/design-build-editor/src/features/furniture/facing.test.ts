@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { cardNormal, wrapAngle } from './card-orientation';
+import { cardNormal, effectiveCardFacing, wrapAngle } from './card-orientation';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
 
 const deg = (d: number) => (d * Math.PI) / 180;
@@ -20,6 +20,12 @@ describe('product photo cards', () => {
     expect(close(cardNormal(0, deg(180)), 0)).toBe(true);
     expect(close(cardNormal(0, deg(135)), deg(-45))).toBe(true);
     expect(close(cardNormal(deg(90), deg(-100)), deg(80))).toBe(true);
+  });
+
+  it('preserves plan facing when a 3D GLB asset carries an initialRotationY and tracks subsequent editor turns', () => {
+    expect(close(effectiveCardFacing(deg(90), deg(180), deg(180))!, deg(90))).toBe(true);
+    expect(close(effectiveCardFacing(deg(90), deg(225), deg(180))!, deg(45))).toBe(true);
+    expect(effectiveCardFacing(null, deg(180), deg(180))).toBeNull();
   });
 });
 

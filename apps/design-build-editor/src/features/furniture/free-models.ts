@@ -1,14 +1,13 @@
 // features/furniture/free-models.ts
-// Free 3D models found on the web for pieces the built-in library has no model for, the way
-// product photos are found for BOQ lines. The source is Poly Haven (polyhaven.com): every
-// model there is CC0 (public domain: free to use, change and render, no credit required).
-// Each model placed keeps its source, licence and authors in the piece's metadata.
+// Free 3D models found on the web for pieces the built-in library has no model for. The
+// plan fitter is also used for BOQ Flow product GLBs, so those keep their own source and
+// licence metadata rather than being labelled as Poly Haven assets.
 
 export interface FreeModel {
-  provider: 'Poly Haven';
+  provider: string;
   id: string;
   name: string;
-  license: 'CC0';
+  license: string;
   authors: string[];
   pageUrl: string;
   /** glTF with its shape only (textures removed, one neutral finish). */

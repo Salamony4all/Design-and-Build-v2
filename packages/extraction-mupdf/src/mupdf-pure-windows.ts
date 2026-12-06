@@ -123,6 +123,7 @@ export interface PureOpeningRegion {
   widthMm: number;
   sourceSegmentIds: string[];
   sourceRootIds: string[];
+  sourceSubpathIds: string[];
   positiveEvidence: string[];
   negativeEvidence: string[];
   hostStatus: HostStatus;
@@ -545,6 +546,7 @@ export function consolidateOpeningRegions(candidates: PureWindowCandidate[], cfg
       widthMm: (to - from) * (best.widthMm / Math.max(EPS, best.widthPt)),
       sourceSegmentIds: [...new Set(members.flatMap(m => m.sourceSegmentIds))],
       sourceRootIds: [...new Set(members.flatMap(m => m.sourceRootIds))],
+      sourceSubpathIds: [...new Set(members.flatMap(m => m.sourceSubpathIds))],
       positiveEvidence: [...new Set(members.flatMap(m => m.positiveEvidence))],
       negativeEvidence: [...new Set(members.flatMap(m => m.negativeEvidence))],
       hostStatus: 'unique-host', verdict, score,

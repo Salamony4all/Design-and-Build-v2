@@ -41,7 +41,8 @@ export async function fetchProviders(): Promise<ProviderRegistryResponse> {
 export async function selectExtractionModel(
   providerId: string,
   modelId: string,
+  automatic = false,
 ): Promise<{ activeChatModel: ModelRef | null; activeExtractionModel: ModelRef | null; activeRenderProvider: ModelRef | null }> {
-  const body: SelectModelRequest = { slot: 'extraction', providerId, modelId };
+  const body: SelectModelRequest = { slot: 'extraction', providerId, modelId, ...(automatic ? { automatic: true } : {}) };
   return postJson(SELECT_URL, body);
 }

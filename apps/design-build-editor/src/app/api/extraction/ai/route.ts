@@ -3,15 +3,15 @@
 // Never mutates Pascal. Never imports apps/editor at runtime. Resolves the
 // active EXTRACTION provider server-side from the persisted registry
 // (design-build-provider-registry) — the API key is NEVER sent to the client.
-// Accepts PDF/PNG/JPEG (the type read from the bytes); PDFs are rendered to an
-// image (page 1) as the legacy pdf-to-image step, or within Claude's picture
-// limits when Claude reads it (page-picture.ts), then the provider-agnostic
+// Accepts PDF/PNG/JPEG (the type read from the bytes); the selected PDF sheet is rendered to an
+// image, within Claude's picture limits when needed (page-picture.ts), then the provider-agnostic
 // multipass controller runs with long answers and a time budget. Returns the
 // neutral ExtractionResult + typed multipass events (+ a notice when a pass was
 // cut off or failed).
 
 import { NextRequest, NextResponse } from 'next/server';
 import { readRequestProvider, type RequestProvider } from '@/features/providers/request-provider';
+import { automaticModelRoutingEnabled, chooseAutomaticModel, rankAutomaticModels } from '@/features/providers/model-routing';
 import {
   loadRegistry,
   getProvider,
@@ -57,12 +57,16 @@ function fail(code: string, message: string, status: number, detail?: string) {
   return NextResponse.json({ error: message, code, detail } as ApiError, { status });
 }
 
+function canRetryAutomaticModel(message: string): boolean {
+  return /timeout|timed out|did not answer|429|quota|resource.?exhausted|rate.?limit|503|502|504|high demand|overloaded|unavailable|empty response|malformed|invalid json|unexpected end/i.test(message);
+}
+
 /**
  * Resolve the ProviderRuntime for this request. A provider sent by the browser
  * (key kept in the user's browser, like BOQ Flow) wins; otherwise the persisted
  * registry (local development) is used.
  */
-function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: ProviderRuntime; providerId: string; modelId: string } | ApiError {
+function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: ProviderRuntime; providerId: string; modelId: string; automatic: boolean; modelCandidates: string[] } | ApiError {
   if (fromBrowser?.providerId?.startsWith('bprov_') && !fromBrowser.apiKey) {
     return { error: 'Your AI Studio provider has no API key or is turned off. Edit it in AI Studio.', code: 'AI_PROVIDER_NOT_CONFIGURED' } as ApiError;
   }
@@ -70,7 +74,12 @@ function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: Provide
     return { error: 'Your provider needs a public https:// base URL. Edit it in AI Studio.', code: 'AI_PROVIDER_NOT_CONFIGURED' } as ApiError;
   }
   if (fromBrowser?.apiKey) {
-    if (!fromBrowser.modelId) {
+    const automatic = automaticModelRoutingEnabled() && (fromBrowser.automatic === true || !fromBrowser.modelId);
+    const modelCandidates = automatic
+      ? rankAutomaticModels(fromBrowser.modelCandidates?.length ? fromBrowser.modelCandidates : undefined, fromBrowser.providerType, 'plan-extraction').slice(0, 2)
+      : [];
+    const modelId = automatic ? (modelCandidates[0] || fromBrowser.modelId || '') : (fromBrowser.modelId || '');
+    if (!modelId) {
       return { error: 'Pick an extraction model for your provider in AI Studio.', code: 'AI_MODEL_NOT_CONFIGURED' } as ApiError;
     }
     const providerId = fromBrowser.providerId ?? 'browser';
@@ -83,26 +92,35 @@ function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: Provide
         ...(fromBrowser.headers ? { headers: fromBrowser.headers } : {}),
       },
       providerId,
-      modelId: GOOGLE_MODEL_MAP[fromBrowser.modelId] || fromBrowser.modelId,
+      modelId: GOOGLE_MODEL_MAP[modelId] || modelId,
+      automatic,
+      modelCandidates: (modelCandidates.length ? modelCandidates : [modelId]).map((m) => GOOGLE_MODEL_MAP[m] || m),
     };
   }
   const state = loadRegistry();
-  const sel = fromBrowser?.providerId && fromBrowser.modelId
+  let sel: { providerId: string; modelId: string; automatic?: boolean } | null = fromBrowser?.providerId && fromBrowser.modelId
     ? { providerId: fromBrowser.providerId, modelId: fromBrowser.modelId }
     : state.activeExtractionModel;
+  if (!sel && automaticModelRoutingEnabled()) {
+    const choice = chooseAutomaticModel(summarize(state), 'extraction', 'plan-extraction');
+    if (choice) sel = { ...choice, automatic: true };
+    else if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+      sel = { providerId: '__server_env__', modelId: 'gemini-3.8-flash', automatic: true };
+    }
+  }
   if (!sel) {
     return { error: 'No AI provider yet. Open AI Studio, add your provider and pick an extraction model (it is saved in this browser).',
       code: 'AI_MODEL_NOT_CONFIGURED' } as ApiError;
   }
-  const provider = getProvider(state, sel.providerId);
-  if (!provider || !provider.enabled) {
+  const provider = sel.providerId === '__server_env__' ? undefined : getProvider(state, sel.providerId);
+  if (sel.providerId !== '__server_env__' && (!provider || !provider.enabled)) {
     return { error: 'Selected extraction provider is missing or disabled.',
       code: 'AI_PROVIDER_NOT_CONFIGURED' } as ApiError;
   }
   // Resolve credential SERVER-SIDE only. A stored sentinel means "resolve from
   // the server environment" — the key is never persisted to disk or sent to
   // the browser.
-  const storedKey = getApiKey(state, sel.providerId);
+  const storedKey = sel.providerId === '__server_env__' ? undefined : getApiKey(state, sel.providerId);
   const apiKey =
     storedKey && storedKey !== '__SERVER_RESOLVED_FROM_ENV__'
       ? storedKey
@@ -113,26 +131,33 @@ function resolveRuntime(fromBrowser: RequestProvider | null): { runtime: Provide
   }
   // Model id: explicit selection; GOOGLE_MODEL_MAP friendly-name resolution only
   // (§2: NO silent fallback to an arbitrary model).
-  const modelId = GOOGLE_MODEL_MAP[sel.modelId] || sel.modelId;
+  const automatic = automaticModelRoutingEnabled() && sel.automatic === true;
+  const autoModels = automatic
+    ? rankAutomaticModels(provider?.customModels, provider?.providerType ?? 'gemini', 'plan-extraction').slice(0, 2)
+    : [];
+  const modelId = GOOGLE_MODEL_MAP[(automatic ? autoModels[0] : sel.modelId) || sel.modelId] || (automatic ? autoModels[0] : sel.modelId) || sel.modelId;
   if (!modelId) {
     return { error: 'Selected extraction model is empty. Choose a model explicitly.',
       code: 'AI_MODEL_NOT_CONFIGURED' } as ApiError;
   }
   const params = getResolvedParameters(state, sel.providerId);
+  const providerType = provider?.providerType ?? 'gemini';
   const rt: ProviderRuntime = {
     providerId: sel.providerId,
-    providerType: provider.providerType,
-    ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+    providerType,
+    ...(provider?.baseUrl ? { baseUrl: provider.baseUrl } : {}),
     apiKey,
     ...(Object.keys(params).length ? { headers: params } : {}),
   };
-  return { runtime: rt, providerId: sel.providerId, modelId };
+  const modelCandidates = autoModels.length ? autoModels : [modelId];
+  return { runtime: rt, providerId: sel.providerId, modelId, automatic, modelCandidates: modelCandidates.map((m) => GOOGLE_MODEL_MAP[m] || m) };
 }
 
 export async function POST(req: NextRequest) {
   let raw: Uint8Array | undefined;
   let declaredMime = '';
   let fileName = 'upload';
+  let pageNumber = 1;
 
   try {
     const contentType = req.headers.get('content-type') ?? '';
@@ -145,9 +170,20 @@ export async function POST(req: NextRequest) {
       fileName = file.name || fileName;
       raw = new Uint8Array(await file.arrayBuffer());
       declaredMime = file.type;
+      const pageField = form.get('page');
+      if (typeof pageField === 'string' && pageField.trim()) {
+        const parsedPage = Number(pageField);
+        if (!Number.isInteger(parsedPage) || parsedPage < 1) return fail('invalid-page', 'Choose a valid sheet number.', 400);
+        pageNumber = parsedPage;
+      }
     } else if (contentType.includes('application/json')) {
       const json = await req.json();
       const att = json?.attachment;
+      if (json?.page !== undefined && json?.page !== null && json?.page !== '') {
+        const parsedPage = Number(json.page);
+        if (!Number.isInteger(parsedPage) || parsedPage < 1) return fail('invalid-page', 'Choose a valid sheet number.', 400);
+        pageNumber = parsedPage;
+      }
       if (att?.bytes && Array.isArray(att.bytes)) {
         raw = Uint8Array.from(att.bytes);
         // The type comes from the bytes (PNG, JPEG, PDF), else an explicit att.mimeType:
@@ -177,12 +213,12 @@ export async function POST(req: NextRequest) {
     return fail(resolved.code, resolved.error, status);
   }
 
-  // The page picture: a PDF's first page drawn as a PNG (within Claude's picture limits when
+  // The page picture: the selected PDF sheet drawn as a PNG (within Claude's picture limits when
   // Claude reads it); a PNG or JPEG as it is, or drawn smaller when too large for Claude.
   const forClaude = resolved.runtime.providerType !== 'gemini' && isAnthropicApi(resolved.runtime.baseUrl);
   let picture: ReturnType<typeof prepareModelPicture>;
   try {
-    picture = prepareModelPicture(raw, declaredMime, forClaude);
+    picture = prepareModelPicture(raw, declaredMime, forClaude, pageNumber);
   } catch (e) {
     return fail('invalid-input', 'Could not draw the document as a picture.', 400, e instanceof Error ? e.message : String(e));
   }
@@ -204,7 +240,8 @@ export async function POST(req: NextRequest) {
   const base64 = Buffer.from(imageBytes).toString('base64');
   const runId = `ai-run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const controller = new AbortController();
-  const events: MultipassEvent[] = [];
+  let events: MultipassEvent[] = [];
+  const modelAttempts: { modelId: string; status: 'completed' | 'failed'; durationMs: number; reason?: string }[] = [];
 
   // Source image dimensions (for versioned passes like window V4). Reads PNG
   // IHDR or JPEG SOF; falls back to a sane default if undecodable.
@@ -215,22 +252,49 @@ export async function POST(req: NextRequest) {
   const startedAt = Date.now();
 
   try {
-    const multipass: MultipassResult = await runMultipass(
-      modelRuntime,
-      {
-        runId, imageBase64: base64, imageMimeType: mimeType, modelId: resolved.modelId, signal: controller.signal,
-        imageWidthPx: imageDims.width, imageHeightPx: imageDims.height,
-        // A whole sheet needs long answers; passes stop at their share of the time, keeping what was written.
-        maxTokens: AI_EXTRACTION_MAX_TOKENS,
-        deadlineAt: startedAt + AI_EXTRACTION_BUDGET_MS,
-      },
-      (e) => events.push(e),
-    );
+    const modelCandidates = resolved.automatic
+      ? Array.from(new Set([resolved.modelId, ...resolved.modelCandidates])).slice(0, 2)
+      : [resolved.modelId];
+    let multipass: MultipassResult | undefined;
+    let selectedModelId = resolved.modelId;
+    for (let attempt = 0; attempt < modelCandidates.length; attempt++) {
+      const modelId = modelCandidates[attempt];
+      const remaining = startedAt + AI_EXTRACTION_BUDGET_MS - Date.now();
+      if (remaining <= 0) throw new Error('The AI extraction budget ended before another model could be tried.');
+      const attemptsLeft = modelCandidates.length - attempt;
+      const attemptBudgetMs = attemptsLeft > 1 ? Math.floor(remaining / attemptsLeft) : remaining;
+      const attemptStartedAt = Date.now();
+      const attemptEvents: MultipassEvent[] = [];
+      try {
+        multipass = await runMultipass(
+          modelRuntime,
+          {
+            runId, imageBase64: base64, imageMimeType: mimeType, modelId, signal: controller.signal,
+            imageWidthPx: imageDims.width, imageHeightPx: imageDims.height,
+            maxTokens: AI_EXTRACTION_MAX_TOKENS,
+            deadlineAt: attemptStartedAt + attemptBudgetMs,
+          },
+          (e) => attemptEvents.push(e),
+        );
+        events = attemptEvents;
+        selectedModelId = modelId;
+        modelAttempts.push({ modelId, status: 'completed', durationMs: Date.now() - attemptStartedAt });
+        break;
+      } catch (attemptError) {
+        const reason = String((attemptError as Error)?.message ?? attemptError).slice(0, 200);
+        modelAttempts.push({ modelId, status: 'failed', durationMs: Date.now() - attemptStartedAt, reason });
+        const hasNext = attempt + 1 < modelCandidates.length;
+        if (!resolved.automatic || !hasNext || !canRetryAutomaticModel(reason)) throw attemptError;
+        console.warn(`[AiExtraction] Automatic model ${modelId} failed; trying ${modelCandidates[attempt + 1]} (${reason}).`);
+      }
+    }
+    if (!multipass) throw new Error('No automatic extraction model completed the plan.');
     const result = adaptMultipassResult(multipass, { pageId: fileName });
+    result.providerEvidence = { ...(result.providerEvidence ?? {}), sourcePage: pageNumber };
     const notice = aiExtractionNotice(multipass.passes);
-    console.log(`[AiExtraction] ${resolved.modelId}, ${imageDims.width}x${imageDims.height} ${mimeType} (${Math.round(imageBytes.length / 1024)} KB): `
+    console.log(`[AiExtraction] ${selectedModelId}, ${imageDims.width}x${imageDims.height} ${mimeType} (${Math.round(imageBytes.length / 1024)} KB): `
       + `${multipass.passes.map((p) => `${p.passId} ${p.status}${p.cutOff ? ` cut at ${p.cutOff}` : ''} ${p.durationMs} ms`).join(', ')}; ${multipass.totalDurationMs} ms.`);
-    return NextResponse.json({ ok: true, runId, fileName, modelId: resolved.modelId, events, result, ...(notice ? { notice } : {}) }, { status: 200 });
+    return NextResponse.json({ ok: true, runId, fileName, modelId: selectedModelId, modelAttempts, pageNumber, events, result, ...(notice ? { notice } : {}) }, { status: 200 });
   } catch (e: any) {
     console.warn(`[AiExtraction] ${resolved.modelId} failed after ${Date.now() - startedAt} ms: ${String(e?.message ?? e).slice(0, 300)}`);
     if (e instanceof MultipassCancelledError) {

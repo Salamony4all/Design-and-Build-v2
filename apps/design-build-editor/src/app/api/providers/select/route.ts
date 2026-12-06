@@ -23,13 +23,14 @@ export async function POST(req: NextRequest) {
   const slot: ProviderKind = body?.slot === 'chat' ? 'chat' : body?.slot === 'render' ? 'render' : 'extraction';
   const providerId = body?.providerId;
   const modelId = body?.modelId;
+  const automatic = body?.automatic === true;
   if (!providerId || !modelId) {
     return NextResponse.json({ error: 'providerId and modelId are required.', code: 'invalid-input' }, { status: 400 });
   }
   const state = loadRegistry();
   const provider = getProvider(state, providerId);
   if (!provider) return NextResponse.json({ error: 'Provider not found.', code: 'not-found' }, { status: 404 });
-  const next = selectModel(state, slot, { providerId, modelId });
+  const next = selectModel(state, slot, { providerId, modelId, ...(automatic ? { automatic: true } : {}) });
   commitRegistry(next);
   const updated = loadRegistry();
   return NextResponse.json({

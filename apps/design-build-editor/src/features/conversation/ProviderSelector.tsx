@@ -37,6 +37,7 @@ import {
   CloudOff,
 } from 'lucide-react';
 import { PROVIDERS_CHANGED_EVENT, providerFetch } from '@/features/providers/browser-provider-store';
+import { rankAutomaticModels } from '@/features/providers/model-routing';
 import { onAccountSyncState, type AccountSyncState } from '@/features/providers/account-provider-sync';
 import { authConfigured, hasSignInUi, onUserChange, openSignIn } from '@/features/auth/auth-session';
 
@@ -58,9 +59,9 @@ export interface ProviderSummaryView {
 }
 
 export interface ActiveSelections {
-  activeChatModel: { providerId: string; modelId: string } | null;
-  activeExtractionModel: { providerId: string; modelId: string } | null;
-  activeRenderProvider: { providerId: string; modelId: string } | null;
+  activeChatModel: { providerId: string; modelId: string; automatic?: boolean } | null;
+  activeExtractionModel: { providerId: string; modelId: string; automatic?: boolean } | null;
+  activeRenderProvider: { providerId: string; modelId: string; automatic?: boolean } | null;
 }
 
 type Capability = 'chat' | 'vision' | 'multipass-extraction' | 'image-rendering' | 'image-editing';
@@ -75,6 +76,7 @@ export interface ProviderDraft {
   optionalHeaders: Record<string, string>;
   kind: ProviderKind;
   customModels?: string[];
+  automaticModel?: boolean;
 }
 
 interface PresetOption {
@@ -95,7 +97,7 @@ const PRESETS: PresetOption[] = [
     name: 'Google Gemini',
     type: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.8-flash',
     icon: '✦',
     note: 'Reads plans and renders. Recommended.',
     keyUrl: 'https://aistudio.google.com/apikey',
@@ -175,6 +177,7 @@ function draftFromPreset(p: PresetOption): ProviderDraft {
     optionalHeaders: {},
     kind: 'extraction',
     customModels: [],
+    automaticModel: true,
   };
 }
 
@@ -238,13 +241,11 @@ function mapSaveError(msg: string): string {
   return msg;
 }
 
-/** Keep the chosen model if the provider offers it; otherwise prefer a fast Gemini model. */
-function pickModel(current: string, models: string[]): string {
+/** Keep a manually chosen model if available; otherwise use the task's automatic ranking. */
+function pickModel(current: string, models: string[], providerType: ProviderType): string {
   if (models.length === 0) return current;
-  if (current && models.includes(current)) return current;
-  return models.find((m) => /gemini-2\.5-flash$/.test(m))
-    ?? models.find((m) => /flash/i.test(m) && !/image|tts|audio|live/i.test(m))
-    ?? models[0];
+  if (current && models.includes(current) && !/^gemini-2\.5-(?:flash|pro)$/i.test(current)) return current;
+  return rankAutomaticModels(models, providerType, 'plan-extraction')[0] ?? models[0];
 }
 
 type TestResult = { ok: boolean; error?: string; models?: string[] };
@@ -264,12 +265,14 @@ export function ProviderForm({
   const [draft, setDraft] = useState<ProviderDraft>(initial ?? emptyDraft());
   const [busy, setBusy] = useState<'idle' | 'connecting' | 'saving' | 'refreshing'>('idle');
   const [testResult, setTestResult] = useState<TestResult | null>(null);
+  const [modelAutomatic, setModelAutomatic] = useState(initial?.automaticModel ?? true);
   const [err, setErr] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [more, setMore] = useState(false);
 
   useEffect(() => {
     setDraft(initial ?? emptyDraft());
+    setModelAutomatic(initial?.automaticModel ?? true);
     setTestResult(null);
     setErr(null);
   }, [editId, initial]);
@@ -281,6 +284,7 @@ export function ProviderForm({
     setErr(null);
     setTestResult(null);
     setDraft((d) => ({ ...draftFromPreset(p), apiKey: d.apiKey }));
+    setModelAutomatic(true);
   };
 
   const testKey = async (d: ProviderDraft): Promise<TestResult> =>
@@ -314,7 +318,7 @@ export function ProviderForm({
         await api('/api/providers/select', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ slot: 'extraction', providerId: savedId, modelId: d.modelId }),
+          body: JSON.stringify({ slot: 'extraction', providerId: savedId, modelId: d.modelId, ...(modelAutomatic ? { automatic: true } : {}) }),
         });
       } catch {
         /* the provider is saved; the model can be picked under Models */
@@ -342,7 +346,7 @@ export function ProviderForm({
         return;
       }
       const models = Array.from(new Set([...(draft.customModels ?? []), ...(res.models ?? [])]));
-      const next = { ...draft, customModels: models, modelId: pickModel(draft.modelId, models) };
+      const next = { ...draft, customModels: models, modelId: pickModel(modelAutomatic ? '' : draft.modelId, models, draft.providerType) };
       setDraft(next);
       setBusy('saving');
       await save(next, res);
@@ -374,7 +378,7 @@ export function ProviderForm({
       setTestResult(res);
       if (res.ok && res.models?.length) {
         const models = Array.from(new Set([...(draft.customModels ?? []), ...res.models]));
-        set({ customModels: models, modelId: pickModel(draft.modelId, models) });
+        set({ customModels: models, modelId: pickModel(modelAutomatic ? '' : draft.modelId, models, draft.providerType) });
       } else {
         setErr(res.ok ? 'The provider returned no models. Type a model name instead.' : friendlyTestError(res.error));
       }
@@ -466,12 +470,12 @@ export function ProviderForm({
           <label>
             <span>Model for reading plans</span>
             {models.length > 0 ? (
-              <select value={draft.modelId} onChange={(e) => set({ modelId: e.target.value })}>
+              <select value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }}>
                 {!models.includes(draft.modelId) && draft.modelId && <option value={draft.modelId}>{draft.modelId}</option>}
                 {models.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
             ) : (
-              <input type="text" value={draft.modelId} onChange={(e) => set({ modelId: e.target.value })} placeholder="e.g. gemini-2.5-flash" />
+              <input type="text" value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }} placeholder="e.g. gemini-3.8-flash" />
             )}
           </label>
           <div className="db-ais-more__row">
@@ -629,11 +633,14 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
       modelId:
         active.activeExtractionModel?.providerId === p.id
           ? active.activeExtractionModel.modelId
-          : p.customModels?.[0] ?? '',
+          : rankAutomaticModels(p.customModels, p.providerType, 'plan-extraction')[0] ?? '',
       capabilities: ['multipass-extraction', 'chat'],
       optionalHeaders: {},
       kind: p.kind,
       customModels: p.customModels ?? [],
+      automaticModel: active.activeExtractionModel?.providerId === p.id
+        ? active.activeExtractionModel.automatic === true
+        : true,
     });
     setEditing(true);
   };
@@ -672,12 +679,12 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const selectSlot = async (slot: ProviderKind, providerId: string, modelId: string) => {
+  const selectSlot = async (slot: ProviderKind, providerId: string, modelId: string, automatic = false) => {
     try {
       await api('/api/providers/select', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ slot, providerId, modelId }),
+        body: JSON.stringify({ slot, providerId, modelId, ...(automatic ? { automatic: true } : {}) }),
       });
       refresh();
     } catch (e) {
@@ -690,7 +697,7 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
     title: string,
     description: string,
     icon: React.ReactNode,
-    currentSelection: { providerId: string; modelId: string } | null,
+    currentSelection: { providerId: string; modelId: string; automatic?: boolean } | null,
     candidates: ProviderSummaryView[],
     showModel: boolean,
   ) => {
@@ -713,7 +720,18 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
               value={currentSelection?.providerId ?? ''}
               onChange={(e) => {
                 const p = providers.find((x) => x.id === e.target.value);
-                if (p) selectSlot(slot, p.id, currentSelection?.providerId === p.id ? currentSelection.modelId : p.customModels?.[0] ?? 'default');
+                if (!p) return;
+                if (currentSelection?.providerId === p.id) {
+                  selectSlot(slot, p.id, currentSelection.modelId, currentSelection.automatic === true);
+                  return;
+                }
+                if (slot === 'render') {
+                  selectSlot(slot, p.id, 'default');
+                  return;
+                }
+                const task = slot === 'chat' ? 'chat' : 'plan-extraction';
+                const modelId = rankAutomaticModels(p.customModels, p.providerType, task)[0];
+                if (modelId) selectSlot(slot, p.id, modelId, true);
               }}
             >
               <option value="">{slot === 'render' ? 'Automatic (first Gemini key)' : 'Choose a provider'}</option>
