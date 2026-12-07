@@ -25,7 +25,7 @@ import {
   type FurniturePiece,
   type FurnitureType,
 } from './furniture-blocks';
-import type { FurnitureSubtype } from './furniture-symbols';
+import type { FurnitureSubtype, RoomContext } from './furniture-symbols';
 
 /** The kind each named subtype belongs to (as the readers pair them). */
 export const SUBTYPE_KIND: Record<FurnitureSubtype, FurnitureKind> = {
@@ -81,7 +81,7 @@ export const SUBTYPE_KIND: Record<FurnitureSubtype, FurnitureKind> = {
 };
 
 /** Changes when the questions or the rules for applying answers change (kept reads are told apart by it). */
-export const FURNITURE_CHECK_VERSION = 4;
+export const FURNITURE_CHECK_VERSION = 6;
 
 export type CheckLabel = FurnitureSubtype | 'not-furniture' | 'unsure';
 
@@ -146,6 +146,12 @@ export interface FurnitureCheckConfig {
    * readers' name there often comes from the room around the piece, which a crop shows less of.
    */
   renameSameKind: number;
+  /**
+   * ... to a visually distinctive same-kind commercial/office subtype (e.g. armchair -> task-chair,
+   * desk -> workstation, dining-table -> meeting-table, sofa -> l-sofa) whose CAD symbol itself
+   * makes the subtype clear even in a tight crop.
+   */
+  renameSameKindVisual: number;
   /** ... to name a piece the readers could not name (an unknown custom item). */
   nameUnknown: number;
   /** ... to remove a type read from the linework. */
@@ -167,6 +173,7 @@ export const FURNITURE_CHECK_DEFAULTS: FurnitureCheckConfig = {
   minDroppedP: 0.2,
   rename: 0.75,
   renameSameKind: 0.9,
+  renameSameKindVisual: 0.8,
   nameUnknown: 0.6,
   remove: 0.85,
   removeLayered: 0.95,
@@ -312,9 +319,9 @@ export function checkCropRect(view: CheckView, mPerPt: number, opts: CropOptions
 const LABEL_GUIDE = [
   '- beds: single-bed (one sleeper, about 0.9 to 1.2 m wide), double-bed (two pillows, 1.35 m wide or more)',
   '- bedroom and storage: bedside-table (small box at the head of a bed), wardrobe (deep cupboard, often a hanging rail or doors), cabinet, credenza (low sideboard), shelving, pedestal (drawer unit under a desk)',
-  '- seats: chair, armchair, task-chair (office swivel chair), dining-chair, stool, bench, sofa, l-sofa, curved-sofa, banquette (built-in bench seat), booth',
-  '- tables: dining-table, meeting-table, coffee-table, side-table',
-  '- work: desk, workstation (desk in a run of office desks), reception-counter, retail-kiosk',
+  '- seats: chair, armchair (plush lounge/club chair only — NEVER use armchair for office swivel or meeting chairs), task-chair (office swivel chair behind a desk or around a meeting table, often with a 5-star caster base or numbered cubicle tag), dining-chair (dining/cafe or meeting chair), stool, bench, sofa, l-sofa, curved-sofa, banquette (built-in bench seat), booth',
+  '- tables: dining-table, meeting-table (conference/boardroom table surrounded by chairs — never reception-counter), coffee-table, side-table',
+  '- work: desk (single office desk), workstation (cubicle bay, L-shaped cubicle desk, or back-to-back office workstation cluster, often numbered 01..21 with divider screens and monitors drawn on top — never sofa or l-sofa), reception-counter (front lobby reception desk only), retail-kiosk',
   '- kitchens: kitchen-counter (run of base units, often with a sink and hob), island, bar-counter, appliance (fridge, washing machine, cooker), sink-unit, cooking-range, refrigeration, prep-table, ss-worktop (stainless steel worktop), extract-hood, equipment (other commercial kitchen equipment)',
   '- sanitary: wc (toilet: an oval or rounded bowl with a cistern or tank at its back), basin (wash basin: a bowl with a tap, alone or set in a counter; also a cleaner\'s or mop sink), shower (tray: a square or rectangle with a drain point or a cross), bathtub, urinal',
   '- other: plant, screen (free-standing screen or room divider), slat-screen, joinery (other built-in unit), feature-column, wall-art',
@@ -372,6 +379,24 @@ const SYNONYMS: Record<string, CheckLabel> = {
   closet: 'wardrobe',
   cupboard: 'cabinet',
   'office-chair': 'task-chair',
+  'swivel-chair': 'task-chair',
+  'ergonomic-chair': 'task-chair',
+  'conference-chair': 'task-chair',
+  'meeting-chair': 'dining-chair',
+  'desk-chair': 'task-chair',
+  cubicle: 'workstation',
+  'cubicle-desk': 'workstation',
+  'office-cubicle': 'workstation',
+  'desk-cluster': 'workstation',
+  'l-desk': 'workstation',
+  'conference-table': 'meeting-table',
+  'boardroom-table': 'meeting-table',
+  printer: 'equipment',
+  copier: 'equipment',
+  monitor: 'equipment',
+  computer: 'equipment',
+  'tv-screen': 'screen',
+  tv: 'screen',
   couch: 'sofa',
   fridge: 'appliance',
   refrigerator: 'appliance',
@@ -499,6 +524,17 @@ function polygonArea(poly: Vec2[]): number {
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
+const VISUAL_SAME_KIND_SUBTYPES: ReadonlySet<FurnitureSubtype> = new Set<FurnitureSubtype>([
+  'task-chair',
+  'dining-chair',
+  'workstation',
+  'meeting-table',
+  'l-sofa',
+  'curved-sofa',
+  'banquette',
+  'booth',
+]);
+
 /**
  * The answers applied: types renamed (or named, when the readers could not), types that
  * are not furniture removed, doubted symbols added. Each changed piece carries `aiCheck`.
@@ -533,7 +569,8 @@ export function applyFurnitureCheck(
       if (v.label === c.subtype) continue;
       const kind = SUBTYPE_KIND[v.label];
       const refining = !c.subtype && kind === c.kind;
-      const need = c.kind === 'unknown' ? cfg.nameUnknown : c.subtype && kind === c.kind ? cfg.renameSameKind : cfg.rename;
+      const sameKindThreshold = VISUAL_SAME_KIND_SUBTYPES.has(v.label) ? cfg.renameSameKindVisual : cfg.renameSameKind;
+      const need = c.kind === 'unknown' ? cfg.nameUnknown : c.subtype && kind === c.kind ? sameKindThreshold : cfg.rename;
       if (v.confidence < need) continue;
       for (const id of c.pieceIds) renamed.set(id, { label: v.label, confidence: v.confidence, was });
       changes.push({ id: c.id, action: c.kind === 'unknown' || refining ? 'named' : 'renamed', from: was, to: v.label, count: c.count, confidence: v.confidence });
@@ -603,4 +640,233 @@ export function applyFurnitureCheck(
   });
   const types = groupFurnitureTypes(out);
   return { pieces: out, types, changes };
+}
+
+// ── Empty-space AI Vision recovery ──────────────────────────────────────────
+
+export interface SpaceRegionLike {
+  id: string;
+  label: string;
+  room: RoomContext;
+  bounds: Bounds;
+  areaM2: number;
+}
+
+export interface EmptyInkedSpace {
+  id: string;
+  spaceId: string;
+  label: string;
+  room: Exclude<RoomContext, null>;
+  bounds: Bounds;
+  cropRect: Bounds;
+  areaM2: number;
+  inkCount: number;
+}
+
+const RECOVERABLE_ROOMS: ReadonlySet<Exclude<RoomContext, null>> = new Set([
+  'meeting',
+  'office',
+  'lounge',
+  'dining',
+  'bedroom',
+  'reception',
+  'kitchen',
+]);
+
+const RECOVERY_KINDS: ReadonlySet<FurnitureKind> = new Set([
+  ...ADDABLE_KINDS,
+  'joinery',
+]);
+
+/**
+ * Finds labeled rooms that ended up with 0 extracted furniture pieces despite holding dense
+ * unclaimed CAD vector ink (e.g. a dropped mega-block, exotic CAD block, or non-standard layer).
+ */
+export function findEmptyInkedSpaces(
+  spaces: readonly SpaceRegionLike[],
+  pieces: readonly FurniturePiece[],
+  vectors: readonly { id: string; bounds: Bounds; sourceRootId?: string }[],
+  mPerPt: number,
+  opts: { claimed?: ReadonlySet<string>; maxSpaces?: number; minVectors?: number } = {},
+): EmptyInkedSpace[] {
+  const maxSpaces = opts.maxSpaces ?? 3;
+  const minVectors = opts.minVectors ?? 20;
+  const padPt = 0.4 / mPerPt;
+  const out: EmptyInkedSpace[] = [];
+
+  for (const sp of spaces) {
+    if (!sp.room || !RECOVERABLE_ROOMS.has(sp.room)) continue;
+    if (sp.areaM2 < 4.0 || sp.areaM2 > 140) continue;
+    const [x0, y0, x1, y1] = sp.bounds;
+    const hasPiece = pieces.some(
+      (p) => p.center.x >= x0 && p.center.x <= x1 && p.center.y >= y0 && p.center.y <= y1,
+    );
+    if (hasPiece) continue;
+
+    let inkCount = 0;
+    for (const v of vectors) {
+      if (v.sourceRootId) continue;
+      if (opts.claimed && opts.claimed.has(String(v.id).split(':')[0])) continue;
+      const b = v.bounds;
+      const cx = (b[0] + b[2]) / 2;
+      const cy = (b[1] + b[3]) / 2;
+      if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) {
+        const spanM = Math.max(b[2] - b[0], b[3] - b[1]) * mPerPt;
+        if (spanM >= 0.03 && spanM <= 9.5) inkCount++;
+      }
+    }
+    if (inkCount < minVectors) continue;
+    out.push({
+      id: '',
+      spaceId: sp.id,
+      label: sp.label,
+      room: sp.room,
+      bounds: sp.bounds,
+      cropRect: [x0 - padPt, y0 - padPt, x1 + padPt, y1 + padPt],
+      areaM2: sp.areaM2,
+      inkCount,
+    });
+  }
+
+  out.sort((a, b) => b.inkCount - a.inkCount);
+  return out.slice(0, maxSpaces).map((sp, i) => ({ ...sp, id: `s${i + 1}` }));
+}
+
+/**
+ * Vision prompt asking the model to detect missed furniture symbols inside empty inked rooms,
+ * returning normalized [x, y, w, h] boxes relative to each room's crop image.
+ */
+export function emptySpaceRecoveryPrompt(spaces: readonly EmptyInkedSpace[], mPerPt: number): string {
+  const lines = spaces.map((s) => {
+    const wM = ((s.cropRect[2] - s.cropRect[0]) * mPerPt).toFixed(1);
+    const hM = ((s.cropRect[3] - s.cropRect[1]) * mPerPt).toFixed(1);
+    const cleanLbl = s.label.replace(/["\\\n]/g, ' ').slice(0, 48);
+    return `${s.id}: "${cleanLbl}" (${s.room}, crop spans ${wM} x ${hM} m).`;
+  });
+  return [
+    'You inspect cropped rooms from an architectural floor plan (CAD linework seen from above) where vector extraction missed furniture.',
+    'For each room image (s1, s2, ...), list every clearly drawn major furniture piece (tables, chairs, desks, workstations, sofas, beds, counters, printers).',
+    'Never report walls, partitions, doors, door swings, windows, columns, dimensions, hatching, or room text.',
+    'Use only these labels:',
+    LABEL_GUIDE,
+    'Coordinates x, y, w, h are normalized 0..1 relative to that room image (top-left corner x,y and width/height w,h). Optional angleDeg is long-axis rotation in degrees (0 = horizontal).',
+    'Rooms:',
+    ...lines,
+    'Answer with JSON only: {"items":[{"spaceId":"s1","label":"meeting-table","x":0.15,"y":0.35,"w":0.70,"h":0.22,"angleDeg":0,"confidence":0.9}]}',
+  ].join('\n');
+}
+
+/**
+ * Parses empty-space recovery JSON detections into plan-anchored FurniturePieces in MuPDF page points.
+ */
+export function parseEmptySpaceRecovery(
+  text: string,
+  spaces: readonly EmptyInkedSpace[],
+  mPerPt: number,
+  existingPieces: readonly FurniturePiece[] = [],
+  minConfidence = 0.78,
+): FurniturePiece[] {
+  const t = String(text ?? '').replace(/```(?:json)?/gi, '').trim();
+  const tries = [t, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1), t.slice(t.indexOf('['), t.lastIndexOf(']') + 1)];
+  let data: unknown = null;
+  for (const s of tries) {
+    if (!s) continue;
+    try {
+      data = JSON.parse(s);
+      break;
+    } catch {
+      /* next candidate slice */
+    }
+  }
+  const items: unknown[] = Array.isArray(data)
+    ? data
+    : Array.isArray((data as { items?: unknown[] } | null)?.items)
+      ? (data as { items: unknown[] }).items
+      : [];
+  const bySpace = new Map(spaces.map((s) => [s.id, s]));
+  const recovered: FurniturePiece[] = [];
+
+  for (const raw of items) {
+    const o = (raw ?? {}) as Record<string, unknown>;
+    const space = bySpace.get(String(o.spaceId ?? o.id ?? '').trim());
+    if (!space) continue;
+    const label = normalizeCheckLabel(o.label);
+    if (label === 'not-furniture' || label === 'unsure') continue;
+    const kind = SUBTYPE_KIND[label];
+    if (!RECOVERY_KINDS.has(kind)) continue;
+
+    let conf = Number(o.confidence);
+    if (!Number.isFinite(conf)) conf = 0.5;
+    if (conf > 1 && conf <= 100) conf /= 100;
+    conf = Math.max(0, Math.min(1, conf));
+    if (conf < minConfidence) continue;
+
+    const nx = Number(o.x);
+    const ny = Number(o.y);
+    const nw = Number(o.w);
+    const nh = Number(o.h);
+    if (![nx, ny, nw, nh].every(Number.isFinite)) continue;
+    if (nx < -0.02 || ny < -0.02 || nw <= 0.01 || nh <= 0.01 || nw > 0.98 || nh > 0.98) continue;
+
+    const [cx0, cy0, cx1, cy1] = space.cropRect;
+    const cropW = cx1 - cx0;
+    const cropH = cy1 - cy0;
+    const px0 = cx0 + nx * cropW;
+    const py0 = cy0 + ny * cropH;
+    const pwPt = nw * cropW;
+    const phPt = nh * cropH;
+    const center: Vec2 = { x: px0 + pwPt / 2, y: py0 + phPt / 2 };
+
+    const rawWM = pwPt * mPerPt;
+    const rawHM = phPt * mPerPt;
+    const longM = Math.max(rawWM, rawHM);
+    const shortM = Math.min(rawWM, rawHM);
+    if (longM < 0.30 || longM > 9.5 || shortM < 0.25 || shortM > 4.5) continue;
+
+    const overlaps =
+      existingPieces.some((p) => pointInPolygon(center, p.outline)) ||
+      recovered.some((p) => pointInPolygon(center, p.outline));
+    if (overlaps) continue;
+
+    const angleDeg = Number(o.angleDeg);
+    const defaultAngle = rawWM >= rawHM ? 0 : Math.PI / 2;
+    let angle = Number.isFinite(angleDeg) ? ((angleDeg * Math.PI) / 180) % Math.PI : defaultAngle;
+    if (angle < 0) angle += Math.PI;
+
+    const hw = pwPt / 2;
+    const hh = phPt / 2;
+    const outline: Vec2[] = [
+      { x: center.x - hw, y: center.y - hh },
+      { x: center.x + hw, y: center.y - hh },
+      { x: center.x + hw, y: center.y + hh },
+      { x: center.x - hw, y: center.y + hh },
+    ];
+
+    recovered.push({
+      id: `fr_${recovered.length + 1}`,
+      typeId: '',
+      layer: 'AI-VISION-RECOVERY',
+      family: familyOfKind(kind),
+      kind,
+      subtype: label,
+      room: space.room,
+      sourceMode: 'broad',
+      confidence: Math.round(conf * 100) / 100,
+      customModel: false,
+      shape: 'rect',
+      outline,
+      center,
+      widthM: r3(longM),
+      depthM: r3(shortM),
+      angle,
+      areaM2: r3(longM * shortM),
+      heightM: KIND_HEIGHT[kind],
+      label: space.label,
+      vectorIds: [],
+      metrics: { busy: 1, fill: 1, solidity: 1, circularity: 0.78, corners: 4, bandM: r3(shortM) },
+      aiCheck: { label, confidence: Math.round(conf * 100) / 100, added: true },
+    });
+  }
+
+  return recovered;
 }

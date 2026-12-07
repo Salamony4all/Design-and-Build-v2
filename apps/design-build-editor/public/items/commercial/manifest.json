@@ -1,0 +1,3799 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-07T04:03:53.329Z",
+  "totalModels": 88,
+  "totalBytes": 19060612,
+  "avgModelKB": 212,
+  "countsByPriorityGroup": {
+    "P1-office": 50,
+    "P2-hotel": 19,
+    "P3-kitchen": 10,
+    "P4-custom-statement": 9
+  },
+  "models": [
+    {
+      "id": "commercial-task-chair-mesh",
+      "slug": "task-chair-mesh",
+      "name": "Ergonomic Mid-Back Mesh Swivel Task Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "task-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular",
+        "round"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/task-chair-mesh/model.glb",
+      "thumbnail": "/items/commercial/task-chair-mesh/thumbnail.webp",
+      "dimensionsM": [
+        0.654,
+        0.995,
+        0.62
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 817656,
+      "triangles": 96995,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07RGKYS9K",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07RGKYS9K.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-task-chair-mesh-compact",
+      "slug": "task-chair-mesh-compact",
+      "name": "Compact Mesh Swivel Office Task Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "task-chair"
+      ],
+      "shapes": [
+        "rectangular",
+        "round"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/task-chair-mesh-compact/model.glb",
+      "thumbnail": "/items/commercial/task-chair-mesh-compact/thumbnail.webp",
+      "dimensionsM": [
+        0.719,
+        1.095,
+        0.66
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 470912,
+      "triangles": 62066,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B072Z6K34L",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B072Z6K34L.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-conference-chair-ribbed",
+      "slug": "conference-chair-ribbed",
+      "name": "Ribbed Leather Executive Conference Swivel Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "task-chair",
+        "dining-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular",
+        "round"
+      ],
+      "sizeBand": "conference",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/conference-chair-ribbed/model.glb",
+      "thumbnail": "/items/commercial/conference-chair-ribbed/thumbnail.webp",
+      "dimensionsM": [
+        0.701,
+        0.94,
+        0.739
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 162952,
+      "triangles": 1234,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "office-chair-modern-675f34f7",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/office-chair-modern-675f34f7/office-chair-modern-675f34f7.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "thethieme (https://sketchfab.com/thethieme) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/675f34f7). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-executive-chair-leather",
+      "slug": "executive-chair-leather",
+      "name": "High-Back Diamond-Stitched Leather Executive Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "task-chair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "executive",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/executive-chair-leather/model.glb",
+      "thumbnail": "/items/commercial/executive-chair-leather/thumbnail.webp",
+      "dimensionsM": [
+        0.782,
+        1.11,
+        0.724
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 645116,
+      "triangles": 79956,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07V5WKJM4",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07V5WKJM4.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-executive-chair-cream",
+      "slug": "executive-chair-cream",
+      "name": "Modern Upholstered High-Back Swivel Conference Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "task-chair",
+        "armchair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "executive",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/executive-chair-cream/model.glb",
+      "thumbnail": "/items/commercial/executive-chair-cream/thumbnail.webp",
+      "dimensionsM": [
+        0.62,
+        1.049,
+        0.64
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 500352,
+      "triangles": 76802,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07QC85YBY",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07QC85YBY.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-workstation-bay-oak",
+      "slug": "workstation-bay-oak",
+      "name": "Architectural Waterfall Oak Office Workstation Desk (160x80)",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "workstation",
+        "desk"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "tileableBay": true,
+      "src": "/items/commercial/workstation-bay-oak/model.glb",
+      "thumbnail": "/items/commercial/workstation-bay-oak/thumbnail.webp",
+      "dimensionsM": [
+        1.6,
+        0.752,
+        0.802
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 247984,
+      "triangles": 812,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B074L4976T",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B074L4976T.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-workstation-sitstand",
+      "slug": "workstation-sitstand",
+      "name": "Industrial A-Frame Sit-Stand Workstation Desk",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "workstation",
+        "desk"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "sit-stand",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/workstation-sitstand/model.glb",
+      "thumbnail": "/items/commercial/workstation-sitstand/thumbnail.webp",
+      "dimensionsM": [
+        1.543,
+        0.725,
+        0.784
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 248196,
+      "triangles": 12256,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B7DFS3S",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B7DFS3S.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-desk-executive-oak",
+      "slug": "desk-executive-oak",
+      "name": "Oak & White 3-Drawer Executive Office Desk",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "desk"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "executive",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid"
+      ],
+      "src": "/items/commercial/desk-executive-oak/model.glb",
+      "thumbnail": "/items/commercial/desk-executive-oak/thumbnail.webp",
+      "dimensionsM": [
+        1.5,
+        0.755,
+        0.55
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 62020,
+      "triangles": 6606,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07K6RH9HS",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07K6RH9HS.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-l-desk-executive-return",
+      "slug": "l-desk-executive-return",
+      "name": "Architectural Oak Executive L-Desk with Credenza Return",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-desk",
+        "desk"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "executive",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/l-desk-executive-return/model.glb",
+      "thumbnail": "/items/commercial/l-desk-executive-return/thumbnail.webp",
+      "dimensionsM": [
+        1.4,
+        0.77,
+        1.175
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 158024,
+      "triangles": 7578,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07K6S2G5Z",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07K6S2G5Z.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-l-desk-corner-black",
+      "slug": "l-desk-corner-black",
+      "name": "Matte Black Steel L-Shaped Corner Workstation Desk",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-desk",
+        "workstation"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/l-desk-corner-black/model.glb",
+      "thumbnail": "/items/commercial/l-desk-corner-black/thumbnail.webp",
+      "dimensionsM": [
+        1.4,
+        0.762,
+        1.4
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 240824,
+      "triangles": 37472,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B08DWMY83P",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B08DWMY83P.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-l-desk-corner-oak",
+      "slug": "l-desk-corner-oak",
+      "name": "Natural Oak L-Shaped Corner Workstation Desk",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-desk",
+        "workstation"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/l-desk-corner-oak/model.glb",
+      "thumbnail": "/items/commercial/l-desk-corner-oak/thumbnail.webp",
+      "dimensionsM": [
+        1.4,
+        0.762,
+        1.4
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 277364,
+      "triangles": 37472,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B08DWM1GZK",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B08DWM1GZK.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-meeting-table-rect-2m",
+      "slug": "meeting-table-rect-2m",
+      "name": "2.0m Solid Oak & Black A-Frame Meeting Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "meeting-table",
+        "dining-table",
+        "table"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "medium",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/meeting-table-rect-2m/model.glb",
+      "thumbnail": "/items/commercial/meeting-table-rect-2m/thumbnail.webp",
+      "dimensionsM": [
+        2,
+        0.77,
+        1
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 132412,
+      "triangles": 6988,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07KV3HBMR",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07KV3HBMR.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-meeting-table-rect-long",
+      "slug": "meeting-table-rect-long",
+      "name": "2.2m Architectural Light Oak Conference Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "meeting-table",
+        "dining-table",
+        "table"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "large",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/meeting-table-rect-long/model.glb",
+      "thumbnail": "/items/commercial/meeting-table-rect-long/thumbnail.webp",
+      "dimensionsM": [
+        2.2,
+        0.79,
+        0.9
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 213556,
+      "triangles": 6872,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07H8PNQXF",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07H8PNQXF.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-meeting-table-round",
+      "slug": "meeting-table-round",
+      "name": "1.26m Round Wood & Black Metal Meeting / Huddle Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "meeting-table",
+        "dining-table",
+        "table"
+      ],
+      "shapes": [
+        "round",
+        "oval"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/meeting-table-round/model.glb",
+      "thumbnail": "/items/commercial/meeting-table-round/thumbnail.webp",
+      "dimensionsM": [
+        1.264,
+        0.762,
+        1.264
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 203916,
+      "triangles": 1464,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07HSBJDQP",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07HSBJDQP.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-armchair-boucle",
+      "slug": "lounge-armchair-boucle",
+      "name": "Contemporary Charcoal Fabric Contract Lounge Armchair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "armchair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/lounge-armchair-boucle/model.glb",
+      "thumbnail": "/items/commercial/lounge-armchair-boucle/thumbnail.webp",
+      "dimensionsM": [
+        1.004,
+        0.842,
+        0.805
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 267784,
+      "triangles": 7124,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4MRLRJ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4MRLRJ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-armchair-curved",
+      "slug": "lounge-armchair-curved",
+      "name": "Curved Cream Barrel Contract Lounge Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "armchair"
+      ],
+      "shapes": [
+        "round",
+        "curved"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/lounge-armchair-curved/model.glb",
+      "thumbnail": "/items/commercial/lounge-armchair-curved/thumbnail.webp",
+      "dimensionsM": [
+        0.792,
+        0.756,
+        0.727
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 156564,
+      "triangles": 17714,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07DB92L77",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07DB92L77.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-armchair-velvet",
+      "slug": "lounge-armchair-velvet",
+      "name": "Mid-Century Tufted White/Cream Accent Lounge Armchair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "armchair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/lounge-armchair-velvet/model.glb",
+      "thumbnail": "/items/commercial/lounge-armchair-velvet/thumbnail.webp",
+      "dimensionsM": [
+        0.928,
+        0.773,
+        0.843
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 216400,
+      "triangles": 23778,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075X4N4S4",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075X4N4S4.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-sofa-3seat-dark",
+      "slug": "lounge-sofa-3seat-dark",
+      "name": "Low-Back Contemporary 3-Seat Contract Lounge Sofa",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "sofa"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "3-seat",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/lounge-sofa-3seat-dark/model.glb",
+      "thumbnail": "/items/commercial/lounge-sofa-3seat-dark/thumbnail.webp",
+      "dimensionsM": [
+        2.218,
+        0.87,
+        0.859
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 154580,
+      "triangles": 17188,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4D84F8",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4D84F8.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-sofa-3seat-ecru",
+      "slug": "lounge-sofa-3seat-ecru",
+      "name": "Modern Ecru 3-Seat Workspace & Lobby Lounge Sofa",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "sofa"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "3-seat",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/lounge-sofa-3seat-ecru/model.glb",
+      "thumbnail": "/items/commercial/lounge-sofa-3seat-ecru/thumbnail.webp",
+      "dimensionsM": [
+        2.214,
+        1.005,
+        0.868
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 173752,
+      "triangles": 21664,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B072C8Q9N5",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B072C8Q9N5.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-lounge-sofa-leather",
+      "slug": "lounge-sofa-leather",
+      "name": "Modern Mineral Leather 2-Seat Reception Sofa",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "sofa"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "2-seat",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/lounge-sofa-leather/model.glb",
+      "thumbnail": "/items/commercial/lounge-sofa-leather/thumbnail.webp",
+      "dimensionsM": [
+        1.819,
+        0.93,
+        1.121
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 205452,
+      "triangles": 24822,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07HPQN9ZJ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07HPQN9ZJ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-l-sofa-sectional-corner",
+      "slug": "l-sofa-sectional-corner",
+      "name": "Modern Ecru L-Shaped Corner Sectional Sofa",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-sofa",
+        "sofa"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "corner",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/l-sofa-sectional-corner/model.glb",
+      "thumbnail": "/items/commercial/l-sofa-sectional-corner/thumbnail.webp",
+      "dimensionsM": [
+        2.448,
+        0.867,
+        2.43
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 268652,
+      "triangles": 24299,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B0714QGLNB",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B0714QGLNB.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-l-sofa-chaise-right",
+      "slug": "l-sofa-chaise-right",
+      "name": "Modern Linen Right-Chaise Lounge Sectional Sofa",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-sofa",
+        "sofa"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "large",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/l-sofa-chaise-right/model.glb",
+      "thumbnail": "/items/commercial/l-sofa-chaise-right/thumbnail.webp",
+      "dimensionsM": [
+        3.186,
+        0.861,
+        1.625
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 373804,
+      "triangles": 52980,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4MG9CQ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4MG9CQ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-u-sofa-lounge",
+      "slug": "u-sofa-lounge",
+      "name": "Modern Emerald U-Shaped Collaborative Lounge Sectional",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "l-sofa",
+        "sofa"
+      ],
+      "shapes": [
+        "l-shape",
+        "u-shape"
+      ],
+      "sizeBand": "xlarge",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/u-sofa-lounge/model.glb",
+      "thumbnail": "/items/commercial/u-sofa-lounge/thumbnail.webp",
+      "dimensionsM": [
+        2.994,
+        0.861,
+        1.992
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 348252,
+      "triangles": 27919,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4MYQM6",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4MYQM6.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-pouf-round-charcoal",
+      "slug": "pouf-round-charcoal",
+      "name": "Contemporary Round Charcoal Acoustic Lounge Pouf",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "pouf",
+        "stool"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/pouf-round-charcoal/model.glb",
+      "thumbnail": "/items/commercial/pouf-round-charcoal/thumbnail.webp",
+      "dimensionsM": [
+        0.608,
+        0.433,
+        0.608
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 67528,
+      "triangles": 5456,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07QFP5Y7M",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07QFP5Y7M.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-pouf-square-cream",
+      "slug": "pouf-square-cream",
+      "name": "Contemporary Square Modular Lounge Ottoman",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "pouf"
+      ],
+      "shapes": [
+        "rectangular",
+        "square"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/pouf-square-cream/model.glb",
+      "thumbnail": "/items/commercial/pouf-square-cream/thumbnail.webp",
+      "dimensionsM": [
+        0.838,
+        0.479,
+        0.838
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 73092,
+      "triangles": 6096,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4GSKS1",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4GSKS1.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-coffee-table-walnut",
+      "slug": "coffee-table-walnut",
+      "name": "Modern Walnut & Matte Black Steel Coffee Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "coffee-table"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/coffee-table-walnut/model.glb",
+      "thumbnail": "/items/commercial/coffee-table-walnut/thumbnail.webp",
+      "dimensionsM": [
+        1.1,
+        0.4,
+        0.5
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 84848,
+      "triangles": 11588,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07VDD47LW",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07VDD47LW.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-coffee-table-marble-gold",
+      "slug": "coffee-table-marble-gold",
+      "name": "White Marble & Brushed Brass Executive Coffee Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "coffee-table"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "luxury",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/coffee-table-marble-gold/model.glb",
+      "thumbnail": "/items/commercial/coffee-table-marble-gold/thumbnail.webp",
+      "dimensionsM": [
+        1.197,
+        0.405,
+        0.577
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 130636,
+      "triangles": 7712,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07DBFQV23",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07DBFQV23.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-coffee-table-round-glass",
+      "slug": "coffee-table-round-glass",
+      "name": "Round Glass & Brushed Brass Lounge Coffee Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "coffee-table"
+      ],
+      "shapes": [
+        "round",
+        "oval"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/coffee-table-round-glass/model.glb",
+      "thumbnail": "/items/commercial/coffee-table-round-glass/thumbnail.webp",
+      "dimensionsM": [
+        0.914,
+        0.47,
+        0.914
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 287992,
+      "triangles": 39240,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B074KLRCPW",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B074KLRCPW.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-side-table-marble",
+      "slug": "side-table-marble",
+      "name": "White Marble & Geometric Black Metal Side Table",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "side-table"
+      ],
+      "shapes": [
+        "rectangular",
+        "round",
+        "square"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/side-table-marble/model.glb",
+      "thumbnail": "/items/commercial/side-table-marble/thumbnail.webp",
+      "dimensionsM": [
+        0.455,
+        0.431,
+        0.455
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 113984,
+      "triangles": 16168,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B7GB7BZ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B7GB7BZ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-pedestal-mobile-rolling",
+      "slug": "pedestal-mobile-rolling",
+      "name": "Under-Desk 2-Drawer Rolling Mobile Pedestal",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "pedestal",
+        "filing"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/pedestal-mobile-rolling/model.glb",
+      "thumbnail": "/items/commercial/pedestal-mobile-rolling/thumbnail.webp",
+      "dimensionsM": [
+        0.409,
+        0.579,
+        0.401
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 592884,
+      "triangles": 50628,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B082JH42QQ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B082JH42QQ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-credenza-modern-white-oak",
+      "slug": "credenza-modern-white-oak",
+      "name": "Modern 2-Door 4-Drawer Office Sideboard Credenza",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "credenza",
+        "cabinet",
+        "storage"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/credenza-modern-white-oak/model.glb",
+      "thumbnail": "/items/commercial/credenza-modern-white-oak/thumbnail.webp",
+      "dimensionsM": [
+        1.45,
+        0.9,
+        0.38
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 70220,
+      "triangles": 6324,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B0154WJZH2",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B0154WJZH2.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-credenza-walnut-media",
+      "slug": "credenza-walnut-media",
+      "name": "Mid-Century Oak & White Credenza / Media Console",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "credenza",
+        "tv-unit"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/credenza-walnut-media/model.glb",
+      "thumbnail": "/items/commercial/credenza-walnut-media/thumbnail.webp",
+      "dimensionsM": [
+        1.193,
+        0.812,
+        0.406
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 80460,
+      "triangles": 7148,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07QF9ZFQZ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07QF9ZFQZ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-shelving-steel-oak",
+      "slug": "shelving-steel-oak",
+      "name": "Tall Black Steel & Natural Oak Open Architectural Shelving",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "shelving",
+        "storage"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/shelving-steel-oak/model.glb",
+      "thumbnail": "/items/commercial/shelving-steel-oak/thumbnail.webp",
+      "dimensionsM": [
+        0.847,
+        2.015,
+        0.431
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 217836,
+      "triangles": 13744,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07HSGCNVB",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07HSGCNVB.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-shelving-steel-walnut",
+      "slug": "shelving-steel-walnut",
+      "name": "Tall Industrial Walnut & Black Steel Bookcase",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "shelving"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/shelving-steel-walnut/model.glb",
+      "thumbnail": "/items/commercial/shelving-steel-walnut/thumbnail.webp",
+      "dimensionsM": [
+        0.874,
+        1.86,
+        0.359
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 205428,
+      "triangles": 6084,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075Z6YS1Z",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075Z6YS1Z.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bed-king-tufted",
+      "slug": "hotel-bed-king-tufted",
+      "name": "5-Star Cream Upholstered Tufted King Hotel Bed",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "double-bed",
+        "bed"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "king",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-bed-king-tufted/model.glb",
+      "thumbnail": "/items/commercial/hotel-bed-king-tufted/thumbnail.webp",
+      "dimensionsM": [
+        2.078,
+        1.427,
+        2.387
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 278828,
+      "triangles": 40370,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4W5WYD",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4W5WYD.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bed-queen-tufted",
+      "slug": "hotel-bed-queen-tufted",
+      "name": "Boutique Indigo Upholstered Tufted Queen Hotel Bed",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "double-bed",
+        "bed"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "queen",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-bed-queen-tufted/model.glb",
+      "thumbnail": "/items/commercial/hotel-bed-queen-tufted/thumbnail.webp",
+      "dimensionsM": [
+        1.706,
+        1.427,
+        2.387
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 343988,
+      "triangles": 40370,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4ZQQNC",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4ZQQNC.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bed-king-brass",
+      "slug": "hotel-bed-king-brass",
+      "name": "Luxury Arched Brushed-Brass Frame King Hotel Bed",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "double-bed",
+        "bed"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "luxury",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/hotel-bed-king-brass/model.glb",
+      "thumbnail": "/items/commercial/hotel-bed-king-brass/thumbnail.webp",
+      "dimensionsM": [
+        2.016,
+        1.174,
+        2.152
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 195716,
+      "triangles": 28420,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075QDV397",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075QDV397.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bed-single-oak",
+      "slug": "hotel-bed-single-oak",
+      "name": "Modern Oak & White Hotel Twin / Single Bed with Mattress",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "single-bed",
+        "mattress"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "twin",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-bed-single-oak/model.glb",
+      "thumbnail": "/items/commercial/hotel-bed-single-oak/thumbnail.webp",
+      "dimensionsM": [
+        0.99,
+        0.92,
+        2.14
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 289196,
+      "triangles": 37608,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07H8V14CZ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07H8V14CZ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bed-single-grey",
+      "slug": "hotel-bed-single-grey",
+      "name": "Contemporary Grey Upholstered Single Hotel Bed",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "single-bed"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "twin",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-bed-single-grey/model.glb",
+      "thumbnail": "/items/commercial/hotel-bed-single-grey/thumbnail.webp",
+      "dimensionsM": [
+        0.998,
+        0.805,
+        1.963
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 182992,
+      "triangles": 15016,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B071H75K71",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B071H75K71.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-nightstand-walnut",
+      "slug": "hotel-nightstand-walnut",
+      "name": "Walnut, Matte Black & Brass Hotel Bedside Nightstand",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "bedside-table",
+        "side-table"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-nightstand-walnut/model.glb",
+      "thumbnail": "/items/commercial/hotel-nightstand-walnut/thumbnail.webp",
+      "dimensionsM": [
+        0.564,
+        0.584,
+        0.441
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 50104,
+      "triangles": 3272,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075X3WD5T",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075X3WD5T.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-dresser-walnut",
+      "slug": "hotel-dresser-walnut",
+      "name": "Walnut & Matte Black Brass-Foot Hotel Suite Dresser / Minibar Console",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "dresser",
+        "credenza"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-dresser-walnut/model.glb",
+      "thumbnail": "/items/commercial/hotel-dresser-walnut/thumbnail.webp",
+      "dimensionsM": [
+        1.558,
+        0.872,
+        0.463
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 111716,
+      "triangles": 7690,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075X2PC3L",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075X2PC3L.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-wardrobe-sliding",
+      "slug": "hotel-wardrobe-sliding",
+      "name": "Full-Height Modern Oak & White Sliding Hotel Wardrobe",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "wardrobe",
+        "locker"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-wardrobe-sliding/model.glb",
+      "thumbnail": "/items/commercial/hotel-wardrobe-sliding/thumbnail.webp",
+      "dimensionsM": [
+        1.83,
+        2.02,
+        0.6
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 165840,
+      "triangles": 15972,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07JGY5LPJ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07JGY5LPJ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-wardrobe-mirrored",
+      "slug": "hotel-wardrobe-mirrored",
+      "name": "Full-Height 5-Door Mirrored Luxury Suite Wardrobe",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "wardrobe"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "large",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/hotel-wardrobe-mirrored/model.glb",
+      "thumbnail": "/items/commercial/hotel-wardrobe-mirrored/thumbnail.webp",
+      "dimensionsM": [
+        2.16,
+        2.26,
+        0.59
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 87480,
+      "triangles": 12660,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07H8PS4FZ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07H8PS4FZ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-dining-chair-leather",
+      "slug": "hotel-dining-chair-leather",
+      "name": "Tan Channel-Stitched Leather Hospitality Dining Chair",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "dining-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-dining-chair-leather/model.glb",
+      "thumbnail": "/items/commercial/hotel-dining-chair-leather/thumbnail.webp",
+      "dimensionsM": [
+        0.571,
+        0.832,
+        0.677
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 190024,
+      "triangles": 10610,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B7B244W",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B7B244W.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-dining-chair-velvet",
+      "slug": "hotel-dining-chair-velvet",
+      "name": "Emerald Channel-Stitched Velvet Restaurant Dining Chair",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "dining-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "luxury",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/hotel-dining-chair-velvet/model.glb",
+      "thumbnail": "/items/commercial/hotel-dining-chair-velvet/thumbnail.webp",
+      "dimensionsM": [
+        0.571,
+        0.833,
+        0.677
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 165788,
+      "triangles": 10610,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B7B6W64",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B7B6W64.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-dining-chair-shell",
+      "slug": "hotel-dining-chair-shell",
+      "name": "Modern Molded Open-Back Oak-Leg Cafe & Meeting Chair",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "dining-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-dining-chair-shell/model.glb",
+      "thumbnail": "/items/commercial/hotel-dining-chair-shell/thumbnail.webp",
+      "dimensionsM": [
+        0.47,
+        0.795,
+        0.556
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 94848,
+      "triangles": 10412,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B085554J7Q",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B085554J7Q.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bar-stool-charcoal",
+      "slug": "hotel-bar-stool-charcoal",
+      "name": "Charcoal Upholstered Curved-Back Hospitality Bar Stool",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "stool"
+      ],
+      "shapes": [
+        "round",
+        "rectangular"
+      ],
+      "sizeBand": "bar",
+      "sectors": [
+        "hotel",
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-bar-stool-charcoal/model.glb",
+      "thumbnail": "/items/commercial/hotel-bar-stool-charcoal/thumbnail.webp",
+      "dimensionsM": [
+        0.548,
+        1.012,
+        0.558
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 234528,
+      "triangles": 13102,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075YP3BY3",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075YP3BY3.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-counter-stool-grey",
+      "slug": "hotel-counter-stool-grey",
+      "name": "Minimalist Light-Grey Upholstered Counter Stool",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "stool"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "counter",
+      "sectors": [
+        "hotel",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-counter-stool-grey/model.glb",
+      "thumbnail": "/items/commercial/hotel-counter-stool-grey/thumbnail.webp",
+      "dimensionsM": [
+        0.426,
+        0.965,
+        0.499
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 341404,
+      "triangles": 39704,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075YP3BHQ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075YP3BHQ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-bench-tufted",
+      "slug": "hotel-bench-tufted",
+      "name": "Tufted Oatmeal & Black Steel Hotel End-of-Bed / Lobby Bench",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "bench"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-bench-tufted/model.glb",
+      "thumbnail": "/items/commercial/hotel-bench-tufted/thumbnail.webp",
+      "dimensionsM": [
+        1.488,
+        0.488,
+        0.479
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 139252,
+      "triangles": 14168,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B4SC9RP",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B4SC9RP.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-mirror-black",
+      "slug": "hotel-mirror-black",
+      "name": "Rounded-Corner Matte Black Hotel Vanity Wall Mirror",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "mirror"
+      ],
+      "shapes": [
+        "rectangular",
+        "oval"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-mirror-black/model.glb",
+      "thumbnail": "/items/commercial/hotel-mirror-black/thumbnail.webp",
+      "dimensionsM": [
+        0.724,
+        1.075,
+        0.037
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 73404,
+      "triangles": 10500,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07B92C9WT",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07B92C9WT.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-mirror-gold-geo",
+      "slug": "hotel-mirror-gold-geo",
+      "name": "Sculptural Gold Geometric Statement Wall Mirror",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "mirror"
+      ],
+      "shapes": [
+        "round",
+        "square"
+      ],
+      "sizeBand": "statement",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/hotel-mirror-gold-geo/model.glb",
+      "thumbnail": "/items/commercial/hotel-mirror-gold-geo/thumbnail.webp",
+      "dimensionsM": [
+        0.47,
+        0.468,
+        0.045
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 110904,
+      "triangles": 16112,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B073WGMTB8",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B073WGMTB8.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-floor-lamp-brass",
+      "slug": "hotel-floor-lamp-brass",
+      "name": "Marble Base & Brushed Brass Architectural Floor Lamp",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "lamp"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "floor",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/hotel-floor-lamp-brass/model.glb",
+      "thumbnail": "/items/commercial/hotel-floor-lamp-brass/thumbnail.webp",
+      "dimensionsM": [
+        0.232,
+        1.813,
+        0.229
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 123680,
+      "triangles": 16832,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B073P3NL8C",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B073P3NL8C.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-hotel-table-lamp-white",
+      "slug": "hotel-table-lamp-white",
+      "name": "Contemporary Sculptural Hotel Bedside Table Lamp",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "lamp"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "table",
+      "sectors": [
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/hotel-table-lamp-white/model.glb",
+      "thumbnail": "/items/commercial/hotel-table-lamp-white/thumbnail.webp",
+      "dimensionsM": [
+        0.295,
+        0.639,
+        0.295
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 138108,
+      "triangles": 28760,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075X2XZDY",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075X2XZDY.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-kitchen-cabinet-handleless",
+      "slug": "kitchen-cabinet-handleless",
+      "name": "Handleless Matte White Modular Kitchen / Pantry Base Unit (165cm)",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "kitchen-counter",
+        "cabinet",
+        "kitchen"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "run-165",
+      "sectors": [
+        "kitchen",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "tileableBay": true,
+      "src": "/items/commercial/kitchen-cabinet-handleless/model.glb",
+      "thumbnail": "/items/commercial/kitchen-cabinet-handleless/thumbnail.webp",
+      "dimensionsM": [
+        1.65,
+        0.8,
+        0.4
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 98248,
+      "triangles": 16346,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07JGY5LML",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07JGY5LML.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-kitchen-cabinet-fluted-800",
+      "slug": "kitchen-cabinet-fluted-800",
+      "name": "Fluted Timber 2-Door Designer Base Cabinet (80cm)",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cabinet",
+        "kitchen-counter",
+        "joinery"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "module-800",
+      "sectors": [
+        "kitchen",
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "tileableBay": true,
+      "src": "/items/commercial/kitchen-cabinet-fluted-800/model.glb",
+      "thumbnail": "/items/commercial/kitchen-cabinet-fluted-800/thumbnail.webp",
+      "dimensionsM": [
+        0.796,
+        0.785,
+        0.412
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 302096,
+      "triangles": 18788,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B074KLJQKV",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B074KLJQKV.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-kitchen-cabinet-fluted-1200",
+      "slug": "kitchen-cabinet-fluted-1200",
+      "name": "Fluted Timber 3-Door Designer Kitchen / Credenza Cabinet (120cm)",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cabinet",
+        "kitchen-counter",
+        "credenza"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "module-1200",
+      "sectors": [
+        "kitchen",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "tileableBay": true,
+      "src": "/items/commercial/kitchen-cabinet-fluted-1200/model.glb",
+      "thumbnail": "/items/commercial/kitchen-cabinet-fluted-1200/thumbnail.webp",
+      "dimensionsM": [
+        1.204,
+        0.805,
+        0.403
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 264204,
+      "triangles": 19272,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B074KMVVK7",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B074KMVVK7.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-kitchen-cabinet-dark-oak",
+      "slug": "kitchen-cabinet-dark-oak",
+      "name": "Matte Espresso Designer Pantry & Kitchen Buffet Cabinet (140cm)",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cabinet",
+        "kitchen-counter",
+        "credenza"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "module-1400",
+      "sectors": [
+        "kitchen",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/kitchen-cabinet-dark-oak/model.glb",
+      "thumbnail": "/items/commercial/kitchen-cabinet-dark-oak/thumbnail.webp",
+      "dimensionsM": [
+        1.396,
+        0.914,
+        0.482
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 201776,
+      "triangles": 4018,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B075YQXQ5C",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B075YQXQ5C.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-kitchen-sink-double",
+      "slug": "kitchen-sink-double",
+      "name": "Stainless Steel Double-Bowl Undermount Kitchen Sink with Mixer",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "sink-unit",
+        "basin"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/kitchen-sink-double/model.glb",
+      "thumbnail": "/items/commercial/kitchen-sink-double/thumbnail.webp",
+      "dimensionsM": [
+        0.572,
+        0.636,
+        0.84
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 88868,
+      "triangles": 4822,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "kitchen-sink-504248ed",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/kitchen-sink-504248ed/kitchen-sink-504248ed.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "HippoStance (https://sketchfab.com/HippoStance) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/504248ed). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-kitchen-range-pro",
+      "slug": "kitchen-range-pro",
+      "name": "Commercial-Style 5-Burner Stainless & Black Cooking Range",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cooking-range",
+        "appliance"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/kitchen-range-pro/model.glb",
+      "thumbnail": "/items/commercial/kitchen-range-pro/thumbnail.webp",
+      "dimensionsM": [
+        0.676,
+        0.92,
+        0.642
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 543372,
+      "triangles": 44190,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "gas-stove-9a4b89d7",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/gas-stove-9a4b89d7/gas-stove-9a4b89d7.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Francesco Coldesina (https://sketchfab.com/topfrank2013) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/9a4b89d7). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-banquette-corner-l",
+      "slug": "banquette-corner-l",
+      "name": "L-Shaped Architectural Oak & Leather Corner Banquette Booth",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "banquette",
+        "booth",
+        "bench"
+      ],
+      "shapes": [
+        "l-shape"
+      ],
+      "sizeBand": "corner",
+      "sectors": [
+        "hotel",
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/banquette-corner-l/model.glb",
+      "thumbnail": "/items/commercial/banquette-corner-l/thumbnail.webp",
+      "dimensionsM": [
+        1.975,
+        0.89,
+        1.549
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 215092,
+      "triangles": 22040,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07K7K4CBJ",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07K7K4CBJ.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-bar-table-walnut",
+      "slug": "bar-table-walnut",
+      "name": "Walnut & Black Steel Architectural Console / Bar Counter Table",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "bar-table",
+        "console-table",
+        "bar-counter"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "hotel",
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/bar-table-walnut/model.glb",
+      "thumbnail": "/items/commercial/bar-table-walnut/thumbnail.webp",
+      "dimensionsM": [
+        1.57,
+        0.834,
+        0.426
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 74180,
+      "triangles": 2484,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B072ZRPFNM",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B072ZRPFNM.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-chandelier-linear",
+      "slug": "statement-chandelier-linear",
+      "name": "Designer 5-Globe Linear Timber & Brass Statement Island Chandelier",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "lamp",
+        "statement-piece"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "linear-pendant",
+      "sectors": [
+        "hotel",
+        "kitchen",
+        "office"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/statement-chandelier-linear/model.glb",
+      "thumbnail": "/items/commercial/statement-chandelier-linear/thumbnail.webp",
+      "dimensionsM": [
+        0.863,
+        0.869,
+        0.299
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 127864,
+      "triangles": 16416,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07376VCCS",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07376VCCS.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-chandelier-opal",
+      "slug": "statement-chandelier-opal",
+      "name": "Sculptural Brushed-Brass & Opal-Globe Lobby Chandelier",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "lamp",
+        "statement-piece"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "chandelier",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/statement-chandelier-opal/model.glb",
+      "thumbnail": "/items/commercial/statement-chandelier-opal/thumbnail.webp",
+      "dimensionsM": [
+        0.815,
+        1.331,
+        0.785
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 203332,
+      "triangles": 21032,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07DTLWMPR",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07DTLWMPR.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-lounge-emerald",
+      "slug": "statement-lounge-emerald",
+      "name": "Sculptural Emerald Sweeping-Arm Designer Lounge Statement Chair",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "armchair",
+        "lounger",
+        "statement-piece"
+      ],
+      "shapes": [
+        "round",
+        "curved",
+        "rectangular"
+      ],
+      "sizeBand": "statement",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "high"
+      ],
+      "src": "/items/commercial/statement-lounge-emerald/model.glb",
+      "thumbnail": "/items/commercial/statement-lounge-emerald/thumbnail.webp",
+      "dimensionsM": [
+        0.663,
+        0.792,
+        0.743
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 171248,
+      "triangles": 16948,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B073G6GTKL",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B073G6GTKL.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-wall-art-gold",
+      "slug": "statement-wall-art-gold",
+      "name": "Large-Format Gold & Grey Abstract Gallery Wall Canvas (109x109cm)",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "wall-art",
+        "screen"
+      ],
+      "shapes": [
+        "square",
+        "rectangular"
+      ],
+      "sizeBand": "large",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/statement-wall-art-gold/model.glb",
+      "thumbnail": "/items/commercial/statement-wall-art-gold/thumbnail.webp",
+      "dimensionsM": [
+        1.092,
+        1.091,
+        0.051
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 137920,
+      "triangles": 1712,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B073NZT5CF",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B073NZT5CF.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-wall-art-bw",
+      "slug": "statement-wall-art-bw",
+      "name": "Framed Minimalist Black & White Gallery Artwork (119x80cm)",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "wall-art",
+        "screen"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "landscape",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/statement-wall-art-bw/model.glb",
+      "thumbnail": "/items/commercial/statement-wall-art-bw/thumbnail.webp",
+      "dimensionsM": [
+        1.19,
+        0.805,
+        0.028
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 23548,
+      "triangles": 708,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B073P19TDR",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B073P19TDR.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-planter-black",
+      "slug": "statement-planter-black",
+      "name": "Minimalist Matte Black Ceramic Architectural Planter on Stand",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "plant",
+        "statement-piece"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/statement-planter-black/model.glb",
+      "thumbnail": "/items/commercial/statement-planter-black/thumbnail.webp",
+      "dimensionsM": [
+        0.31,
+        0.432,
+        0.31
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 66372,
+      "triangles": 10053,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07QF8RJZN",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07QF8RJZN.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-statement-plant-tropical",
+      "slug": "statement-plant-tropical",
+      "name": "Architectural Tropical Indoor Statement Plant",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "plant",
+        "statement-piece"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "tall",
+      "sectors": [
+        "hotel",
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/statement-plant-tropical/model.glb",
+      "thumbnail": "/items/commercial/statement-plant-tropical/thumbnail.webp",
+      "dimensionsM": [
+        1.14,
+        1.65,
+        1.254
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 565272,
+      "triangles": 4702,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "banana-plant-85695b82",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/banana-plant-85695b82/banana-plant-85695b82.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "evolveduk (https://sketchfab.com/evolveduk) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/85695b82). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-office-printer-mfp",
+      "slug": "office-printer-mfp",
+      "name": "Commercial Office Multifunction Laser Printer & Scanner",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "printer",
+        "copier",
+        "scanner",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/office-printer-mfp/model.glb",
+      "thumbnail": "/items/commercial/office-printer-mfp/thumbnail.webp",
+      "dimensionsM": [
+        0.58,
+        0.196,
+        0.462
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 122824,
+      "triangles": 738,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "printer-low-poly-8a3a68f8",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/printer-low-poly-8a3a68f8/printer-low-poly-8a3a68f8.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "CG Buzz (https://sketchfab.com/Tapan_S) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/8a3a68f84f4d4a34973b527875a7314b). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-office-shredder-commercial",
+      "slug": "office-shredder-commercial",
+      "name": "Commercial Rolling Paper Shredder (Matte Black)",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "shredder",
+        "printer",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/office-shredder-commercial/model.glb",
+      "thumbnail": "/items/commercial/office-shredder-commercial/thumbnail.webp",
+      "dimensionsM": [
+        0.311,
+        0.419,
+        0.237
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 542848,
+      "triangles": 91180,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B000S6N026",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B000S6N026.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-visitor-chair-mesh",
+      "slug": "visitor-chair-mesh",
+      "name": "Cantilever Mesh Office Visitor & Meeting Guest Chair",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "visitor-chair",
+        "dining-chair",
+        "chair"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "visitor",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/visitor-chair-mesh/model.glb",
+      "thumbnail": "/items/commercial/visitor-chair-mesh/thumbnail.webp",
+      "dimensionsM": [
+        0.56,
+        0.981,
+        0.576
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 958312,
+      "triangles": 144672,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07TL4CQ3W",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07TL4CQ3W.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-tv-display-65",
+      "slug": "tv-display-65",
+      "name": "65-Inch Commercial Flat-Screen Display TV",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "tv",
+        "screen",
+        "display"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "65-inch",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/tv-display-65/model.glb",
+      "thumbnail": "/items/commercial/tv-display-65/thumbnail.webp",
+      "dimensionsM": [
+        1.45,
+        0.874,
+        0.224
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 48768,
+      "triangles": 492,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "2018-flat-screen-tv-d8859768",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/2018-flat-screen-tv-d8859768/2018-flat-screen-tv-d8859768.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Warkarma (https://sketchfab.com/warkarma) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/d885976821324ceb8fa4f1fa569b0295). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-tv-display-stand",
+      "slug": "tv-display-stand",
+      "name": "55-Inch Commercial LED Display Screen on Pedestal Stand",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "tv",
+        "screen",
+        "display"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "55-inch",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/tv-display-stand/model.glb",
+      "thumbnail": "/items/commercial/tv-display-stand/thumbnail.webp",
+      "dimensionsM": [
+        1.24,
+        0.74,
+        0.205
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 39116,
+      "triangles": 358,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "led-tv-014e7545",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/led-tv-014e7545/led-tv-014e7545.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Daniyal Malik (https://sketchfab.com/daniyalmalik) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/014e75456b4e465b9cecd1b136a0312b). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-monitor-ultrawide",
+      "slug": "monitor-ultrawide",
+      "name": "34-Inch Curved Ultrawide Workstation Monitor",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "monitor",
+        "computer",
+        "equipment"
+      ],
+      "shapes": [
+        "curved",
+        "rectangular"
+      ],
+      "sizeBand": "ultrawide",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/monitor-ultrawide/model.glb",
+      "thumbnail": "/items/commercial/monitor-ultrawide/thumbnail.webp",
+      "dimensionsM": [
+        0.72,
+        0.448,
+        0.139
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 116812,
+      "triangles": 11735,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "wide-monitor-model-1-0178dfc4",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/wide-monitor-model-1-0178dfc4/wide-monitor-model-1-0178dfc4.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Naudaff3D (https://sketchfab.com/Naudaff3D) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/0178dfc498eb4593891a491fa2469ede). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-desktop-pc-set",
+      "slug": "desktop-pc-set",
+      "name": "Office Workstation Monitor, Keyboard & Mouse Set",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "computer",
+        "monitor",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "standard",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/desktop-pc-set/model.glb",
+      "thumbnail": "/items/commercial/desktop-pc-set/thumbnail.webp",
+      "dimensionsM": [
+        0.64,
+        0.418,
+        0.416
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 176828,
+      "triangles": 794,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "desktop-computer-561abc2f",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/desktop-computer-561abc2f/desktop-computer-561abc2f.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Tyler P Halterman (https://sketchfab.com/tylerhalterman) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/561abc2fc95941609fc7bc6f232895c2). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-laptop-modern",
+      "slug": "laptop-modern",
+      "name": "Modern Brushed Aluminum Business Laptop",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "laptop",
+        "computer"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/laptop-modern/model.glb",
+      "thumbnail": "/items/commercial/laptop-modern/thumbnail.webp",
+      "dimensionsM": [
+        0.35,
+        0.237,
+        0.236
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 105720,
+      "triangles": 8322,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "laptop-7d870e90",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/laptop-7d870e90/laptop-7d870e90.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Aullwen (https://sketchfab.com/Aullwen) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/7d870e900889481395b4a575b9fa8c3e). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-server-rack-lan",
+      "slug": "server-rack-lan",
+      "name": "42U Commercial IT / LAN Room Server Rack Cabinet with KVM Console",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "server-rack",
+        "equipment",
+        "cabinet"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "42u-rack",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/server-rack-lan/model.glb",
+      "thumbnail": "/items/commercial/server-rack-lan/thumbnail.webp",
+      "dimensionsM": [
+        1.344,
+        2.05,
+        0.686
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 138832,
+      "triangles": 1051,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "server-rack-and-console-v3-24ebe6f1",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/server-rack-and-console-v3-24ebe6f1/server-rack-and-console-v3-24ebe6f1.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Ridellco (https://sketchfab.com/ridellco) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/24ebe6f197c44e0a93f4010045c4a997). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-storage-rack-black",
+      "slug": "storage-rack-black",
+      "name": "4-Tier Matte Black Commercial Store & Pantry Shelving Rack",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "storage-rack",
+        "shelving",
+        "storage"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "store-rack",
+      "sectors": [
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/storage-rack-black/model.glb",
+      "thumbnail": "/items/commercial/storage-rack-black/thumbnail.webp",
+      "dimensionsM": [
+        0.907,
+        1.361,
+        0.352
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 218876,
+      "triangles": 29296,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B01LYBQXRH",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B01LYBQXRH.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-storage-rack-archive",
+      "slug": "storage-rack-archive",
+      "name": "Heavy-Duty 5-Tier Archive & Document Room Shelving Rack",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "storage-rack",
+        "shelving",
+        "filing"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "archive-rack",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/storage-rack-archive/model.glb",
+      "thumbnail": "/items/commercial/storage-rack-archive/thumbnail.webp",
+      "dimensionsM": [
+        1.524,
+        1.981,
+        0.61
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 515908,
+      "triangles": 63982,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B072MF4SHR",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B072MF4SHR.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-whiteboard-mobile",
+      "slug": "whiteboard-mobile",
+      "name": "Rolling Double-Sided Office Meeting Whiteboard on Casters",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "whiteboard",
+        "screen"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "mobile",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/whiteboard-mobile/model.glb",
+      "thumbnail": "/items/commercial/whiteboard-mobile/thumbnail.webp",
+      "dimensionsM": [
+        0.57,
+        1.85,
+        1.651
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 92144,
+      "triangles": 628,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "whiteboard-999f7b6b",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/whiteboard-999f7b6b/whiteboard-999f7b6b.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "marlenegrol313 (https://sketchfab.com/marlenegrol313) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/999f7b6bb4a44a6e933aeb59e68c38ef). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-projector-screen-set",
+      "slug": "projector-screen-set",
+      "name": "Boardroom Projection Screen & Conference Projector Set",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "projector",
+        "screen"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "boardroom",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/projector-screen-set/model.glb",
+      "thumbnail": "/items/commercial/projector-screen-set/thumbnail.webp",
+      "dimensionsM": [
+        2.1,
+        1.154,
+        0.584
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 46016,
+      "triangles": 620,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "projector-set-18428cea",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/projector-set-18428cea/projector-set-18428cea.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "comphonia (https://sketchfab.com/comphonia) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/18428ceaffee47f5b9e90219adbfbefd). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-waste-bin-office",
+      "slug": "waste-bin-office",
+      "name": "Commercial 10-Gallon Matte Black Office Waste Bin",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "trash-bin",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office",
+        "hotel",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/waste-bin-office/model.glb",
+      "thumbnail": "/items/commercial/waste-bin-office/thumbnail.webp",
+      "dimensionsM": [
+        0.394,
+        0.521,
+        0.287
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 93696,
+      "triangles": 4076,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Amazon Berkeley Objects (Web-Optimized)",
+      "sourceId": "B07YPRSX86",
+      "sourceUrl": "https://huggingface.co/datasets/Optikan112/abo-furniture-glb/resolve/main/glb/B07YPRSX86.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Amazon.com (Amazon Berkeley Objects Dataset — Matthieu Guillaumin, Thomas Dideriksen, Kenan Deng, Himanshu Arora, Arnab Dhua, Xi Zhang, Tomas Yago-Vicente, Jasmine Collins, Shubham Goel, Jitendra Malik; web-optimized via Optikan112/abo-furniture-glb & codepawl/abo-glb). Licensed CC BY 4.0."
+    },
+    {
+      "id": "commercial-fire-extinguisher",
+      "slug": "fire-extinguisher",
+      "name": "Commercial Red CO2 / Foam Office Fire Extinguisher",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "fire-extinguisher",
+        "equipment"
+      ],
+      "shapes": [
+        "round"
+      ],
+      "sizeBand": "safety",
+      "sectors": [
+        "office",
+        "hotel",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/fire-extinguisher/model.glb",
+      "thumbnail": "/items/commercial/fire-extinguisher/thumbnail.webp",
+      "dimensionsM": [
+        0.336,
+        0.62,
+        0.217
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 100440,
+      "triangles": 2356,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "modern-fire-extinguisher-d5aa2d0e",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/modern-fire-extinguisher-d5aa2d0e/modern-fire-extinguisher-d5aa2d0e.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "louis-muir (https://sketchfab.com/louir-muir) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/d5aa2d0ead914e8794a7d46acc12d2d9). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-whiteboard-wall-mounted",
+      "slug": "whiteboard-wall-mounted",
+      "name": "Wall-Mounted Commercial Meeting Room Whiteboard (180cm)",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "whiteboard",
+        "screen"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "wall",
+      "sectors": [
+        "office"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/whiteboard-wall-mounted/model.glb",
+      "thumbnail": "/items/commercial/whiteboard-wall-mounted/thumbnail.webp",
+      "dimensionsM": [
+        1.8,
+        1.155,
+        0.087
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 123180,
+      "triangles": 1164,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": true,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "whiteboard-d0b05bd1",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/whiteboard-d0b05bd1/whiteboard-d0b05bd1.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "tboiston (https://sketchfab.com/tboiston) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/d0b05bd140734a799666f0a29e1fe1bb). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-coffee-machine-commercial",
+      "slug": "coffee-machine-commercial",
+      "name": "Commercial Dual-Group Espresso & Pantry Coffee Machine",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "coffee-machine",
+        "appliance",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "commercial",
+      "sectors": [
+        "office",
+        "hotel",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/coffee-machine-commercial/model.glb",
+      "thumbnail": "/items/commercial/coffee-machine-commercial/thumbnail.webp",
+      "dimensionsM": [
+        0.68,
+        0.428,
+        0.506
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 240360,
+      "triangles": 16042,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "canarian-cafe-coffee-machine-17042d9a",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/canarian-cafe-coffee-machine-17042d9a/canarian-cafe-coffee-machine-17042d9a.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Lanzaman (https://sketchfab.com/lanzaboy) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/17042d9af8c5461e98876064fd80385d). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-coffee-maker-pantry",
+      "slug": "coffee-maker-pantry",
+      "name": "Compact Black Office Pantry Drip Coffee Maker",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "coffee-machine",
+        "appliance"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "compact",
+      "sectors": [
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid"
+      ],
+      "src": "/items/commercial/coffee-maker-pantry/model.glb",
+      "thumbnail": "/items/commercial/coffee-maker-pantry/thumbnail.webp",
+      "dimensionsM": [
+        0.305,
+        0.38,
+        0.212
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 320008,
+      "triangles": 21502,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_materials_transmission",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "coffee-maker-383923d4",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/coffee-maker-383923d4/coffee-maker-383923d4.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Ryan_Nein (https://sketchfab.com/Ryan_Nein) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/383923d4412f4b66937d9c1779a9a0a2). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-microwave-pantry-black",
+      "slug": "microwave-pantry-black",
+      "name": "Matte Black Commercial Pantry Microwave Oven",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "microwave",
+        "appliance",
+        "equipment"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "pantry",
+      "sectors": [
+        "office",
+        "kitchen"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/microwave-pantry-black/model.glb",
+      "thumbnail": "/items/commercial/microwave-pantry-black/thumbnail.webp",
+      "dimensionsM": [
+        0.52,
+        0.324,
+        0.462
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 105492,
+      "triangles": 1962,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_materials_clearcoat",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "microwave-oven-3421e492",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/microwave-oven-3421e492/microwave-oven-3421e492.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "MustafaYerebasmaz (https://sketchfab.com/Mustafa97) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/3421e492257f40959859104f46128304). Licensed CC-BY-4.0."
+    },
+    {
+      "id": "commercial-fridge-stainless-pantry",
+      "slug": "fridge-stainless-pantry",
+      "name": "Brushed Dark Stainless Commercial Pantry Refrigerator",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "refrigeration",
+        "fridge",
+        "appliance"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "sizeBand": "tall",
+      "sectors": [
+        "kitchen",
+        "office",
+        "hotel"
+      ],
+      "budgetTiers": [
+        "budgetary",
+        "mid",
+        "high"
+      ],
+      "src": "/items/commercial/fridge-stainless-pantry/model.glb",
+      "thumbnail": "/items/commercial/fridge-stainless-pantry/thumbnail.webp",
+      "dimensionsM": [
+        0.906,
+        1.82,
+        0.782
+      ],
+      "facingAxis": "+Z",
+      "fileBytes": 81808,
+      "triangles": 2096,
+      "extensions": [
+        "EXT_meshopt_compression",
+        "EXT_texture_webp",
+        "KHR_mesh_quantization"
+      ],
+      "normalizedTransform": false,
+      "sourceProvider": "Objaverse Clean (Sketchfab CC-BY)",
+      "sourceId": "refrigerator-grey-polished-metal-2071bda6",
+      "sourceUrl": "https://huggingface.co/datasets/codepawl/objaverse-clean-glb/resolve/main/objects/refrigerator-grey-polished-metal-2071bda6/refrigerator-grey-polished-metal-2071bda6.glb",
+      "license": "CC-BY-4.0",
+      "attribution": "Glowbox 3D (https://sketchfab.com/ra3id) via Objaverse 1.0 / codepawl/objaverse-clean-glb (https://sketchfab.com/3d-models/2071bda681b642218b6829b82e4fd93b). Licensed CC-BY-4.0."
+    }
+  ]
+}

@@ -81,9 +81,12 @@ export {
   applyFurnitureCheck,
   checkCropRect,
   combineCheckVerdicts,
+  emptySpaceRecoveryPrompt,
   familyOfKind,
+  findEmptyInkedSpaces,
   furnitureCheckPrompt,
   normalizeCheckLabel,
+  parseEmptySpaceRecovery,
   parseFurnitureCheck,
   pickCheckCandidates,
   ADDABLE_KINDS,
@@ -93,7 +96,7 @@ export {
   FURNITURE_CHECK_VERSION,
   SUBTYPE_KIND,
 } from './furniture-check';
-export type { CheckCandidate, CheckChange, CheckLabel, CheckOutcome, CheckVerdict, CheckView, CropOptions, FurnitureCheckConfig } from './furniture-check';
+export type { CheckCandidate, CheckChange, CheckLabel, CheckOutcome, CheckVerdict, CheckView, CropOptions, EmptyInkedSpace, FurnitureCheckConfig, SpaceRegionLike } from './furniture-check';
 export type { BroadPieceRow, FurnitureProbe } from './furniture-blocks';
 export type { ArchitecturalZone, FurnitureConfig, FurnitureFamily, FurnitureKind, FurniturePiece, FurnitureResult, FurnitureShape, FurnitureText, FurnitureType } from './furniture-blocks';
 export {
@@ -105,6 +108,7 @@ export {
   extractSymbolSubParts,
   findRectTableTops,
   inferRoomContext,
+  inferSpecializedZoneLabel,
 } from './furniture-symbols';
 export type { FurnitureSubtype, PieceSubPart, RoomContext, SubPartRole, SymbolFingerprint } from './furniture-symbols';
 export { residualScene, penKey, wallFaceLines, drawnText, RESIDUAL_DEFAULTS } from './furniture-residual';

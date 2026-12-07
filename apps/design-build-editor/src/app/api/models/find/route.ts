@@ -1,6 +1,8 @@
-// GET ?subtype=desk : a free (CC0) model for a piece name, from Poly Haven. See free-models.ts.
+// GET ?subtype=desk : resolves from the curated commercial CC-BY-4.0 GLB library first,
+// falling back to Poly Haven CC0 only when no commercial asset exists for the subtype.
 import { NextRequest, NextResponse } from 'next/server';
 import { FREE_MODEL_TERMS, pickFreeModel, type FreeModel, type FreeModelCandidate } from '@/features/furniture/free-models';
+import { pickCommercialGlbEntry, resolveCommercialAssetUrl } from '@/features/furniture/commercial-glb-catalog';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,6 +28,33 @@ async function modelList(): Promise<FreeModelCandidate[]> {
 
 export async function GET(req: NextRequest) {
   const subtype = String(req.nextUrl.searchParams.get('subtype') ?? '');
+  const shape = String(req.nextUrl.searchParams.get('shape') ?? 'rectangular');
+  const room = req.nextUrl.searchParams.get('room') || undefined;
+
+  // 1. Instant zero-latency commercial PBR catalog hit
+  const commercial = pickCommercialGlbEntry({
+    kind: 'furniture',
+    subtype,
+    shape,
+    widthM: 1.4,
+    depthM: 0.8,
+    angle: 0,
+    ...(room ? { room } : {}),
+  });
+  if (commercial) {
+    const model: FreeModel = {
+      provider: commercial.sourceProvider,
+      id: commercial.slug,
+      name: commercial.name,
+      license: commercial.license,
+      authors: [commercial.attribution],
+      pageUrl: commercial.sourceUrl,
+      src: resolveCommercialAssetUrl(commercial.src, commercial.cdnSrc, req.nextUrl.origin),
+      dimensionsM: commercial.dimensionsM,
+    };
+    return NextResponse.json({ model });
+  }
+
   if (!FREE_MODEL_TERMS[subtype]) return NextResponse.json({ model: null, reason: 'no search words for this piece' });
   const hit = found.get(subtype);
   if (hit && Date.now() - hit.at < DAY) return NextResponse.json({ model: hit.model });

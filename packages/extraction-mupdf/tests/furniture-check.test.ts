@@ -3,11 +3,14 @@ import {
   CHECK_LABELS,
   FURNITURE_CHECK_DEFAULTS,
   combineCheckVerdicts,
+  emptySpaceRecoveryPrompt,
+  findEmptyInkedSpaces,
   SUBTYPE_KIND,
   applyFurnitureCheck,
   checkCropRect,
   furnitureCheckPrompt,
   normalizeCheckLabel,
+  parseEmptySpaceRecovery,
   parseFurnitureCheck,
   pickCheckCandidates,
 } from '../src/furniture-check';
@@ -300,5 +303,48 @@ describe('furniture check: geometry proposes, the model names', () => {
     expect(addedPieces[0].areaM2).toBeCloseTo(0.25, 3);
     expect(out.types.find((t) => t.subtype === 'bedside-table')?.count).toBe(2);
     expect(out.changes).toEqual([{ id: doubted.id, action: 'added', to: 'bedside-table', count: 2, confidence: 0.85 }]);
+  });
+
+  it('allows visually distinct office/boardroom same-kind renames at 0.80 while keeping generic storage swaps at 0.90', () => {
+    const chairs = [piece({ cx: 0, cy: 0, w: 0.72, d: 0.68, kind: 'seat', subtype: 'armchair', room: 'office' })];
+    groupFurnitureTypes(chairs);
+    const chairCands = pickCheckCandidates(chairs);
+    const out = applyFurnitureCheck(chairs, chairCands, [{ id: 'c1', label: 'task-chair', confidence: 0.82 }], M_PER_PT);
+    expect(out.pieces[0].subtype).toBe('task-chair');
+    expect(out.changes[0]).toMatchObject({ action: 'renamed', from: 'armchair', to: 'task-chair' });
+  });
+
+  it('finds empty inked rooms and parses AI Vision normalized recovery boxes into plan-anchored pieces', () => {
+    const spaces = [
+      { id: 'sp1', label: 'MEETING ROOM-1 (20 Pax)', room: 'meeting' as const, bounds: [100, 100, 900, 500] as [number, number, number, number], areaM2: 32 },
+      { id: 'sp2', label: 'SINGLE OFFICE-1', room: 'office' as const, bounds: [1000, 100, 1400, 400] as [number, number, number, number], areaM2: 12 },
+      { id: 'sp3', label: 'WC', room: 'wc' as const, bounds: [1500, 100, 1700, 300] as [number, number, number, number], areaM2: 4 },
+    ];
+    const existing = [piece({ cx: 1200, cy: 250, w: 1.5, d: 0.8, kind: 'desk', subtype: 'desk', room: 'office' })];
+    const vectors = Array.from({ length: 30 }, (_, i) => ({
+      id: `v_${i}`,
+      bounds: [200 + i * 20, 200, 240 + i * 20, 260] as [number, number, number, number],
+    }));
+
+    const empty = findEmptyInkedSpaces(spaces, existing, vectors, M_PER_PT);
+    expect(empty).toHaveLength(1);
+    expect(empty[0]).toMatchObject({ id: 's1', spaceId: 'sp1', room: 'meeting', inkCount: 30 });
+
+    const prompt = emptySpaceRecoveryPrompt(empty, M_PER_PT);
+    expect(prompt).toContain('MEETING ROOM-1 (20 Pax)');
+    expect(prompt).toContain('s1');
+
+    const json = JSON.stringify({
+      items: [
+        { spaceId: 's1', label: 'boardroom table', x: 0.12, y: 0.35, w: 0.76, h: 0.25, angleDeg: 0, confidence: 0.92 },
+        { spaceId: 's1', label: 'conference chair', x: 0.20, y: 0.18, w: 0.08, h: 0.14, confidence: 0.84 },
+        { spaceId: 's1', label: 'meeting-table', x: 0.50, y: 0.50, w: 0.10, h: 0.10, confidence: 0.55 }, // below minConfidence
+      ],
+    });
+    const recovered = parseEmptySpaceRecovery(json, empty, M_PER_PT, existing);
+    expect(recovered).toHaveLength(2);
+    expect(recovered[0]).toMatchObject({ kind: 'table', subtype: 'meeting-table', room: 'meeting', label: 'MEETING ROOM-1 (20 Pax)' });
+    expect(recovered[0].widthM).toBeGreaterThan(6.0);
+    expect(recovered[1]).toMatchObject({ kind: 'seat', subtype: 'task-chair', room: 'meeting' });
   });
 });

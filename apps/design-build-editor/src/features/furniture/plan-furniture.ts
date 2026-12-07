@@ -28,6 +28,12 @@ import {
 } from './custom-model-builder';
 import { disposeProductCutouts, hasProductPhoto, loadProductCutouts } from './product-cards';
 import { resolvePascalCatalogAsset } from './pascal-catalog-map';
+import {
+  fitCommercialGlbEntry,
+  planCommercialModularBays,
+  resolveCommercialEntryFromGlbUrl,
+  resolveCommercialGlbAsset,
+} from './commercial-glb-catalog';
 import { FREE_MODEL_GAPS, fitFreeModel, type FreeModel } from './free-models';
 import { applyRoomPaintScheme } from '../paint/apply-paint-scheme';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
@@ -133,7 +139,8 @@ function aiPieceSubtype(text: string): string | undefined {
   if (/\bbathtub|bath tub\b/.test(t)) return 'bathtub';
   if (/\burinal\b/.test(t)) return 'urinal';
   if (/\b(task|office|operator|staff) chair\b/.test(t)) return 'task-chair';
-  if (/\b(dining|meeting|conference|visitor|guest|cafe) chair\b/.test(t)) return 'dining-chair';
+  if (/\b(visitor|guest|cantilever) chair\b/.test(t)) return 'visitor-chair';
+  if (/\b(dining|meeting|conference|cafe) chair\b/.test(t)) return 'dining-chair';
   if (/\barmchair|lounge chair|recliner\b/.test(t)) return 'armchair';
   if (/\b(bar )?stool\b/.test(t)) return 'stool';
   if (/\bcoffee table\b/.test(t)) return 'coffee-table';
@@ -142,10 +149,22 @@ function aiPieceSubtype(text: string): string | undefined {
   if (/\bside table\b/.test(t)) return 'side-table';
   if (/\b(wardrobe|closet|armoire)\b/.test(t)) return 'wardrobe';
   if (/\bcredenza|sideboard\b/.test(t)) return 'credenza';
+  if (/\b(server|lan) (rack|cabinet)\b|\bserver rack\b/.test(t)) return 'server-rack';
+  if (/\b(archive|store|storage) rack\b/.test(t)) return 'storage-rack';
   if (/\b(shelf|shelving|bookcase|rack)\b/.test(t)) return 'shelving';
   if (/\b(single|twin) bed\b/.test(t)) return 'single-bed';
   if (/\b(double|queen|king) bed\b/.test(t)) return 'double-bed';
   if (/\bsofa|settee|couch\b/.test(t)) return 'sofa';
+  if (/\b(printer|copier|photocopier|mfp|scanner)\b/.test(t)) return 'printer';
+  if (/\bshredder\b/.test(t)) return 'shredder';
+  if (/\b(tv|television|tv screen|display screen)\b/.test(t)) return 'tv';
+  if (/\bwhiteboard\b/.test(t)) return 'whiteboard';
+  if (/\bprojector\b/.test(t)) return 'projector';
+  if (/\b(fridge|refrigerator)\b/.test(t)) return 'refrigeration';
+  if (/\bmicrowave\b/.test(t)) return 'microwave';
+  if (/\b(coffee|espresso) (machine|maker)\b/.test(t)) return 'coffee-machine';
+  if (/\b(fire extinguisher|extinguisher)\b/.test(t)) return 'fire-extinguisher';
+  if (/\b(waste bin|trash bin|trash can|dustbin)\b/.test(t)) return 'trash-bin';
   if (/\bplant|planter\b/.test(t)) return 'plant';
   if (/\bscreen|partition\b/.test(t)) return 'screen';
   return undefined;
@@ -499,6 +518,17 @@ function levelId(): string | null {
   return null;
 }
 
+/** All installed nodes belonging to one drawn piece (including tiled modular bays). */
+function planNodesForPiece(pieceId: string): { id: string; node: Record<string, unknown> }[] {
+  const out: { id: string; node: Record<string, unknown> }[] = [];
+  for (const [id, node] of Object.entries(scene().nodes ?? {})) {
+    const meta = node?.metadata as Record<string, unknown> | undefined;
+    if (node?.type !== 'item' || meta?.source !== PLAN_FURNITURE_SOURCE) continue;
+    if (meta.pieceId === pieceId || meta.parentPieceId === pieceId) out.push({ id, node });
+  }
+  return out;
+}
+
 /** Put the drawing's furniture in the model (replacing any from an earlier plan). */
 export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set<string> } = {}): Promise<{ installed: number }> {
   removePlanFurniture();
@@ -509,14 +539,77 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
     if (opts.kinds && !opts.kinds.has(p.kind)) continue;
     if (!p.outlineM || p.outlineM.length < 3) continue;
     try {
-      const pascalMatch = isArchitectural3DLockedPiece(p) ? null : resolvePascalCatalogAsset(p);
-      const id = uid('item');
+      const archLocked = isArchitectural3DLockedPiece(p);
       const name = p.label && p.kind === 'screen' ? p.label : (p.subtype ? SUBTYPE_LABEL[p.subtype] : undefined) ?? KIND_LABEL[p.kind] ?? 'Furniture';
+
+      // 1. Modular bay tiling for multi-seat office workstations & straight modular kitchen runs
+      const modularBays = planCommercialModularBays(p);
+      if (modularBays && modularBays.length > 0) {
+        for (const bay of modularBays) {
+          const id = uid('item');
+          const bayPieceId = bay.bayIndex === 0 ? p.id : `${p.id}__bay_${bay.bayIndex}`;
+          const node = ItemNode.parse({
+            id,
+            name,
+            parentId,
+            position: [bay.centerM.x, 0, bay.centerM.y],
+            rotation: [0, bay.match.rotationY, 0],
+            asset: { ...bay.match.asset, name },
+            metadata: {
+              source: PLAN_FURNITURE_SOURCE,
+              pieceId: bayPieceId,
+              parentPieceId: p.id,
+              tiledBayIndex: bay.bayIndex,
+              tiledBayCount: bay.bayCount,
+              typeId: p.typeId,
+              kind: p.kind,
+              ...(p.subtype ? { subtype: p.subtype } : {}),
+              ...(p.room ? { room: p.room } : {}),
+              ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+              shape: p.shape,
+              layer: p.layer,
+              sizeM: [bay.widthM, bay.depthM],
+              catalogId: bay.match.slug,
+              modelSource: {
+                provider: bay.match.entry.sourceProvider,
+                id: bay.match.slug,
+                license: bay.match.entry.license,
+                attribution: bay.match.entry.attribution,
+              },
+              ...(archLocked ? { architecturalLock: true } : {}),
+              ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+            },
+          } as never) as AnyNode;
+          ops.push({ node, parentId });
+        }
+        continue;
+      }
+
+      // 2. Curated commercial GLB catalog (P1 office, P2 hotel, P3 kitchen, P4 custom/statement)
+      const allowGlbWhileLocked =
+        (p.subtype === 'wardrobe' && p.shape !== 'curved' && !p.subParts?.length) ||
+        (p.subtype === 'banquette' && p.shape === 'l-shape');
+      const commercialMatch = !archLocked || allowGlbWhileLocked ? resolveCommercialGlbAsset(p) : null;
+      // 3. Built-in Pascal fallback (sanitary fixtures & fridges)
+      const pascalMatch = !commercialMatch && !archLocked ? resolvePascalCatalogAsset(p) : null;
+
+      const id = uid('item');
       let itemAsset: Record<string, unknown>;
       let rotation: [number, number, number] = [0, 0, 0];
       let geometrySpec: CustomModelRecipe | undefined;
       let catalogId: string | undefined;
-      if (pascalMatch) {
+      let modelSource: Record<string, unknown> | undefined;
+      if (commercialMatch) {
+        itemAsset = { ...commercialMatch.asset, name } as unknown as Record<string, unknown>;
+        rotation = [0, commercialMatch.rotationY, 0];
+        catalogId = commercialMatch.slug;
+        modelSource = {
+          provider: commercialMatch.entry.sourceProvider,
+          id: commercialMatch.slug,
+          license: commercialMatch.entry.license,
+          attribution: commercialMatch.entry.attribution,
+        };
+      } else if (pascalMatch) {
         itemAsset = pascalMatch.asset as unknown as Record<string, unknown>;
         rotation = [0, pascalMatch.rotationY, 0];
         catalogId = pascalMatch.catalogId;
@@ -547,8 +640,9 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
           layer: p.layer,
           sizeM: [p.widthM, p.depthM],
           ...(catalogId ? { catalogId } : {}),
+          ...(modelSource ? { modelSource } : {}),
           ...(geometrySpec ? { geometrySpec } : {}),
-          ...(isArchitectural3DLockedPiece(p) ? { architecturalLock: true } : {}),
+          ...(archLocked ? { architecturalLock: true } : {}),
           // Plan angle of the piece's front (the item stands unturned, so it is the item's own).
           ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
         },
@@ -559,6 +653,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
     }
   }
   if (ops.length) scene().createNodes(ops);
+  lowerCubicleDividerWalls(f.pieces);
   installDefaultArchitecturalFeatures(f.zones);
   // Room paint scheme: base colour per room, one feature wall where the room has a focus
   try {
@@ -569,6 +664,60 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
   // Pieces the built-in library has no model for look for a free one (not awaited)
   void fillWithFreeModels(f);
   return { installed: ops.length };
+}
+
+/**
+ * Lower thin (<= 6.5 cm) non-glass interior walls that sit directly between office workstation
+ * desks from ceiling height (3.0 m) down to architectural cubicle divider height (1.22 m).
+ */
+function lowerCubicleDividerWalls(pieces: readonly PlanFurniturePiece[]): void {
+  const desks = pieces.filter(
+    (p) =>
+      (p.kind === 'desk' || p.subtype === 'workstation') &&
+      p.subtype !== 'reception-counter' &&
+      p.subtype !== 'retail-kiosk',
+  );
+  if (desks.length < 2) return;
+
+  const st = scene();
+  const nodes = (st.nodes ?? {}) as Record<string, AnyNode>;
+  const segDist = (px: number, pz: number, ax: number, az: number, bx: number, bz: number) => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const l2 = dx * dx + dz * dz;
+    const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+    return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+  };
+
+  for (const [id, node] of Object.entries(nodes)) {
+    const w = node as unknown as {
+      type?: string;
+      start?: [number, number];
+      end?: [number, number];
+      thickness?: number;
+      height?: number;
+      material?: { preset?: string };
+      metadata?: { wallClassification?: string; glass?: boolean; perimeter?: boolean };
+    };
+    if (w?.type !== 'wall' || !Array.isArray(w.start) || !Array.isArray(w.end)) continue;
+    const thick = Number(w.thickness ?? 0.15);
+    if (thick > 0.065 || thick <= 0) continue;
+    if (w.material?.preset === 'glass' || w.metadata?.glass || w.metadata?.wallClassification === 'GLASS_PARTITION') continue;
+    if (w.metadata?.perimeter) continue;
+    const len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
+    if (len < 0.6 || len > 5.8) continue;
+
+    // Count office desks flanking this thin screen within 1.15m of its spine
+    let flankingDesks = 0;
+    for (const d of desks) {
+      if (segDist(d.centerM.x, d.centerM.y, w.start[0], w.start[1], w.end[0], w.end[1]) <= Math.max(d.widthM, d.depthM) * 0.6 + 0.35) {
+        flankingDesks++;
+      }
+    }
+    if (flankingDesks >= 2) {
+      st.updateNode(id as never, { height: 1.22, materialPreset: 'warm-grey-acoustic' } as never);
+    }
+  }
 }
 
 const freeModelBySubtype = new Map<string, Promise<FreeModel | null>>();
@@ -711,13 +860,51 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
   const withPhotos = placedLines.filter((m) => hasProductPhoto(m.productId)).length;
   let placed = 0;
   for (const piece of f.pieces) {
-    const hit = installed.get(piece.id);
+    const pieceHits = planNodesForPiece(piece.id);
+    const hit = pieceHits[0] ?? installed.get(piece.id);
     if (!hit) continue;
     const productId = match.byPiece[piece.id];
     const product = productId ? byId.get(productId) : undefined;
     const archLocked = isArchitectural3DLockedPiece(piece);
     const meta = { ...(hit.node.metadata as Record<string, unknown>) };
-    // a free model found for an unmatched piece stays until a product is matched to it
+
+    // Tiled modular bays (workstation benches & straight modular kitchen runs): keep shared modular
+    // bay GLBs and sync product metadata/variant across all sibling bays without collapsing to 1 mesh.
+    if (pieceHits.length > 1 || typeof meta.tiledBayIndex === 'number') {
+      const upgradedBays = product ? planCommercialModularBays(piece, product) : null;
+      const name = product ? productLabel(product) : (piece.subtype ? SUBTYPE_LABEL[piece.subtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
+      const colour = product ? colourOf.get(product.id) : undefined;
+      const tint = product?.finishes?.[0]?.hex || colour?.hex;
+      const imageUrl = product?.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl) ? product.imageUrl : undefined;
+      if (product) placed++;
+      pieceHits.forEach((bayHit, idx) => {
+        const bayMeta = { ...(bayHit.node.metadata as Record<string, unknown>) };
+        const baySpec = upgradedBays?.[idx];
+        const nextAsset = baySpec ? { ...baySpec.match.asset, name } : { ...(bayHit.node.asset as Record<string, unknown>), name };
+        const nextRot = baySpec ? [0, baySpec.match.rotationY, 0] : bayHit.node.rotation;
+        if (product) {
+          bayMeta.product = {
+            id: product.id,
+            description: product.description,
+            brand: product.brand,
+            model: product.model,
+            imageUrl,
+            ...(product.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl) ? { modelGlbUrl: product.modelGlbUrl } : {}),
+            tint,
+            colour: colour?.name,
+            photo: false,
+            architecturalLock: archLocked,
+            ...(product.finishes?.length ? { finishes: product.finishes } : {}),
+          };
+        } else {
+          delete bayMeta.product;
+        }
+        scene().updateNode(bayHit.id, { name, rotation: nextRot, metadata: bayMeta, asset: nextAsset });
+      });
+      continue;
+    }
+
+    // a curated commercial or free model found for an unmatched piece stays until a product is matched to it
     if (!product && meta.modelSource) continue;
     delete meta.modelSource;
     if (archLocked) meta.architecturalLock = true;
@@ -739,50 +926,78 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     const glbUrl = !effArchLocked && product?.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl)
       ? product.modelGlbUrl
       : undefined;
-    const pascalMatch = !photo && !glbUrl && !effArchLocked ? resolvePascalCatalogAsset(piece, product) : null;
+    const commercialFallbackMatch = !photo && !glbUrl && !effArchLocked
+      ? resolveCommercialGlbAsset({ ...piece, subtype: effectiveSubtype }, product)
+      : null;
+    const pascalMatch = !photo && !glbUrl && !effArchLocked && !commercialFallbackMatch
+      ? resolvePascalCatalogAsset(piece, product)
+      : null;
     const materialPreset = inferMaterialPreset(product);
     const glassDoors = !!product && /\b(glass\s*door|smoked\s*glass|fluted\s*glass|vitrine)\b/i.test(product.description);
     const name = product ? productLabel(product) : (effectiveSubtype ? SUBTYPE_LABEL[effectiveSubtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
     if (glbUrl && product) {
-      // The GLB supplies the fitted 3D location and direction. Product cutouts and
-      // catalogue photos remain attached separately and continue to drive renders.
-      const dimsM: [number, number, number] = product.modelGlbDimensionsM ?? [
-        Math.max(0.2, piece.widthM),
-        Math.max(0.2, heightM ?? 0.85),
-        Math.max(0.2, piece.depthM),
-      ];
-      const isPolyHaven = /\/api\/models\/glb\//i.test(glbUrl);
-      const freeModelId = glbUrl.match(/\/api\/models\/glb\/([^/?#]+)\.glb(?:[?#]|$)/i)?.[1] ?? product.id;
-      const fitted = fitFreeModel(
-        { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
-        {
-          provider: isPolyHaven ? 'Poly Haven' : 'Manufacturer product',
-          id: isPolyHaven ? freeModelId : product.id,
-          name,
-          license: isPolyHaven ? 'CC0' : 'manufacturer',
-          authors: [],
-          pageUrl: glbUrl,
-          src: glbUrl,
-          dimensionsM: dimsM,
-        },
-      );
+      // If BOQ Flow's GLB URL resolves to a slug in our local/CDN commercial PBR pack (or a legacy
+      // Poly Haven ID upgraded transparently), serve directly from our fast full-PBR pack with
+      // true metric bounds instead of making a cold-start serverless proxy hop.
+      const localCommercialEntry = resolveCommercialEntryFromGlbUrl(glbUrl);
       const imageUrl = product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl)
         ? product.imageUrl
         : undefined;
-      asset = {
-        ...fitted.asset,
-        name,
-        thumbnail: imageUrl ?? (isPolyHaven ? fitted.asset.thumbnail : THUMB),
-      };
-      rotation = [0, fitted.rotationY, 0];
-      meta.modelSource = {
-        provider: isPolyHaven ? 'Poly Haven' : 'Manufacturer product',
-        license: isPolyHaven ? 'CC0' : 'manufacturer',
-        src: glbUrl,
-        purpose: 'plan-location-and-facing',
-      };
-      delete meta.geometrySpec;
-      delete meta.catalogId;
+      if (localCommercialEntry) {
+        // Re-check if the piece/product has a better shape/tier/room match in our commercial pack
+        const smartPick = resolveCommercialGlbAsset({ ...piece, subtype: effectiveSubtype }, product)
+          ?? fitCommercialGlbEntry({ ...piece, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) }, localCommercialEntry, product);
+        asset = {
+          ...smartPick.asset,
+          name,
+          thumbnail: imageUrl ?? smartPick.asset.thumbnail,
+        };
+        rotation = [0, smartPick.rotationY, 0];
+        meta.catalogId = smartPick.slug;
+        meta.modelSource = {
+          provider: smartPick.entry.sourceProvider,
+          id: smartPick.slug,
+          license: smartPick.entry.license,
+          attribution: smartPick.entry.attribution,
+          src: smartPick.asset.src,
+          purpose: 'commercial-pbr-match',
+        };
+        delete meta.geometrySpec;
+      } else {
+        // Genuine external manufacturer GLB URL
+        const dimsM: [number, number, number] = product.modelGlbDimensionsM ?? [
+          Math.max(0.2, piece.widthM),
+          Math.max(0.2, heightM ?? 0.85),
+          Math.max(0.2, piece.depthM),
+        ];
+        const fitted = fitFreeModel(
+          { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
+          {
+            provider: 'Manufacturer product',
+            id: product.id,
+            name,
+            license: 'manufacturer',
+            authors: [],
+            pageUrl: glbUrl,
+            src: glbUrl,
+            dimensionsM: dimsM,
+          },
+        );
+        asset = {
+          ...fitted.asset,
+          name,
+          thumbnail: imageUrl ?? THUMB,
+        };
+        rotation = [0, fitted.rotationY, 0];
+        meta.modelSource = {
+          provider: 'Manufacturer product',
+          license: 'manufacturer',
+          src: glbUrl,
+          purpose: 'plan-location-and-facing',
+        };
+        delete meta.geometrySpec;
+        delete meta.catalogId;
+      }
     } else if (photo && product) {
       // The product photo card stays at the plan anchor and follows its orientation.
       const recipe = toCustomModelRecipe(piece, colour?.hex, { pad: true, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) });
@@ -806,6 +1021,17 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
       } catch {
         asset.name = name;
       }
+    } else if (commercialFallbackMatch) {
+      asset = { ...commercialFallbackMatch.asset, name };
+      rotation = [0, commercialFallbackMatch.rotationY, 0];
+      meta.catalogId = commercialFallbackMatch.slug;
+      meta.modelSource = {
+        provider: commercialFallbackMatch.entry.sourceProvider,
+        id: commercialFallbackMatch.slug,
+        license: commercialFallbackMatch.entry.license,
+        attribution: commercialFallbackMatch.entry.attribution,
+      };
+      delete meta.geometrySpec;
     } else if (pascalMatch) {
       asset = { ...pascalMatch.asset, name };
       rotation = [0, pascalMatch.rotationY, 0];

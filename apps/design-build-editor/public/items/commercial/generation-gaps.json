@@ -1,0 +1,255 @@
+{
+  "generatedAt": "2026-12-07T04:03:53.329Z",
+  "gaps": [
+    {
+      "slug": "workstation-cluster-4pax",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "workstation"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        2.8,
+        1.2,
+        1.45
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Narbutas BIM",
+      "prompt": "Modern European 4-person back-to-back office workstation bench desk, oak tabletops, white powder-coated A-frame steel legs, central fabric acoustic divider screen, dual black monitor arms, cable tray, clean architectural product render"
+    },
+    {
+      "slug": "boardroom-table-boat-14pax",
+      "priorityGroup": "P1-office",
+      "subtypes": [
+        "meeting-table"
+      ],
+      "shapes": [
+        "boat",
+        "oval",
+        "curved"
+      ],
+      "targetDimsM": [
+        4.2,
+        0.75,
+        1.4
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Meshy Pro",
+      "prompt": "Luxury boat-shaped executive boardroom conference table in book-matched walnut veneer, chamfered edge, twin fluted architectural pedestal legs, recessed brushed aluminum AV power boxes along center spine"
+    },
+    {
+      "slug": "acoustic-pod-1pax",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "booth"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        1.05,
+        2.25,
+        1
+      ],
+      "recommendedProvider": "Framery / Narbutas Silent Room BIM or Tripo3D v3.1",
+      "prompt": "Modern Framery-style 1-person acoustic office phone booth pod, matte charcoal acoustic exterior, full-height frameless glass front door with oak handle, warm felt interior with small oak shelf and stool"
+    },
+    {
+      "slug": "acoustic-pod-4pax",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "booth"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        2.2,
+        2.25,
+        1.4
+      ],
+      "recommendedProvider": "Framery Four / Hushoffice BIM or Tripo3D v3.1",
+      "prompt": "Modern 4-person acoustic office meeting pod, matte white exterior shell, full glass front and back walls, facing upholstered grey booth sofas inside with central cantilevered oak table"
+    },
+    {
+      "slug": "reception-counter-curved-fluted",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "reception-counter",
+        "reception-desk"
+      ],
+      "shapes": [
+        "curved"
+      ],
+      "targetDimsM": [
+        2.8,
+        1.05,
+        0.85
+      ],
+      "recommendedProvider": "Hyper3D Rodin Gen-2.5 / Meshy Pro (from FAB-REC-01)",
+      "prompt": "Curved architectural reception counter desk, vertical fluted natural oak veneer front apron, seamless matte white Corian waterfall top, recessed brushed brass plinth with warm LED reveal"
+    },
+    {
+      "slug": "reception-counter-linear-stone",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "reception-counter",
+        "reception-desk"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        2.4,
+        1.05,
+        0.8
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Meshy Pro (from FAB-REC-02)",
+      "prompt": "Minimalist linear architectural reception desk, book-matched honed travertine marble monolith transaction counter over dark smoked oak veneer body, recessed bronze shadow plinth"
+    },
+    {
+      "slug": "retail-kiosk-curved-vitrine",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "retail-kiosk"
+      ],
+      "shapes": [
+        "curved",
+        "oval"
+      ],
+      "targetDimsM": [
+        2.4,
+        1.2,
+        0.9
+      ],
+      "recommendedProvider": "Hyper3D Rodin Gen-2.5 (from FAB-KSK-01)",
+      "prompt": "Curved luxury duty-free retail display kiosk counter, fluted walnut veneer base, brushed bronze PVD trim, illuminated ultra-clear glass vitrine display showcase on top"
+    },
+    {
+      "slug": "bar-counter-hospitality",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "bar-counter"
+      ],
+      "shapes": [
+        "rectangular",
+        "curved"
+      ],
+      "targetDimsM": [
+        2.8,
+        1.08,
+        0.85
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Meshy Pro",
+      "prompt": "Luxury hotel lobby coffee and cocktail bar counter, vertical fluted walnut and honed Calacatta marble waterfall top, brushed brass footrest rail, under-counter warm LED cove lighting"
+    },
+    {
+      "slug": "curved-lobby-sofa-sculptural",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "curved-sofa",
+        "sofa"
+      ],
+      "shapes": [
+        "curved"
+      ],
+      "targetDimsM": [
+        3,
+        0.78,
+        1.25
+      ],
+      "recommendedProvider": "Hyper3D Rodin Gen-2.5 / Meshy Pro",
+      "prompt": "Designer sculptural curved modular hotel lobby sofa in warm ivory boucle fabric, deep channel tufting, low architectural plinth base, contemporary Italian luxury style"
+    },
+    {
+      "slug": "kitchen-island-waterfall-marble",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "island"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        2.8,
+        0.9,
+        1.05
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Custom Builder Hybrid (from FAB-ISL-01)",
+      "prompt": "Bespoke European luxury kitchen island, mitered Calacatta veined marble waterfall slab countertop, fluted warm oak cabinetry base, breakfast seating overhang, flush black induction hob and minimalist brass faucet"
+    },
+    {
+      "slug": "kitchen-tall-appliance-tower",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cabinet",
+        "refrigeration",
+        "kitchen-counter"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        1.8,
+        2.25,
+        0.62
+      ],
+      "recommendedProvider": "Nobilia / SieMatic BIM or Tripo3D v3.1",
+      "prompt": "Branded European handleless tall kitchen cabinet wall bank, matte charcoal Fenix doors, integrated double black glass built-in ovens, integrated coffee machine niche and panelled tall refrigerator"
+    },
+    {
+      "slug": "kitchen-wall-upper-fluted-glass",
+      "priorityGroup": "P3-kitchen",
+      "subtypes": [
+        "cabinet",
+        "kitchen-counter"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        1.2,
+        0.72,
+        0.35
+      ],
+      "recommendedProvider": "Nobilia / Poliform BIM or Tripo3D v3.1",
+      "prompt": "Modern European kitchen wall-hung upper cabinet module, slim matte black aluminum frame with reeded smoked bronze glass doors and warm interior LED shelf lighting"
+    },
+    {
+      "slug": "hotel-poolside-sun-lounger",
+      "priorityGroup": "P2-hotel",
+      "subtypes": [
+        "lounger"
+      ],
+      "shapes": [
+        "rectangular"
+      ],
+      "targetDimsM": [
+        0.78,
+        0.42,
+        2.05
+      ],
+      "recommendedProvider": "Vondom / Kettal BIM or Tripo3D v3.1",
+      "prompt": "Luxury 5-star resort poolside sun lounger, architectural teak wood and matte charcoal aluminum frame, plush off-white outdoor sunbrella cushion with adjustable reclined backrest"
+    },
+    {
+      "slug": "dining-booth-curved-highback",
+      "priorityGroup": "P4-custom-statement",
+      "subtypes": [
+        "booth",
+        "banquette"
+      ],
+      "shapes": [
+        "curved",
+        "u-shape"
+      ],
+      "targetDimsM": [
+        2.4,
+        1.32,
+        1.5
+      ],
+      "recommendedProvider": "Tripo3D v3.1 / Custom Builder Hybrid (from FAB-BTH-01)",
+      "prompt": "Designer high-back upholstered acoustic restaurant and office collaboration booth, wraparound smoked oak timber shroud, vertical channel-tufted warm taupe wool seating, recessed plinth"
+    }
+  ]
+}

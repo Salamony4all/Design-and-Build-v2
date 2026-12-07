@@ -548,6 +548,7 @@ export function collectBroadCandidateVectors(input: {
 export interface RectTableSplitResult {
   tableParts: number[];
   chairParts: number[][];
+  tablePoly: Vec2[];
 }
 
 export function findRectTableTops(
@@ -571,29 +572,80 @@ export function findRectTableTops(
   }
   if (Math.max(gx1 - gx0, gy1 - gy0) * mPerPt < 1.1) return null;
 
-  // Candidate closed rectangular/rounded-rect loop inside the group
-  let bestTop: { strokeId: number; poly: Vec2[]; areaM2: number } | null = null;
+  // Candidate closed rectangular/rounded-rect loop inside the group (explicitly Z-closed or
+  // implicitly closed CAD LWPOLYLINE whose last vertex returns to the first)
+  let bestTop: { strokeId: number; poly: Vec2[]; areaM2: number; wM: number; dM: number; angle: number; bb: Bounds; center: Vec2 } | null = null;
   for (const s of groupStrokeIds) {
-    for (const loop of strokes[s].closed) {
-      if (loop.length < 4 || loop.length > 36) continue;
+    const loops: Vec2[][] = [...strokes[s].closed];
+    if (!loops.length) {
+      for (const ln of strokes[s].lines) {
+        if (ln.length >= 4 && dist(ln[0], ln[ln.length - 1]) <= 0.1) loops.push(ln);
+      }
+    }
+    for (const loop of loops) {
+      if (loop.length < 4 || loop.length > 64) continue;
       const areaM2 = polygonArea(loop) * mPerPt * mPerPt;
       if (areaM2 < 0.4) continue;
       const hull = convexHullLocal(loop);
       const box = minAreaRectLocal(hull);
       const wM = box.w * mPerPt;
       const dM = box.d * mPerPt;
-      if (wM < 0.6 || wM > 6.0 || dM < 0.5 || dM > 2.2) continue;
+      if (wM < 0.6 || wM > 9.5 || dM < 0.5 || dM > 2.4) continue;
       const fill = areaM2 / Math.max(1e-6, wM * dM);
       if (fill < 0.88) continue;
       if (!bestTop || areaM2 > bestTop.areaM2) {
-        bestTop = { strokeId: s, poly: loop, areaM2 };
+        let tx0 = Infinity;
+        let ty0 = Infinity;
+        let tx1 = -Infinity;
+        let ty1 = -Infinity;
+        for (const p of loop) {
+          if (p.x < tx0) tx0 = p.x;
+          if (p.y < ty0) ty0 = p.y;
+          if (p.x > tx1) tx1 = p.x;
+          if (p.y > ty1) ty1 = p.y;
+        }
+        bestTop = {
+          strokeId: s,
+          poly: loop,
+          areaM2,
+          wM,
+          dM,
+          angle: box.angle,
+          bb: [tx0, ty0, tx1, ty1],
+          center: polygonCentroid(loop),
+        };
       }
     }
   }
   if (!bestTop) return null;
 
-  // Partition remaining strokes without the table-top stroke
-  const rest = groupStrokeIds.filter((s) => s !== bestTop!.strokeId);
+  // Exclude the table top AND any duplicate/coincident outline strokes (e.g. PDF subpath :s0 clones,
+  // double-border bevels, or long table-length spines inside the table bbox) so they never bridge
+  // surrounding chair rows together when the primary top stroke is removed.
+  const topStrokeSet = new Set<number>([bestTop.strokeId]);
+  const topPad = 0.04 / mPerPt;
+  const topLongM = Math.max(bestTop.wM, bestTop.dM);
+  for (const s of groupStrokeIds) {
+    if (s === bestTop.strokeId) continue;
+    const b = strokes[s].bb;
+    if (
+      b[0] >= bestTop.bb[0] - topPad &&
+      b[1] >= bestTop.bb[1] - topPad &&
+      b[2] <= bestTop.bb[2] + topPad &&
+      b[3] <= bestTop.bb[3] + topPad
+    ) {
+      const sLongM = Math.max(b[2] - b[0], b[3] - b[1]) * mPerPt;
+      const matchesArea = strokes[s].closed.some(
+        (lp) => lp.length >= 4 && polygonArea(lp) * mPerPt * mPerPt >= bestTop!.areaM2 * 0.72,
+      );
+      if (matchesArea || sLongM >= topLongM * 0.72) {
+        topStrokeSet.add(s);
+      }
+    }
+  }
+
+  // Partition remaining strokes without the table-top strokes
+  const rest = groupStrokeIds.filter((s) => !topStrokeSet.has(s));
   if (!rest.length) return null;
   const inRest = new Set(rest);
   const parent = new Map<number, number>(rest.map((s) => [s, s]));
@@ -628,8 +680,78 @@ export function findRectTableTops(
     arr.push(s);
   }
 
-  const tableParts: number[] = [bestTop.strokeId];
+  const tableParts: number[] = [...topStrokeSet];
   const chairParts: number[][] = [];
+  const cosA = Math.cos(bestTop.angle);
+  const sinA = Math.sin(bestTop.angle);
+
+  const bboxExtentM = (ids: number[]): number => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const s of ids) {
+      const b = strokes[s].bb;
+      if (b[0] < x0) x0 = b[0];
+      if (b[1] < y0) y0 = b[1];
+      if (b[2] > x1) x1 = b[2];
+      if (b[3] > y1) y1 = b[3];
+    }
+    return Math.max(x1 - x0, y1 - y0) * mPerPt;
+  };
+
+  const splitChairStrip = (stripIds: number[], axisCos: number, axisSin: number): number[][] => {
+    // Project each stroke onto the strip's longitudinal axis to find clean gaps between adjacent chairs
+    // without splitting a chair's backrest from its seat (which share the same longitudinal span).
+    const items = stripIds.map((s) => {
+      const b = strokes[s].bb;
+      const p0 = b[0] * axisCos + b[1] * axisSin;
+      const p1 = b[2] * axisCos + b[1] * axisSin;
+      const p2 = b[2] * axisCos + b[3] * axisSin;
+      const p3 = b[0] * axisCos + b[3] * axisSin;
+      const u0 = Math.min(p0, p1, p2, p3);
+      const u1 = Math.max(p0, p1, p2, p3);
+      return { s, u0, u1, um: (u0 + u1) / 2 };
+    }).sort((a, b) => a.u0 - b.u0);
+
+    const gapPt = 0.015 / mPerPt;
+    const chunks: { u0: number; u1: number; items: typeof items }[] = [];
+    for (const it of items) {
+      const last = chunks[chunks.length - 1];
+      if (last && it.u0 <= last.u1 + gapPt) {
+        if (it.u1 > last.u1) last.u1 = it.u1;
+        last.items.push(it);
+      } else {
+        chunks.push({ u0: it.u0, u1: it.u1, items: [it] });
+      }
+    }
+
+    const out: number[][] = [];
+    for (const ch of chunks) {
+      const spanM = (ch.u1 - ch.u0) * mPerPt;
+      if (spanM >= 0.30 && spanM <= 0.95) {
+        const ids = ch.items.map((it) => it.s);
+        const ext = bboxExtentM(ids);
+        if (ext >= 0.30 && ext <= 0.98) out.push(ids);
+      } else if (spanM >= 1.15) {
+        // Zero-gap touching chairs in a continuous boardroom/banquet row: slice by ~0.68 m chair pitch
+        const k = Math.max(2, Math.round(spanM / 0.68));
+        const bins: number[][] = Array.from({ length: k }, () => []);
+        const denom = Math.max(1e-6, ch.u1 - ch.u0);
+        for (const it of ch.items) {
+          const idx = Math.min(k - 1, Math.max(0, Math.floor(((it.um - ch.u0) / denom) * k)));
+          bins[idx].push(it.s);
+        }
+        for (const bin of bins) {
+          if (!bin.length) continue;
+          const ext = bboxExtentM(bin);
+          if (ext >= 0.30 && ext <= 0.98) out.push(bin);
+        }
+      }
+    }
+    return out;
+  };
+
   for (const ids of comps.values()) {
     let x0 = Infinity;
     let y0 = Infinity;
@@ -649,12 +771,54 @@ export function findRectTableTops(
       tableParts.push(...ids);
     } else if (extM >= 0.32 && extM <= 0.95) {
       chairParts.push(ids);
+    } else if (extM > 0.95 && ids.length >= 4) {
+      // Check whether this large adjacent component is a merged row of shoulder-to-shoulder chairs
+      // running alongside the long or short edge of the table top.
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const s of ids) {
+        const b = strokes[s].bb;
+        for (const [px, py] of [
+          [b[0], b[1]],
+          [b[2], b[1]],
+          [b[2], b[3]],
+          [b[0], b[3]],
+        ]) {
+          const dx = px - bestTop.center.x;
+          const dy = py - bestTop.center.y;
+          const u = dx * cosA + dy * sinA;
+          const v = -dx * sinA + dy * cosA;
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+        }
+      }
+      const uSpanM = (maxU - minU) * mPerPt;
+      const vSpanM = (maxV - minV) * mPerPt;
+      let split: number[][] = [];
+      if (uSpanM >= 1.15 && vSpanM <= 1.15) {
+        split = splitChairStrip(ids, cosA, sinA);
+      } else if (vSpanM >= 1.15 && uSpanM <= 1.15) {
+        split = splitChairStrip(ids, -sinA, cosA);
+      }
+      if (split.length >= 2) {
+        chairParts.push(...split);
+      } else {
+        tableParts.push(...ids);
+      }
     } else {
       tableParts.push(...ids);
     }
   }
 
-  return chairParts.length >= 1 ? { tableParts, chairParts } : null;
+  const tablePoly =
+    bestTop.poly.length >= 4 && dist(bestTop.poly[0], bestTop.poly[bestTop.poly.length - 1]) <= 0.1
+      ? bestTop.poly.slice(0, -1)
+      : bestTop.poly;
+  return chairParts.length >= 1 ? { tableParts, chairParts, tablePoly } : null;
 }
 
 // ── 3. Internal sub-part extraction ─────────────────────────────────────────
@@ -886,7 +1050,7 @@ const ROOM_PATTERNS: [Exclude<RoomContext, null>, RegExp][] = [
   // Commercial kitchens are named by their stations; they come before the home kitchen
   ['commercial-kitchen', /\b((?:commercial|main|hot|cold|central|production|hotel|restaurant|banquet)\s*kitchen|prep(?:aration)?\s*(?:area|room|kitchen|station)|scullery|(?:dish|pot)\s*wash(?:ing)?(?:\s*area)?|bakery|pastry|butcher(?:y)?|cold\s*(?:room|store)|walk[\s-]*in\s*(?:chiller|freezer|cooler)|back\s*of\s*house|\bboh\b|servery|f\s*&\s*b\s*(?:store|prep)|(?:veg(?:etable)?|meat|fish|poultry|seafood|salad|dessert)\s*prep(?:aration)?|garde[\s-]*manger|chapat(?:i|ti)|oven\s*room|pan\s*wash(?:ing)?)\b/i],
   ['kitchen', /\b(kitchen|pantry|tea\s*point|kitchenette|break\s*room)\b/i],
-  ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|bar|mess(?:\s*hall)?)\b/i],
+  ['dining', /\b(dining|restaurant|cafe|caf\u00e9|cafeteria|canteen|bistro|food\s*court|coffee\s*shop|refreshment\s*(?:area|zone|point|bar)?|bar|mess(?:\s*hall)?)\b/i],
   ['bedroom', /\b(bed\s*room|master\s*bed|guest\s*room|suite\s*\d*|dorm(?:itory)?|dressing|walk[\s-]*in\s*robe|\bwir\b|bed\s*(?:unit|space|sitter)|\d+\s*-?\s*bed(?:ded)?\s*(?:room|unit|dorm(?:itory)?|space|ward)|bunk\s*room|sleeping\s*(?:room|quarters|area))\b/i],
   ['meeting', /\b(meeting|board\s*room|conference|huddle|seminar)\b/i],
   ['retail', /\b(duty[\s-]*free|boutique|retail|kiosk|merchandise|souvenir|concession|perfume|cosmetic)\b/i],
@@ -902,36 +1066,134 @@ export function roomOfLabel(text: string): RoomContext {
   return null;
 }
 
+const SPECIALIZED_ZONE_RE = /\b(printer\s*area|copy\s*room|print\s*room|lan\s*room|server\s*room|it\s*room|mdf|idf|comms\s*room|document\s*room|archive\s*room|refreshment\s*area)\b/i;
+
+function segsIntersectLocal(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  const o = (p: Vec2, q: Vec2, r: Vec2) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = o(c, d, a);
+  const d2 = o(c, d, b);
+  const d3 = o(a, b, c);
+  const d4 = o(a, b, d);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function makeRoomWallBlocker(
+  walls: readonly { a: Vec2; b: Vec2; t?: number }[] | undefined,
+  mPerPt: number,
+): ((a: Vec2, b: Vec2) => boolean) | null {
+  if (!walls || !walls.length) return null;
+  const minLenPt = 0.35 / mPerPt;
+  const clearPt = 0.08 / mPerPt;
+  const clear2 = clearPt * clearPt;
+  const blockers = walls
+    .filter((w) => {
+      const lenPt = dist(w.a, w.b);
+      if (lenPt < minLenPt) return false;
+      // Do not treat short thin cubicle divider panels (<= 7 cm thick and < 3.6 m long)
+      // as full-height room walls so open-plan workstations still see their room label.
+      const lenM = lenPt * mPerPt;
+      const thickM = typeof w.t === 'number' && w.t > 0 ? w.t * mPerPt : 0.15;
+      if (thickM <= 0.07 && lenM < 3.6) return false;
+      return true;
+    })
+    .map((w) => ({
+      a: w.a,
+      b: w.b,
+      x0: Math.min(w.a.x, w.b.x),
+      y0: Math.min(w.a.y, w.b.y),
+      x1: Math.max(w.a.x, w.b.x),
+      y1: Math.max(w.a.y, w.b.y),
+    }));
+  if (!blockers.length) return null;
+  return (a: Vec2, b: Vec2): boolean => {
+    const sx0 = Math.min(a.x, b.x);
+    const sx1 = Math.max(a.x, b.x);
+    const sy0 = Math.min(a.y, b.y);
+    const sy1 = Math.max(a.y, b.y);
+    for (const w of blockers) {
+      if (w.x1 < sx0 || w.x0 > sx1 || w.y1 < sy0 || w.y0 > sy1) continue;
+      if (!segsIntersectLocal(a, b, w.a, w.b)) continue;
+      if (segDist2(a, w.a, w.b) > clear2 && segDist2(b, w.a, w.b) > clear2) return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * Nearest unobstructed specialized office/service zone label (e.g. "PRINTER AREA-1", "LAN ROOM",
+ * "DOCUMENT ROOM") within `reachM` so downstream catalog matching recognizes exact functional zones.
+ */
+export function inferSpecializedZoneLabel(
+  center: Vec2,
+  texts: readonly SymbolTextItem[],
+  mPerPt: number,
+  walls?: readonly { a: Vec2; b: Vec2; t?: number }[],
+  reachM = 2.8,
+): string | undefined {
+  const maxDistPt = reachM / mPerPt;
+  const crosses = makeRoomWallBlocker(walls, mPerPt);
+  let bestDist = Infinity;
+  let bestText: string | undefined;
+  for (const t of texts) {
+    if (!SPECIALIZED_ZONE_RE.test(t.text)) continue;
+    const tc = { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+    const d = dist(center, tc);
+    if (d > maxDistPt || d >= bestDist) continue;
+    if (crosses && crosses(center, tc)) continue;
+    bestDist = d;
+    bestText = t.text;
+  }
+  return bestText;
+}
+
 export function inferRoomContext(
   center: Vec2,
   texts: readonly SymbolTextItem[],
   mPerPt: number,
-  /** How far a room's name may be. 4 m when names are taken through walls; larger when the
-   *  caller has already kept only the names inside the piece's own room. */
+  /** How far a room's name may be. 4 m when names are taken through walls; extended to
+   *  7.5 m along unobstructed line-of-sight when `walls` are provided. */
   reachM = 4.0,
+  walls?: readonly { a: Vec2; b: Vec2; t?: number }[],
 ): RoomContext {
   const maxDistPt = reachM / mPerPt;
+  const openReachPt = Math.max(maxDistPt, 7.5 / mPerPt);
   const retailDistPt = 8.0 / mPerPt;
-  let bestDist = Infinity;
-  let bestRoom: RoomContext = null;
+  const crosses = makeRoomWallBlocker(walls, mPerPt);
+
+  let bestOpenDist = Infinity;
+  let bestOpenRoom: RoomContext = null;
+  let bestAnyDist = Infinity;
+  let bestAnyRoom: RoomContext = null;
   let dutyDist = Infinity;
   let freeOrShopDist = Infinity;
+
   for (const t of texts) {
     const tc = { x: t.x + t.w / 2, y: t.y + t.h / 2 };
     const d = dist(center, tc);
-    if (d <= retailDistPt) {
+    const blocked = crosses ? crosses(center, tc) : false;
+    if (d <= retailDistPt && !blocked) {
       if (/\bduty\b/i.test(t.text) && d < dutyDist) dutyDist = d;
       if (/\b(free|shop|boutique|retail)\b/i.test(t.text) && d < freeOrShopDist) freeOrShopDist = d;
     }
-    if (d > maxDistPt) continue;
-    for (const [room, re] of ROOM_PATTERNS) {
-      if (re.test(t.text) && d < bestDist) {
-        bestDist = d;
-        bestRoom = room;
-        break;
+    if (d > (crosses ? openReachPt : maxDistPt)) continue;
+    const room = roomOfLabel(t.text);
+    if (!room) continue;
+    if (crosses) {
+      if (!blocked && d < bestOpenDist) {
+        bestOpenDist = d;
+        bestOpenRoom = room;
       }
+      if (d <= maxDistPt && d < bestAnyDist) {
+        bestAnyDist = d;
+        bestAnyRoom = room;
+      }
+    } else if (d <= maxDistPt && d < bestAnyDist) {
+      bestAnyDist = d;
+      bestAnyRoom = room;
     }
   }
+  const bestRoom = bestOpenRoom ?? bestAnyRoom;
+  const bestDist = bestOpenRoom ? bestOpenDist : bestAnyDist;
   // Duty-Free rotundas often split "DUTY" / "FREE" / "SHOP" across stacked text lines up to ~8 m wide.
   const combinedRetailDist = Math.max(dutyDist, freeOrShopDist);
   if (combinedRetailDist < retailDistPt && (!bestRoom || combinedRetailDist <= bestDist * 2.2)) {
@@ -989,9 +1251,9 @@ export function classifySymbol(input: ClassifyInput): ClassifySymbolResult | nul
   // (it used to become a meeting table, and was given a full-size table model).
   if (res.kind === 'table' && input.room === 'meeting' && input.widthM <= 0.8 && input.depthM <= 0.8
     && (input.shape !== 'round' || input.widthM <= 0.72) && !input.hasSplitChairs) {
-    return nameByRoom({ kind: 'seat', subtype: 'chair', heightM: 0.45, confidence: 0.7, customModel: false }, input.room);
+    return nameByRoom({ kind: 'seat', subtype: 'chair', heightM: 0.45, confidence: 0.7, customModel: false }, input.room, input.widthM, input.depthM);
   }
-  return nameByRoom(res, input.room ?? null);
+  return nameByRoom(res, input.room ?? null, input.widthM, input.depthM);
 }
 
 const FRIDGE_LABEL = /\b(fridge|refrigerat\w*|chiller|freezer|reach[\s-]*in|cold\s*(?:room|store)|blast\s*chiller|ice\s*maker)\b/i;
@@ -1047,9 +1309,14 @@ function classifyByRoom(input: ClassifyInput): ClassifySymbolResult | null | und
   }
 
   if (room === 'office' && family === 'furniture' && !wasSplitFromTable && !isTableTop) {
-    // a bench of desks back to back
-    if (shape === 'rect' && w > 2.2 && w <= 7.2 && d >= 1.2 && d <= 1.9 && busy < 2.4) {
-      return { kind: 'desk', subtype: 'workstation', heightM: 0.75, confidence: 0.76, customModel: true };
+    // a bench of desks back to back (rect, L-shape, or free outline)
+    if ((shape === 'rect' || shape === 'l-shape' || shape === 'free') && w > 2.2 && w <= 7.2 && d >= 1.2 && d <= 1.9 && busy < 2.4) {
+      return { kind: 'desk', subtype: 'workstation', heightM: 0.75, confidence: 0.78, customModel: true };
+    }
+    // corner / L-shaped office cubicle bay (e.g., 1.4x1.4 to 1.9x1.9m)
+    if ((shape === 'l-shape' || shape === 'free' || shape === 'rect') && w >= 1.35 && w <= 2.05 && d >= 1.35 && d <= 2.05 && busy < 2.4
+      && input.baseKind !== 'seat' && input.baseKind !== 'sofa' && input.baseKind !== 'storage') {
+      return { kind: 'desk', subtype: 'workstation', heightM: 0.75, confidence: 0.78, customModel: false };
     }
     if ((shape === 'rect' || shape === 'l-shape') && w >= 1.0 && w <= 2.2 && d >= 0.55 && d <= (shape === 'l-shape' ? 2.0 : 1.0) && busy < 2.2
       && input.baseKind !== 'seat' && input.baseKind !== 'sofa' && input.baseKind !== 'storage') {
@@ -1064,10 +1331,10 @@ function classifyByRoom(input: ClassifyInput): ClassifySymbolResult | null | und
 }
 
 /** What a piece is called where it stands. */
-function nameByRoom(res: ClassifySymbolResult, room: RoomContext): ClassifySymbolResult {
+function nameByRoom(res: ClassifySymbolResult, room: RoomContext, wM = 0, dM = 0): ClassifySymbolResult {
   // a desk-sized top in a dining room is a dining table
   if (room === 'dining' && res.kind === 'desk' && res.subtype === 'desk') return { ...res, kind: 'table', subtype: 'dining-table', heightM: 0.74 };
-  if (res.kind === 'seat' && res.subtype === 'chair') {
+  if (res.kind === 'seat' && (res.subtype === 'chair' || (res.subtype === 'armchair' && wM <= 0.88 && dM <= 0.88))) {
     if (room === 'office') return { ...res, subtype: 'task-chair' };
     if (room === 'dining' || room === 'kitchen' || room === 'meeting') return { ...res, subtype: 'dining-chair' };
   }
@@ -1129,7 +1396,7 @@ function classifySymbolBase(input: {
   if (label && WALL_ART_LABEL.test(label) && w >= 0.45 && w <= 4.5 && d <= 0.35) {
     return { kind: 'screen', subtype: 'wall-art', heightM: 1.2, confidence: 0.9, customModel: true };
   }
-  if (label && SCREEN_LABEL.test(label) && !SLAT_SCREEN_LABEL.test(label) && family === 'furniture') {
+  if (label && SCREEN_LABEL.test(label) && !SLAT_SCREEN_LABEL.test(label) && family === 'furniture' && d <= 0.35 && shape !== 'round') {
     return { kind: 'screen', subtype: 'screen', heightM: 0.7, confidence: 0.9, customModel: false };
   }
 
@@ -1359,9 +1626,15 @@ function classifySymbolBase(input: {
     return { kind: 'side-table', subtype: 'side-table', heightM: 0.5, confidence: 0.64, customModel: false };
   }
   if (baseKind === 'desk') {
-    const isReception = w > 2.4 || room === 'reception';
+    if (room === 'meeting' && w >= 1.6) {
+      return { kind: 'table', subtype: 'meeting-table', heightM: 0.74, confidence: 0.82, customModel: w > 2.4 || isCustomBase };
+    }
+    if (room === 'office' && (w > 2.2 || (w >= 1.35 && d >= 1.35 && w <= 2.1))) {
+      return { kind: 'desk', subtype: 'workstation', heightM: 0.75, confidence: 0.78, customModel: w > 2.2 };
+    }
+    const isReception = (w > 2.4 && room !== 'office' && room !== 'meeting') || room === 'reception';
     const sub: FurnitureSubtype = isReception ? 'reception-counter' : 'desk';
-    return { kind: 'desk', subtype: sub, heightM: w > 2.4 ? 1.05 : 0.75, confidence: isReception || room === 'office' ? 0.76 : 0.62, customModel: isReception || isCustomBase };
+    return { kind: 'desk', subtype: sub, heightM: isReception ? 1.05 : 0.75, confidence: isReception || room === 'office' ? 0.76 : 0.62, customModel: isReception || isCustomBase };
   }
   if (baseKind === 'table') {
     const sub: FurnitureSubtype =

@@ -39,6 +39,7 @@ import {
   extractSymbolSubParts,
   findRectTableTops,
   inferRoomContext,
+  inferSpecializedZoneLabel,
   type FurnitureSubtype,
   type PieceSubPart,
   type RoomContext,
@@ -55,7 +56,7 @@ import {
   type SymbolVerdict,
 } from './furniture-symbol-reader';
 import { SYMBOL_MODEL } from './furniture-symbol-model';
-import { readSpaceFurniture } from './furniture-spaces';
+import { readSpaceFurniture, type ReadSpace } from './furniture-spaces';
 import { cupboardFixes, cupboardsWithDoors } from './furniture-cupboards';
 import { basinsTakenForWcs } from './furniture-sanitary';
 
@@ -187,6 +188,8 @@ export interface FurnitureResult {
   types: FurnitureType[];
   /** Extracted overhead canopies, rotunda rings & feature ceiling/floor zones. */
   zones?: ArchitecturalZone[];
+  /** Named architectural room regions detected by space-first reading (used for AI empty-room recovery). */
+  spaces?: ReadSpace[];
   /** Furniture-type layers found in the drawing. */
   layers: string[];
   diagnostics: {
@@ -436,9 +439,15 @@ function flatten(v: MuVector, curveSteps = 8): { lines: Vec2[][]; curves: { p0: 
   let cur: Vec2[] = [];
   let first: Vec2 | null = null;
   let last: Vec2 | null = null;
+  const pushOpen = () => {
+    if (cur.length >= 4 && first && last && dist(first, last) <= 0.05) {
+      closed.push(cur);
+    }
+    if (cur.length > 1) lines.push(cur);
+  };
   for (const c of v.commands as Array<Record<string, any>>) {
     if (c.op === 'M') {
-      if (cur.length > 1) lines.push(cur);
+      pushOpen();
       first = last = { x: c.x, y: c.y };
       cur = [first];
     } else if (c.op === 'L') {
@@ -457,7 +466,7 @@ function flatten(v: MuVector, curveSteps = 8): { lines: Vec2[][]; curves: { p0: 
       last = first;
     }
   }
-  if (cur.length > 1) lines.push(cur);
+  pushOpen();
   return { lines, curves, closed };
 }
 
@@ -890,8 +899,9 @@ export function detectFurniture(
           const wM = box.w * mPerPt;
           const dM = box.d * mPerPt;
           const isBedSized = wM <= 2.35 && dM <= 2.25;
-          const isTableSized = dM <= 2.15 && wM <= 6.0;
-          if (areaM2 >= 6.0 || (!isBedSized && !isTableSized)) zoneStrokes.add(s);
+          const isTableSized = dM <= 2.15 && wM <= 9.5;
+          const isBoardroomTable = dM <= 2.15 && wM >= 2.4 && wM <= 9.5 && wM / Math.max(dM, 0.1) >= 2.0;
+          if ((areaM2 >= 6.0 && !isBoardroomTable) || (!isBedSized && !isTableSized)) zoneStrokes.add(s);
         }
       }
     }
@@ -1083,6 +1093,7 @@ export function detectFurniture(
   let splitSets = 0;
   const pieces: number[][] = [];
   const splitTopSet = new Set<number[]>();
+  const splitTopPoly = new Map<number[], Vec2[]>();
   const splitChairSet = new Set<number[]>();
   const topsByStroke = new Map<number, number>();
   tableTops.forEach((t, i) => t.strokes.forEach((s) => topsByStroke.set(s, i)));
@@ -1093,6 +1104,7 @@ export function detectFurniture(
       if (rectSplit) {
         splitSets++;
         splitTopSet.add(rectSplit.tableParts);
+        splitTopPoly.set(rectSplit.tableParts, rectSplit.tablePoly);
         for (const ch of rectSplit.chairParts) splitChairSet.add(ch);
         pieces.push(rectSplit.tableParts, ...rectSplit.chairParts);
       } else {
@@ -1191,13 +1203,16 @@ export function detectFurniture(
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const s of ss) { x0 = Math.min(x0, s.bb[0]); y0 = Math.min(y0, s.bb[1]); x1 = Math.max(x1, s.bb[2]); y1 = Math.max(y1, s.bb[3]); }
     const extent = Math.max(x1 - x0, y1 - y0) * mPerPt;
-    if (extent < cfg.minPieceM || extent > cfg.maxPieceM) { dropped++; continue; }
+    if (extent < cfg.minPieceM || extent > (splitTopSet.has(ids) ? 9.5 : cfg.maxPieceM)) { dropped++; continue; }
     // A table top (often trimmed where chairs are drawn over it) is its own circle.
     const idSet = new Set(ids);
     const top = tableTops.find((t) => t.strokes.length && t.strokes.every((s) => idSet.has(s)) && Math.max(x1 - x0, y1 - y0) <= t.r * 2 * 1.15);
+    const rectTopPoly = splitTopPoly.get(ids);
     const fp = top
       ? { outline: Array.from({ length: 40 }, (_, k) => ({ x: top.c.x + top.r * Math.cos((k / 40) * 2 * Math.PI), y: top.c.y + top.r * Math.sin((k / 40) * 2 * Math.PI) })), areaPt2: Math.PI * top.r * top.r }
-      : traceFootprint(ss, res, holeMax, pt(2.15), closers.length ? closersNear(x0, y0, x1, y1) : []);
+      : rectTopPoly
+        ? { outline: rectTopPoly, areaPt2: polygonArea(rectTopPoly) }
+        : traceFootprint(ss, res, holeMax, pt(2.15), closers.length ? closersNear(x0, y0, x1, y1) : []);
     if (!fp) { dropped++; continue; }
     let perim = 0;
     for (let i = 0; i < fp.outline.length; i++) perim += dist(fp.outline[i], fp.outline[(i + 1) % fp.outline.length]);
@@ -1284,9 +1299,15 @@ export function detectFurniture(
             : solidity < 0.75 ? 'curved'
               : 'free';
     const center = polygonCentroid(ol);
-    const label = texts
-      .filter((t) => dist({ x: t.x + t.w / 2, y: t.y + t.h / 2 }, center) * mPerPt <= Math.max(cfg.labelM, widthM / 2 + 0.3))
-      .sort((p, q) => dist({ x: p.x + p.w / 2, y: p.y + p.h / 2 }, center) - dist({ x: q.x + q.w / 2, y: q.y + q.h / 2 }, center))[0]?.text;
+    const labelReachM = Math.max(cfg.labelM, widthM / 2 + 0.3);
+    const nearLabels = texts
+      .filter((t) => dist({ x: t.x + t.w / 2, y: t.y + t.h / 2 }, center) * mPerPt <= labelReachM)
+      .sort((p, q) => dist({ x: p.x + p.w / 2, y: p.y + p.h / 2 }, center) - dist({ x: q.x + q.w / 2, y: q.y + q.h / 2 }, center));
+    // Prefer text labels in the same room (no wall between piece center and text) so adjacent
+    // rooms like PRINTER AREA / DOCUMENT ROOM / PANTRY never bleed labels through solid partitions.
+    const sameRoomLabel = nearLabels.find((t) => !segCrossesWall(center, { x: t.x + t.w / 2, y: t.y + t.h / 2 }))?.text;
+    const zoneLabel = inferSpecializedZoneLabel(center, texts, mPerPt, input.walls);
+    const label = sameRoomLabel ?? zoneLabel ?? (rawWalls.length === 0 ? nearLabels[0]?.text : undefined);
     const busy = inkM / Math.max(perimM, 1e-6); // outline only ≈ 1–2; cushions, arms, seams > 2
     const bandM = (2 * areaM2) / Math.max(perimM, 1e-6); // thickness of a long band (curved sofas)
     const memberStrokes = m.ids.map((s) => strokes[s]);
@@ -1307,7 +1328,9 @@ export function detectFurniture(
       angle: box.angle,
       mPerPt,
     });
-    const room = inferRoomContext(center, scene && m.sourceMode === 'broad' ? textsInRoom(center) : texts, mPerPt);
+    const room = scene && m.sourceMode === 'broad'
+      ? inferRoomContext(center, textsInRoom(center), mPerPt, 7.5)
+      : inferRoomContext(center, texts, mPerPt, 4.0, input.walls);
     // Reject merged blobs whose footprint spans across multiple walls (e.g. adjoining toilet stalls).
     if (widthM > 1.4 && distinctWallsCrossed([[...ol, ol[0]]]) >= 2) {
       dropped++;
@@ -1466,11 +1489,14 @@ export function detectFurniture(
     const cid = clusters[i].clusterId;
     const best = clusterBest.get(cid);
     if (best && best !== p && (best.confidence ?? 0) >= 0.8 && (p.confidence ?? 0) < (best.confidence ?? 0)) {
-      p.kind = best.kind;
-      p.subtype = best.subtype;
-      p.heightM = best.heightM;
-      p.confidence = best.confidence;
-      p.customModel = best.customModel;
+      const sameKindDiffRoom = best.kind === p.kind && !!p.subtype && !!p.room && !!best.room && p.room !== best.room;
+      if (!sameKindDiffRoom) {
+        p.kind = best.kind;
+        p.subtype = best.subtype;
+        p.heightM = best.heightM;
+        p.confidence = best.confidence;
+        p.customModel = best.customModel;
+      }
     }
     if (p.sourceMode === 'broad' && !scene && !acceptBroadCandidate({ confidence: p.confidence ?? 0, clusterCount: p.clusterCount ?? 1, label: p.label })) {
       dropped++;
@@ -1528,6 +1554,7 @@ export function detectFurniture(
   // task chairs in a workspace, a table with chairs in a meeting room, a counter along a
   // kitchen's wall — where the readers above missed it, and names the arrangement corrects.
   let spaceDiag: FurnitureResult['diagnostics']['spaces'];
+  let detectedSpaces: ReadSpace[] | undefined;
   if (mode === 'auto' && input.spaces !== false && readable && texts.length) {
     try {
       const read = readSpaceFurniture({
@@ -1540,6 +1567,7 @@ export function detectFurniture(
         skipLayer: (layer) => NOT_FURNITURE_LAYER_RE.test(layer),
         existing: out.map((p, i) => ({ kind: p.kind, subtype: p.subtype, outline: p.outline, center: p.center, widthM: p.widthM, depthM: p.depthM, broad: p.sourceMode === 'broad' && !settled.has(i), vectorIds: p.vectorIds, ...(settled.has(i) ? { settled: true } : {}) })),
       });
+      if (read.spaces.length) detectedSpaces = read.spaces;
       for (const f of read.fixes) {
         const p = out[f.index];
         if (!p) continue;
@@ -1597,13 +1625,98 @@ export function detectFurniture(
     p.customModel = true;
   }
 
-  // A piece drawn exactly like a labelled screen (same layer and size) is a screen too.
+  // A piece drawn exactly like a labelled thin screen (same layer and size) is a screen too.
   for (const p of out) {
-    if (p.kind === 'screen' || p.family !== 'furniture') continue;
-    if (out.some((q) => q.kind === 'screen' && q.label && q.layer === p.layer && Math.abs(q.widthM - p.widthM) <= 0.03 && Math.abs(q.depthM - p.depthM) <= 0.03)) {
+    if (p.kind === 'screen' || p.family !== 'furniture' || p.depthM > 0.35 || p.shape === 'round') continue;
+    if (out.some((q) => q.kind === 'screen' && q.label && q.depthM <= 0.35 && q.shape !== 'round' && q.layer === p.layer && Math.abs(q.widthM - p.widthM) <= 0.03 && Math.abs(q.depthM - p.depthM) <= 0.03)) {
       p.kind = 'screen';
       p.subtype = 'screen';
       p.heightM = KIND_HEIGHT.screen;
+    }
+  }
+
+  // 5d. Office workstation cubicles, desktop monitors, task chairs, printer areas & pantry counters.
+  //     1) Promote square/L-shaped cubicle desks (1.35..2.05m) & numbered cubicle clusters (2.4..4.2 x 1.25..1.9m)
+  //        to `desk/workstation` so modular tiling / corner L-desk models fit cleanly without sofa misreads.
+  const isCubicleNum = (lbl?: string) => !!lbl && /^\s*0?\d{1,2}\s*$/.test(lbl);
+  for (const p of out) {
+    if (p.label && /\bPRINTER\s*AREA\b/i.test(p.label) && Math.max(p.widthM, p.depthM) <= 1.45 && p.kind !== 'joinery') {
+      p.kind = 'equipment';
+      p.subtype = 'equipment';
+      p.label = `Office Printer (${p.label.trim()})`;
+      p.heightM = 0.78;
+      p.customModel = false;
+      continue;
+    }
+    if (p.room === 'kitchen' && p.kind === 'sofa' && p.widthM >= 1.5 && p.depthM >= 0.45 && p.depthM <= 0.85) {
+      p.kind = 'joinery';
+      p.subtype = 'kitchen-counter';
+      p.heightM = 0.9;
+      p.customModel = true;
+      continue;
+    }
+    if (p.kind === 'desk' && p.subtype !== 'reception-counter' && p.subtype !== 'retail-kiosk') {
+      if ((p.widthM >= 1.35 && p.widthM <= 2.05 && p.depthM >= 1.35 && p.depthM <= 2.05) || (p.room === 'office' && p.widthM > 2.2)) {
+        p.subtype = 'workstation';
+        if (!p.room) p.room = 'office';
+        p.heightM = 0.75;
+      }
+    } else if (
+      p.kind === 'sofa' &&
+      p.widthM >= 2.4 &&
+      p.widthM <= 4.2 &&
+      p.depthM >= 1.25 &&
+      p.depthM <= 1.9 &&
+      (p.room === 'office' || p.room === 'storage' || isCubicleNum(p.label))
+    ) {
+      p.kind = 'desk';
+      p.subtype = 'workstation';
+      p.room = 'office';
+      p.heightM = 0.75;
+      p.customModel = true;
+    } else if (
+      p.room === 'office' &&
+      p.kind === 'table' &&
+      p.shape === 'round' &&
+      p.widthM <= 0.66 &&
+      p.depthM <= 0.66
+    ) {
+      // Round 0.60-0.65m symbols inside single offices are swivel office chairs / visitor chairs, not dining tables
+      p.kind = 'seat';
+      p.subtype = 'task-chair';
+      p.heightM = 0.45;
+    }
+  }
+
+  //     2) Separate desktop monitor/keyboard consoles drawn INSIDE workstation desks (0.65..0.92 x 0.28..0.46m)
+  //        from real swivel task chairs sitting behind desks, and convert desk-adjacent office seats to task-chair.
+  const deskPieces = out.filter((p) => p.kind === 'desk' && p.subtype !== 'reception-counter' && p.subtype !== 'retail-kiosk');
+  for (const p of out) {
+    if (p.kind !== 'seat') continue;
+    const w = Math.max(p.widthM, p.depthM);
+    const d = Math.min(p.widthM, p.depthM);
+    const nearDesk = deskPieces
+      .map((dk) => ({ dk, distM: dist(dk.center, p.center) * mPerPt }))
+      .sort((a, b) => a.distM - b.distM)[0];
+    if (!nearDesk || nearDesk.distM > Math.max(nearDesk.dk.widthM, nearDesk.dk.depthM) * 0.65 + 0.55) continue;
+    if (
+      w >= 0.65 &&
+      w <= 0.92 &&
+      d >= 0.28 &&
+      d <= 0.46 &&
+      w / Math.max(d, 0.01) >= 1.65 &&
+      nearDesk.distM <= Math.max(nearDesk.dk.widthM, nearDesk.dk.depthM) * 0.68
+    ) {
+      p.kind = 'equipment';
+      p.subtype = 'equipment';
+      p.label = 'Desktop monitor & keyboard';
+      p.heightM = 0.42;
+      p.customModel = false;
+      continue;
+    }
+    if ((p.subtype === 'armchair' || p.subtype === 'chair') && w <= 0.88 && d <= 0.88) {
+      p.subtype = 'task-chair';
+      if (!p.room) p.room = 'office';
     }
   }
 
@@ -1794,6 +1907,7 @@ export function detectFurniture(
     pieces: out,
     types,
     ...(zones.length ? { zones } : {}),
+    ...(detectedSpaces?.length ? { spaces: detectedSpaces } : {}),
     layers: [...layers],
     diagnostics: {
       strokes: n,

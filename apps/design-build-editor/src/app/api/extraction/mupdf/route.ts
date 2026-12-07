@@ -402,7 +402,7 @@ function buildClaimedVectorIds(
  */
 type FurnitureLib = Pick<
   MupdfLib,
-  'detectFurniture' | 'furnitureTextsFromStructuredText' | 'documentFrameFromPure' | 'pickCheckCandidates' | 'checkCropRect' | 'furnitureCheckPrompt' | 'parseFurnitureCheck' | 'applyFurnitureCheck' | 'combineCheckVerdicts'
+  'detectFurniture' | 'furnitureTextsFromStructuredText' | 'documentFrameFromPure' | 'pickCheckCandidates' | 'checkCropRect' | 'furnitureCheckPrompt' | 'parseFurnitureCheck' | 'applyFurnitureCheck' | 'combineCheckVerdicts' | 'groupFurnitureTypes' | 'findEmptyInkedSpaces' | 'emptySpaceRecoveryPrompt' | 'parseEmptySpaceRecovery'
 >;
 
 /** The user's vision model for the AI furniture check (furniture-ai.ts), when asked for. */
@@ -563,13 +563,15 @@ async function furnitureFor(
     let found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[]; diagnostics: any } = read;
     // The readers' names checked by the user's vision model: renamed, removed or added pieces.
     let check: FurnitureCheckReport | undefined;
-    if (ai && (read.pieces.length || dropped.length)) {
+    if (ai && (read.pieces.length || dropped.length || read.spaces?.length)) {
       const checked = await checkFurnitureWithAi({
         lib,
         mupdf: ai.mupdf,
         page,
         found: read,
         dropped,
+        vectors,
+        claimedVectorIds,
         mPerPt: pureResult.scaleMmPerPt / 1000,
         runtime: ai.runtime,
         modelId: ai.modelId,
@@ -815,8 +817,8 @@ export async function POST(req: NextRequest) {
   try {
     const { extractPureWallResult, toExtractionResult, documentFrameFromPure, runWindowPipeline, runDoorPipeline, collectPageVectors, collectSegments, mupdf, PURE_WINDOW_DEFAULTS, PURE_DOOR_DEFAULTS, acceptedGeometryHash, acceptedEvidenceHash, buildDoorProductionManifest, extractColumnsFromCapturedGeometry, detectCurvedWalls, curvedWallPieces, curvedBandUnder, alongWalls, detectFurniture, furnitureTextsFromStructuredText, arcWalls, wallsNotWalls } = await import('design-build-extraction-mupdf');
     const curvedLib = { detectCurvedWalls, curvedWallPieces, curvedBandUnder, documentFrameFromPure, arcWalls };
-    const { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts } = await import('design-build-extraction-mupdf');
-    const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure, pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts };
+    const { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts, groupFurnitureTypes, findEmptyInkedSpaces, emptySpaceRecoveryPrompt, parseEmptySpaceRecovery } = await import('design-build-extraction-mupdf');
+    const furnitureLib = { detectFurniture, furnitureTextsFromStructuredText, documentFrameFromPure, pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts, groupFurnitureTypes, findEmptyInkedSpaces, emptySpaceRecoveryPrompt, parseEmptySpaceRecovery };
     // Furniture only when asked for (furnitureWanted); then the user's vision model checks
     // the furniture names when the request asks for that too.
     const readFurniture = furnitureWanted(req);

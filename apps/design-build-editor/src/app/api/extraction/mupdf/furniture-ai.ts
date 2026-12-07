@@ -9,12 +9,15 @@
  * readers' furniture as it was.
  */
 import type { AiModelRuntime } from 'design-build-extraction-ai';
-import type { BroadPieceRow, CheckChange, CheckView, FurniturePiece, FurnitureType } from 'design-build-extraction-mupdf';
+import type { BroadPieceRow, CheckChange, CheckView, FurniturePiece, FurnitureType, SpaceRegionLike } from 'design-build-extraction-mupdf';
 
 type CheckLib = Pick<
   typeof import('design-build-extraction-mupdf'),
   'pickCheckCandidates' | 'checkCropRect' | 'furnitureCheckPrompt' | 'parseFurnitureCheck' | 'applyFurnitureCheck' | 'combineCheckVerdicts'
->;
+> & Partial<Pick<
+  typeof import('design-build-extraction-mupdf'),
+  'groupFurnitureTypes' | 'findEmptyInkedSpaces' | 'emptySpaceRecoveryPrompt' | 'parseEmptySpaceRecovery'
+>>;
 type Mupdf = typeof import('mupdf');
 type Pt = { x: number; y: number };
 
@@ -160,6 +163,39 @@ export function renderCheckImage(mupdf: Mupdf, list: any, views: { rect: [number
 }
 
 /**
+ * Renders one room crop (aspect-preserving, max side `maxPx`) with darkened CAD linework
+ * and no red overlay, used by empty-space AI Vision recovery.
+ */
+function renderRoomCrop(mupdf: Mupdf, list: any, rect: [number, number, number, number], maxPx = 512): { png: Uint8Array; ink: number } {
+  const rw = Math.max(1e-3, rect[2] - rect[0]);
+  const rh = Math.max(1e-3, rect[3] - rect[1]);
+  const zoom = maxPx / Math.max(rw, rh);
+  const W = Math.max(32, Math.round(rw * zoom));
+  const H = Math.max(32, Math.round(rh * zoom));
+  const out = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, W, H], false);
+  out.clear(255);
+  const dev = new mupdf.DrawDevice(mupdf.Matrix.identity, out);
+  const m = mupdf.Matrix.concat(mupdf.Matrix.translate(-rect[0], -rect[1]), mupdf.Matrix.scale(zoom, zoom));
+  list.run(dev, m);
+  dev.close();
+  const stride = out.getStride();
+  const n = out.getNumberOfComponents();
+  const px = out.getPixels();
+  let inked = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const o = y * stride + x * n;
+      if (Math.min(px[o], px[o + 1], px[o + 2]) < 200) inked++;
+    }
+  }
+  darken(px, stride, n, W, H);
+  const png = new Uint8Array(out.asPNG());
+  dev.destroy?.();
+  out.destroy?.();
+  return { png, ink: inked / (W * H) };
+}
+
+/**
  * The readers' furniture with the model's names applied, and a report. `found` is the
  * furniture reader's result in page points; `dropped` the symbols it doubted (broad reading).
  */
@@ -167,8 +203,10 @@ export async function checkFurnitureWithAi(args: {
   lib: CheckLib;
   mupdf: Mupdf;
   page: any;
-  found: { pieces: FurniturePiece[]; types: FurnitureType[] };
+  found: { pieces: FurniturePiece[]; types: FurnitureType[]; spaces?: SpaceRegionLike[] };
   dropped: BroadPieceRow[];
+  vectors?: readonly { id: string; bounds: [number, number, number, number]; sourceRootId?: string }[];
+  claimedVectorIds?: ReadonlySet<string>;
   mPerPt: number;
   runtime: AiModelRuntime;
   modelId: string;
@@ -178,9 +216,86 @@ export async function checkFurnitureWithAi(args: {
 }): Promise<{ pieces: FurniturePiece[]; types: FurnitureType[]; check: FurnitureCheckReport }> {
   const { lib, mupdf, page, found, dropped, mPerPt, runtime, modelId } = args;
   const t0 = Date.now();
+  const timeoutMs = args.timeoutMs ?? FURNITURE_CHECK_TIMEOUT_MS;
   const report = (r: Partial<FurnitureCheckReport>): FurnitureCheckReport => ({ model: modelId, asked: 0, answered: 0, changes: [], ms: Date.now() - t0, ...r });
+
+  const runEmptySpaceRecovery = async (
+    currentPieces: FurniturePiece[],
+    currentTypes: FurnitureType[],
+    currentChanges: CheckChange[],
+  ): Promise<{ pieces: FurniturePiece[]; types: FurnitureType[]; changes: CheckChange[]; recoveredCount: number }> => {
+    const remainingMs = timeoutMs - (Date.now() - t0);
+    if (
+      !args.found.spaces?.length ||
+      !args.vectors?.length ||
+      remainingMs < 6000 ||
+      !lib.findEmptyInkedSpaces ||
+      !lib.emptySpaceRecoveryPrompt ||
+      !lib.parseEmptySpaceRecovery ||
+      !lib.groupFurnitureTypes
+    ) {
+      return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
+    }
+    try {
+      const emptySpaces = lib.findEmptyInkedSpaces(args.found.spaces, currentPieces, args.vectors, mPerPt, {
+        claimed: args.claimedVectorIds,
+      });
+      if (!emptySpaces.length) {
+        return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
+      }
+      const list = page.toDisplayList(false);
+      const crops = emptySpaces.map((sp) => ({ sp, ...renderRoomCrop(mupdf, list, sp.cropRect) }));
+      list.destroy?.();
+      const visible = crops.filter((c) => c.ink >= MIN_CROP_INK);
+      if (!visible.length) {
+        return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
+      }
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), Math.max(4000, remainingMs - 500));
+      try {
+        const spacesShown = visible.map((v) => v.sp);
+        const recAnswer = await runtime.generate({
+          prompt: lib.emptySpaceRecoveryPrompt(spacesShown, mPerPt),
+          images: visible.map((v) => ({
+            base64: Buffer.from(v.png).toString('base64'),
+            mimeType: 'image/png',
+            label: `${v.sp.id} (${v.sp.label}):`,
+          })),
+          modelId,
+          json: true,
+          signal: ac.signal,
+        });
+        const recovered = lib.parseEmptySpaceRecovery(recAnswer.text, spacesShown, mPerPt, currentPieces);
+        if (!recovered.length) {
+          return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
+        }
+        const nextPieces = [...currentPieces, ...recovered];
+        const nextTypes = lib.groupFurnitureTypes(nextPieces);
+        const nextChanges = [...currentChanges];
+        for (const sp of spacesShown) {
+          const count = recovered.filter((p) => p.label === sp.label).length;
+          if (count > 0) {
+            nextChanges.push({ id: sp.id, action: 'added', to: `${sp.room}-recovery`, count, confidence: 0.85 });
+          }
+        }
+        return { pieces: nextPieces, types: nextTypes, changes: nextChanges, recoveredCount: recovered.length };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (re) {
+      console.warn('[MuPdfRoute] empty-space recovery skipped:', re instanceof Error ? re.message : re);
+      return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
+    }
+  };
+
   let cands = lib.pickCheckCandidates(found.pieces, dropped);
-  if (!cands.length) return { ...found, check: report({ skipped: 'nothing to ask' }) };
+  if (!cands.length) {
+    const rec = await runEmptySpaceRecovery(found.pieces, found.types, []);
+    if (rec.recoveredCount > 0) {
+      return { pieces: rec.pieces, types: rec.types, check: report({ asked: rec.changes.length, answered: rec.changes.length, changes: rec.changes }) };
+    }
+    return { ...found, check: report({ skipped: 'nothing to ask' }) };
+  }
   let images: { id: string; png: Uint8Array; ink: number }[];
   try {
     const list = page.toDisplayList(false);
@@ -196,8 +311,13 @@ export async function checkFurnitureWithAi(args: {
   args.onImages?.(images);
   const shown = new Set(images.filter((im) => im.ink >= MIN_CROP_INK).map((im) => im.id));
   cands = cands.filter((c) => shown.has(c.id));
-  if (!cands.length) return { ...found, check: report({ skipped: 'nothing to ask' }) };
-  const timeoutMs = args.timeoutMs ?? FURNITURE_CHECK_TIMEOUT_MS;
+  if (!cands.length) {
+    const rec = await runEmptySpaceRecovery(found.pieces, found.types, []);
+    if (rec.recoveredCount > 0) {
+      return { pieces: rec.pieces, types: rec.types, check: report({ asked: rec.changes.length, answered: rec.changes.length, changes: rec.changes }) };
+    }
+    return { ...found, check: report({ skipped: 'nothing to ask' }) };
+  }
   const pngOf = new Map(images.map((im) => [im.id, im.png]));
   // One request per group of questions, all at once: a large sheet is answered in about
   // the time of a small one, and a group that fails costs only its own answers.
@@ -258,6 +378,11 @@ export async function checkFurnitureWithAi(args: {
     return { ...found, check: report({ asked: cands.length, skipped: problem, ...(refused ? { refused } : {}) }) };
   }
   const out = lib.applyFurnitureCheck(found.pieces, cands, verdicts, mPerPt);
+  const rec = await runEmptySpaceRecovery(out.pieces, out.types, out.changes);
+  const finalPieces = rec.pieces;
+  const finalTypes = rec.types;
+  const finalChanges = rec.changes;
+
   const said = new Map(verdicts.map((v) => [v.id, v]));
   const a = new Map(withGuess.map((v) => [v.id, v.label]));
   const b = new Map(blind.map((v) => [v.id, v.label]));
@@ -274,5 +399,5 @@ export async function checkFurnitureWithAi(args: {
     confidence: said.get(c.id)?.confidence ?? null,
   }));
   const partial = replies.find((r) => r.problem)?.problem;
-  return { pieces: out.pieces, types: out.types, check: report({ asked: cands.length, answered: verdicts.length, changes: out.changes, answers, ...(partial ? { partial } : {}), ...(partial && refused ? { refused } : {}) }) };
+  return { pieces: finalPieces, types: finalTypes, check: report({ asked: cands.length, answered: verdicts.length, changes: finalChanges, answers, ...(partial ? { partial } : {}), ...(partial && refused ? { refused } : {}) }) };
 }
