@@ -22,6 +22,12 @@ import { captureViewForRender, readPlanUnderlay } from '@/features/render/captur
 import type { PlanFurniture } from '@/features/furniture/plan-furniture';
 import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
 import { planLayout, renderAnnotatedPlanPng } from './annotated-plan';
+import {
+  buildShopDrawingDocument,
+  writeShopDrawingsDxf,
+  type ShopDrawingBoqTag,
+} from 'design-build-export-services';
+import { renderShopDrawingsVectorPdfBlob } from './shop-drawing-pdf';
 import { linesWithProducts, type PictureSource } from './line-pictures';
 import { brandCatalogue, catalogueImageUrl, CARD_PICTURE_SHARE } from './brand-catalogue';
 
@@ -34,6 +40,7 @@ export type StandaloneExportKind =
   | 'Mood Board'
   | 'Design & Build Presentation'
   | 'FF&E Schedule'
+  | 'Shop Drawings (CAD/PDF)'
   | 'Drawing Package'
   | 'Scene JSON'
   | 'Photorealistic Renders'
@@ -1617,13 +1624,60 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     addFile('Reports/Extraction_Audit.pdf', await makeExtractionAuditPdfBlob(snap, await pictures()));
   }
 
-  if (wantAll || kind === 'Drawing Package') {
-    progress('Capturing Drawing Views…', 0.78);
-    if (ctx.sourcePdfBytes?.byteLength) {
+  if (wantAll || kind === 'Drawing Package' || kind === 'Shop Drawings (CAD/PDF)') {
+    progress('Generating CAD Shop Drawings (DWG/DXF/PDF)…', 0.78);
+    if (ctx.sourcePdfBytes?.byteLength && kind !== 'Shop Drawings (CAD/PDF)') {
       addFile('Drawings/Source_Drawing.pdf', new Blob([ctx.sourcePdfBytes as BlobPart], { type: 'application/pdf' }));
     }
-    if (views.plain) addFile('Drawings/Extracted_Plan.png', dataUrlToBlob(views.plain));
-    if (views.annotated) addFile('Drawings/Annotated_Plan.png', dataUrlToBlob(views.annotated));
+    if (views.plain && kind !== 'Shop Drawings (CAD/PDF)') addFile('Drawings/Extracted_Plan.png', dataUrlToBlob(views.plain));
+    if (views.annotated && kind !== 'Shop Drawings (CAD/PDF)') addFile('Drawings/Annotated_Plan.png', dataUrlToBlob(views.annotated));
+
+    const boqTags: ShopDrawingBoqTag[] = snap.boqRows.map((r) => ({
+      sn: r.sn,
+      code: r.code,
+      division: r.division,
+      brand: r.brand,
+      model: r.model,
+      qty: r.qty,
+      unit: r.unit,
+      dimensionsMm: r.dimensionsMm,
+      finishes: r.finishes,
+      tagKeys: r.tagKeys,
+    }));
+    const cadProjectMeta = {
+      projectName: snap.title,
+      clientName: ctx.projectMeta.clientName,
+      company: ctx.projectMeta.company,
+      consultant: ctx.projectMeta.consultant,
+      revision: ctx.projectMeta.revision,
+      date: snap.dateStr,
+    };
+    const shopDoc = buildShopDrawingDocument(snap.safeNodes, { projectMeta: cadProjectMeta, boqTags });
+    let dxfText = writeShopDrawingsDxf(shopDoc);
+    let pdfBlob: Blob = renderShopDrawingsVectorPdfBlob(shopDoc);
+    let dwgBlob: Blob | null = null;
+
+    if (typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/export/shop-drawings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nodes: snap.safeNodes, projectMeta: cadProjectMeta, boqTags }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { dxfText?: string; dwgBase64?: string | null; pdfBase64?: string | null };
+          if (data.dxfText) dxfText = data.dxfText;
+          if (data.dwgBase64) dwgBlob = dataUrlToBlob(`data:application/acad;base64,${data.dwgBase64}`);
+          if (data.pdfBase64) pdfBlob = dataUrlToBlob(`data:application/pdf;base64,${data.pdfBase64}`);
+        }
+      } catch {
+        // Offline / unit-test fallback uses built-in DXF + vector jsPDF output cleanly.
+      }
+    }
+
+    addFile('Drawings/Shop_Drawings_Model.dxf', new Blob([dxfText], { type: 'application/dxf' }));
+    addFile('Drawings/Shop_Drawings_Package.pdf', pdfBlob);
+    if (dwgBlob) addFile('Drawings/Shop_Drawings_Model.dwg', dwgBlob);
   }
 
   if (wantAll || kind === 'Photorealistic Renders') {

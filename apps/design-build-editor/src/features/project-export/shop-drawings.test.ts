@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCadcraftLayoutCommands,
+  buildShopDrawingDocument,
+  writeShopDrawingsDxf,
+} from 'design-build-export-services';
+import { renderShopDrawingsVectorPdfBlob } from './shop-drawing-pdf';
+
+const SAMPLE_NODES: Record<string, unknown> = {
+  slab_1: {
+    id: 'slab_1',
+    type: 'slab',
+    polygon: [
+      [0, 0],
+      [8, 0],
+      [8, -6],
+      [0, -6],
+    ],
+    elevation: 0,
+    thickness: 0.2,
+  },
+  w_south: { id: 'w_south', type: 'wall', start: [0, 0], end: [8, 0], thickness: 0.2, height: 3.0 },
+  w_east: { id: 'w_east', type: 'wall', start: [8, 0], end: [8, -6], thickness: 0.2, height: 3.0 },
+  w_north: { id: 'w_north', type: 'wall', start: [8, -6], end: [0, -6], thickness: 0.2, height: 3.0 },
+  w_west: { id: 'w_west', type: 'wall', start: [0, -6], end: [0, 0], thickness: 0.2, height: 3.0 },
+  w_glass: {
+    id: 'w_glass',
+    type: 'wall',
+    start: [4, 0],
+    end: [4, -4],
+    thickness: 0.08,
+    height: 3.0,
+    material: { preset: 'glass' },
+  },
+  door_1: {
+    id: 'door_1',
+    type: 'door',
+    parentId: 'w_south',
+    t: 0.25,
+    width: 1.0,
+    height: 2.1,
+  },
+  win_1: {
+    id: 'win_1',
+    type: 'window',
+    parentId: 'w_east',
+    t: 0.5,
+    width: 1.8,
+    height: 1.2,
+    sillHeight: 0.9,
+  },
+  col_1: {
+    id: 'col_1',
+    type: 'column',
+    position: [4, 0, -4.2],
+    size: [0.4, 3.0, 0.4],
+  },
+  desk_1: {
+    id: 'desk_1',
+    type: 'item',
+    name: 'Executive Reception Counter',
+    position: [2.2, 0, -2.5],
+    rotation: [0, 0, 0],
+    metadata: {
+      source: 'plan-furniture',
+      kind: 'joinery',
+      subtype: 'reception-counter',
+      typeId: 'joinery-rec-1',
+      sizeM: [2.4, 0.8],
+      customModel: true,
+      product: { model: 'Bespoke Reception Counter', heightM: 1.1 },
+    },
+  },
+};
+
+describe('Shop Drawing CAD Engine (Plans, Elevations, Sections, DXF, CADCraft, Vector PDF)', () => {
+  it('builds a full multi-sheet architectural + joinery document from Pascal nodes', () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, {
+      projectMeta: { projectName: 'Oman Flagship HQ', clientName: 'Muscat Corp', company: 'Design & Build' },
+      boqTags: [
+        {
+          sn: '12',
+          code: 'JN-REC-01',
+          division: 'joinery',
+          model: 'Bespoke Reception Counter',
+          qty: 1,
+          unit: 'Nos',
+          tagKeys: ['type:joinery-rec-1'],
+        },
+      ],
+    });
+
+    expect(doc.summary.walls).toBe(5);
+    expect(doc.summary.doors).toBe(1);
+    expect(doc.summary.windows).toBe(1);
+    expect(doc.summary.columns).toBe(1);
+    expect(doc.summary.furniture).toBe(1);
+    expect(doc.sheets.map((s) => s.sheetNumber)).toEqual([
+      'A-101',
+      'A-102',
+      'A-103',
+      'A-201',
+      'A-202',
+      'A-301',
+      'J-101',
+    ]);
+    expect(doc.modelEntities.some((e) => e.kind === 'hatch' && e.pattern === 'ANSI31')).toBe(true);
+    expect(doc.modelEntities.some((e) => e.kind === 'dimLinear')).toBe(true);
+    expect(doc.modelEntities.some((e) => e.kind === 'text' && e.text.includes('#12'))).toBe(true);
+  });
+
+  it('serializes a standards-compliant AC1015 DXF and valid Paper Space CADCraft command script', () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES);
+    const dxf = writeShopDrawingsDxf(doc);
+
+    expect(dxf).toContain('$ACADVER\n  1\nAC1015');
+    expect(dxf).toContain('A-WALL');
+    expect(dxf).toContain('A-SECT-CUT');
+    expect(dxf).toContain('LWPOLYLINE');
+    expect(dxf).toContain('DIMENSION');
+    expect(dxf).toContain('HATCH');
+    expect(dxf).toContain('EOF');
+
+    const { commands } = buildCadcraftLayoutCommands(doc, {
+      dwgPath: 'out.dwg',
+      pdfPath: 'out.pdf',
+    });
+    expect(commands.some((c) => c.command === 'layout.new' && c.params.name === 'A-101')).toBe(true);
+    expect(commands.some((c) => c.command === 'layout.delete' && c.params.name === 'Layout1')).toBe(true);
+    expect(commands.some((c) => c.command === 'viewport.set' && c.params.locked === true)).toBe(true);
+    expect(commands.some((c) => c.command === 'saveas' && c.params.version === '2018')).toBe(true);
+    expect(commands.some((c) => c.command === 'exportpdf')).toBe(true);
+  });
+
+  it('maps @pascal-app/core wall-local opening position [localX, centerY, 0] onto vertical/angled host walls', () => {
+    const doc = buildShopDrawingDocument({
+      w_vert: { id: 'w_vert', type: 'wall', start: [8, 0], end: [8, 6], thickness: 0.2, height: 3.0 },
+      win_vert: { id: 'win_vert', type: 'window', parentId: 'w_vert', position: [3.0, 1.5, 0], width: 2.0, height: 1.4, sillHeight: 0.9 },
+    });
+    const sheet101 = doc.sheets[0]!;
+    const winTag = doc.modelEntities.find(
+      (e) =>
+        e.kind === 'text' &&
+        e.text.startsWith('W-') &&
+        e.position.x >= sheet101.modelBounds.minX &&
+        e.position.x <= sheet101.modelBounds.maxX &&
+        e.position.y >= sheet101.modelBounds.minY &&
+        e.position.y <= sheet101.modelBounds.maxY,
+    );
+    expect(winTag).toBeDefined();
+    // Window sits on the vertical wall midpoint horizontally near wall X (sheet center X) & Y (sheet center Y)
+    if (winTag && winTag.kind === 'text') {
+      expect(Math.abs(winTag.position.y - sheet101.viewport.modelCenter.y)).toBeLessThan(600);
+    }
+  });
+
+  it('renders a non-empty multi-page ISO A3 vector PDF via built-in plotter', async () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, {
+      projectMeta: { projectName: 'Oman Flagship HQ' },
+    });
+    const pdfBlob = renderShopDrawingsVectorPdfBlob(doc);
+    const bytes = new Uint8Array(await pdfBlob.arrayBuffer());
+    const header = new TextDecoder().decode(bytes.slice(0, 8));
+    expect(header).toBe('%PDF-1.3');
+    expect(bytes.length).toBeGreaterThan(5000);
+  });
+});
