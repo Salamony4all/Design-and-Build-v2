@@ -23,9 +23,19 @@ export const maxDuration = 120;
 
 const execFileAsync = promisify(execFile);
 
+function isServerlessRuntime(): boolean {
+  // Vercel ships no binaries and its filesystem is read-only outside /tmp, so a
+  // local cadcraft-cli can never run there. The worker path is the serverless one.
+  return Boolean(process.env.VERCEL);
+}
+
 function resolveLocalCadcraftCli(): string | null {
+  if (isServerlessRuntime()) return null;
+  // Explicit path only. Auto-discovery stays opt-in so a stray binary in the
+  // deployment image is never executed implicitly.
   const fromEnv = process.env.CADCRAFT_CLI_PATH?.trim();
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  if (process.env.CADCRAFT_CLI_AUTO !== '1') return null;
   const binName = process.platform === 'win32' ? 'cadcraft-cli.exe' : 'cadcraft-cli';
   for (const dir of ['/usr/local/bin', '/usr/bin', path.join(process.cwd(), 'bin')]) {
     const candidate = path.join(dir, binName);
@@ -35,7 +45,6 @@ function resolveLocalCadcraftCli(): string | null {
 }
 
 export async function POST(req: NextRequest) {
-  let tmpDir: string | null = null;
   try {
     const body = (await req.json()) as {
       nodes?: Record<string, unknown>;
@@ -69,45 +78,63 @@ export async function POST(req: NextRequest) {
         });
         if (upstream.ok) {
           const data = (await upstream.json()) as { dwgBase64?: string; pdfBase64?: string };
-          return NextResponse.json({
-            engine: 'cadcraft-worker',
-            summary: doc.summary,
-            sheets: doc.sheets,
-            dxfText,
-            dwgBase64: data.dwgBase64 ?? null,
-            pdfBase64: data.pdfBase64 ?? null,
-          });
+          if (data.dwgBase64 || data.pdfBase64) {
+            return NextResponse.json({
+              engine: 'cadcraft-worker',
+              summary: doc.summary,
+              sheets: doc.sheets,
+              dxfText,
+              dwgBase64: data.dwgBase64 ?? null,
+              pdfBase64: data.pdfBase64 ?? null,
+            });
+          }
+          console.warn('[ShopDrawings] CADCraft worker returned no DWG or PDF; using built-in vector output');
         }
       } catch (err) {
         console.warn('[ShopDrawings] CADCraft worker fallback:', err instanceof Error ? err.message : String(err));
       }
     }
 
-    // 2. Local `cadcraft-cli` binary (when installed on self-hosted Node/Docker host)
+    // 2. Optional local cadcraft-cli (self-hosted Node/Docker only) for a native DWG.
+    //    Never on serverless, and never fatal: a missing binary, a crash or a timeout
+    //    falls through to the built-in DXF + vector PDF so the export still succeeds.
     const localCli = resolveLocalCadcraftCli();
     if (localCli) {
-      tmpDir = await mkdtemp(path.join(os.tmpdir(), 'db-cadcraft-'));
-      const dxfPath = path.join(tmpDir, 'model.dxf');
-      const dwgPath = path.join(tmpDir, 'Shop_Drawings.dwg');
-      const pdfPath = path.join(tmpDir, 'Shop_Drawings.pdf');
-      await writeFile(dxfPath, dxfText, 'utf8');
+      const cliDir = await mkdtemp(path.join(os.tmpdir(), 'db-cadcraft-'));
+      try {
+        const dxfPath = path.join(cliDir, 'model.dxf');
+        const dwgPath = path.join(cliDir, 'Shop_Drawings.dwg');
+        await writeFile(dxfPath, dxfText, 'utf8');
 
-      // Attach Paper Space A3 layouts, locked viewports & A3 title blocks, then save DWG + export PDF
-      const layout = buildCadcraftLayoutCommands(doc, { dwgPath, pdfPath });
-      const args: string[] = ['run', '--config-dir=', dxfPath, ...layout.cliArgsTemplate];
+        // Apply the A3 layouts, locked viewports and title blocks as commands, then
+        // save the DWG. The PDF stays with the built-in multi-page vector plotter
+        // (the CLI's --export is a single model-space view, not the sheet set).
+        const layout = buildCadcraftLayoutCommands(doc, { dwgPath });
+        const args: string[] = ['run', dxfPath, ...layout.cliArgsTemplate];
 
-      await execFileAsync(localCli, args, { cwd: tmpDir, timeout: 45000, maxBuffer: 16 * 1024 * 1024 });
-      const dwgBuf = existsSync(dwgPath) ? await readFile(dwgPath) : null;
-      const pdfBuf = existsSync(pdfPath) ? await readFile(pdfPath) : null;
+        await execFileAsync(localCli, args, { cwd: cliDir, timeout: 45000, maxBuffer: 16 * 1024 * 1024 });
 
-      return NextResponse.json({
-        engine: 'cadcraft-cli',
-        summary: doc.summary,
-        sheets: doc.sheets,
-        dxfText,
-        dwgBase64: dwgBuf ? dwgBuf.toString('base64') : null,
-        pdfBase64: pdfBuf ? pdfBuf.toString('base64') : null,
-      });
+        const dwgBuf = existsSync(dwgPath) ? await readFile(dwgPath) : null;
+        const head = dwgBuf ? dwgBuf.subarray(0, 6).toString('latin1') : '';
+        if (dwgBuf && dwgBuf.length > 1024 && /^AC10\d\d$/.test(head)) {
+          return NextResponse.json({
+            engine: 'cadcraft-cli',
+            summary: doc.summary,
+            sheets: doc.sheets,
+            dxfText,
+            dwgBase64: dwgBuf.toString('base64'),
+            pdfBase64: null,
+          });
+        }
+        console.warn('[ShopDrawings] cadcraft-cli produced no usable DWG; using built-in vector output');
+      } catch (err) {
+        console.warn(
+          '[ShopDrawings] cadcraft-cli failed, using built-in vector output:',
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        await rm(cliDir, { recursive: true, force: true }).catch(() => undefined);
+      }
     }
 
     // 3. Built-in serverless response (DXF + client/jsPDF vector plotting)
@@ -124,9 +151,5 @@ export async function POST(req: NextRequest) {
       { error: err instanceof Error ? err.message : 'Shop drawing generation failed.' },
       { status: 500 },
     );
-  } finally {
-    if (tmpDir) {
-      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    }
   }
 }
