@@ -99,6 +99,20 @@ export async function POST(req: NextRequest) {
     //    Never on serverless, and never fatal: a missing binary, a crash or a timeout
     //    falls through to the built-in DXF + vector PDF so the export still succeeds.
     const localCli = resolveLocalCadcraftCli();
+    if (!localCli) {
+      const configuredPath = process.env.CADCRAFT_CLI_PATH?.trim();
+      if (process.env.VERCEL) {
+        console.warn(
+          '[ShopDrawings] Local cadcraft-cli skipped on Vercel; serving built-in DXF + vector PDF (set CADCRAFT_WORKER_URL for a native DWG)',
+        );
+      } else if (configuredPath) {
+        console.warn(
+          `[ShopDrawings] CADCRAFT_CLI_PATH is set but the binary was not found/executable: ${configuredPath}; using built-in DXF + vector PDF`,
+        );
+      } else if (process.env.CADCRAFT_CLI_AUTO === '1') {
+        console.warn('[ShopDrawings] CADCRAFT_CLI_AUTO=1 but no cadcraft-cli found on PATH; using built-in DXF + vector PDF');
+      }
+    }
     if (localCli) {
       const cliDir = await mkdtemp(path.join(os.tmpdir(), 'db-cadcraft-'));
       try {

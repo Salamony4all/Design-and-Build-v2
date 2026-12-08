@@ -992,6 +992,19 @@ function buildElevationView(
       { x: b.u0, y: b.z1 },
     ];
     out.push({ kind: 'polyline', layer, closed: true, vertices: rect });
+    if (b.kind === 'opening') {
+      // Tag every opening on the elevation so the sheet carries the same
+      // door/window references as the plan and the FF&E sheet.
+      out.push({
+        kind: 'text',
+        layer: 'A-ANNO-TAGS',
+        position: { x: (b.u0 + b.u1) / 2, y: b.z1 + 160 },
+        height: 120,
+        text: `${b.label}-${Math.round(b.u1 - b.u0)}`,
+        hAlign: 'center',
+        vAlign: 'middle',
+      });
+    }
     if (b.kind === 'opening' && b.label === 'WN') {
       const midU = (b.u0 + b.u1) * 0.5;
       out.push(

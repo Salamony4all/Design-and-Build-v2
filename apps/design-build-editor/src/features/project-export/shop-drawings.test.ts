@@ -196,6 +196,21 @@ describe('FF&E tagging, size callouts and the sheet rail', () => {
     expect(dims.length).toBeGreaterThanOrEqual(4);
   });
 
+  it('tags door and window openings on the elevation sheets', () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'Elev Tags' } });
+    const elevSheets = doc.sheets.filter((s) => /-20[12]$/.test(s.sheetNumber));
+    const tags = new Set<string>();
+    for (const s of elevSheets) {
+      for (const e of doc.modelEntities) {
+        if (e.kind !== 'text' || e.layer !== 'A-ANNO-TAGS') continue;
+        if (e.position.x < s.modelBounds.minX || e.position.x > s.modelBounds.maxX) continue;
+        if (e.position.y < s.modelBounds.minY || e.position.y > s.modelBounds.maxY) continue;
+        if (/^(DR|WN)-\d+$/.test(e.text)) tags.add(e.text);
+      }
+    }
+    expect(tags.size).toBeGreaterThan(0);
+  });
+
   it('draws the sheet rail (sheet data, scale bar, legend, notes) on every page', async () => {
     const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'Rail Test' } });
     const pdf = renderShopDrawingsVectorPdfBlob(doc);
