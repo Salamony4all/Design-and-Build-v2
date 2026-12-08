@@ -25,7 +25,7 @@ type AnyNode = Record<string, unknown>;
 const MM = 1000;
 const STANDARD_SCALES = [10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500];
 const ISO_A3 = { widthMm: 420, heightMm: 297 } as const;
-const VP_BOX = { x0: 14, y0: 44, x1: 406, y1: 282 } as const;
+const VP_BOX = { x0: 14, y0: 44, x1: 300, y1: 282 } as const;
 
 export const SHOP_DRAWING_LAYERS: CadLayerDef[] = [
   { name: '0', colorIndex: 7, lineweightMm100: 18 },
@@ -727,6 +727,7 @@ function emitOpeningsPlanEntities(scene: SceneGeometry, opts: { tags: boolean })
 
 function emitItemsPlanEntities(items: readonly ParsedItem[], opts: { tags: boolean }): CadEntity[] {
   const out: CadEntity[] = [];
+  let ffIndex = 0;
   for (const it of items) {
     const layer = it.isJoinery ? 'A-MILL' : 'A-FURN';
     if (it.outlineMm && it.outlineMm.length >= 3) {
@@ -737,10 +738,13 @@ function emitItemsPlanEntities(items: readonly ParsedItem[], opts: { tags: boole
       const rect = makeRectVerts(it.cx, it.cy, it.wMm, it.dMm, it.angleRad);
       out.push({ kind: 'polyline', layer, closed: true, vertices: rect });
     }
-    if (opts.tags && (it.refSn || it.code)) {
-      const tag = it.refSn ? `#${it.refSn}` : String(it.code);
+    if (opts.tags) {
+      // Every piece is tagged: BOQ refs where they exist, otherwise a running
+      // FF-n so untagged furniture still reads on the sheet and in the DXF.
+      const tag = it.refSn ? `#${it.refSn}` : `FF-${String((ffIndex += 1)).padStart(2, '0')}`;
+      const tagR = Math.max(120, Math.min(220, Math.min(it.wMm, it.dMm) * 0.32));
       out.push(
-        { kind: 'circle', layer: 'A-ANNO-TAGS', center: { x: it.cx, y: it.cy }, radius: 130 },
+        { kind: 'circle', layer: 'A-ANNO-TAGS', center: { x: it.cx, y: it.cy }, radius: tagR },
         {
           kind: 'text',
           layer: 'A-ANNO-TAGS',
@@ -751,6 +755,20 @@ function emitItemsPlanEntities(items: readonly ParsedItem[], opts: { tags: boole
           vAlign: 'middle',
         },
       );
+      // Size callout under larger pieces, offset along the item's own up axis.
+      if (Math.min(it.wMm, it.dMm) >= 600) {
+        const off = Math.min(it.wMm, it.dMm) / 2 + 240;
+        const rot = rotatePt(0, off, it.angleRad);
+        out.push({
+          kind: 'text',
+          layer: 'A-ANNO-TAGS',
+          position: { x: it.cx + rot.x, y: it.cy + rot.y },
+          height: 80,
+          text: `${Math.round(it.wMm)}x${Math.round(it.dMm)}`,
+          hAlign: 'center',
+          vAlign: 'middle',
+        });
+      }
     }
   }
   return out;
@@ -798,12 +816,12 @@ function emitPlanDimensionChains(scene: SceneGeometry): CadEntity[] {
     },
   );
 
-  // Top 10 longest distinct wall runs dimensioned along interior face
+  // Top 18 longest distinct wall runs dimensioned along interior face
   const sortedWalls = [...scene.walls]
     .map((w) => ({ w, len: Math.hypot(w.bx - w.ax, w.by - w.ay) }))
     .filter(({ len }) => len >= 1200)
     .sort((a, b) => b.len - a.len)
-    .slice(0, 10);
+    .slice(0, 18);
 
   for (const { w, len } of sortedWalls) {
     const ux = (w.bx - w.ax) / len;
@@ -1322,10 +1340,10 @@ export function buildShopDrawingDocument(
     `${meta.drawingPrefix}-102`,
     'FF&E, SANITARY & EQUIPMENT LAYOUT PLAN',
     'FF&E',
-    [...emitWallPlanEntities(scene.walls, { includeHatch: false }), ...openingsClean, ...itemsTagged],
+    [...emitWallPlanEntities(scene.walls, { includeHatch: false }), ...openingsClean, ...itemsTagged, ...planDims.slice(0, 4)],
     stepX,
     0,
-    ['A-WALL', 'A-WALL-GLAZ', 'A-DOOR', 'A-WIND', 'A-COLS', 'A-FURN', 'A-MILL', 'A-ANNO-TAGS'],
+    ['A-WALL', 'A-WALL-GLAZ', 'A-DOOR', 'A-WIND', 'A-COLS', 'A-FURN', 'A-MILL', 'A-ANNO-DIMS', 'A-ANNO-TAGS'],
   );
 
   const rcpEnts: CadEntity[] = [...emitWallPlanEntities(scene.walls, { includeHatch: false, dashed: true })];

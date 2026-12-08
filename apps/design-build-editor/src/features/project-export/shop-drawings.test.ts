@@ -165,3 +165,48 @@ describe('Shop Drawing CAD Engine (Plans, Elevations, Sections, DXF, CADCraft, V
     expect(bytes.length).toBeGreaterThan(5000);
   });
 });
+
+describe('FF&E tagging, size callouts and the sheet rail', () => {
+  it('tags every untagged furniture piece with a unique FF-n and sizes large pieces', () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'FF&E Tags' } });
+    const texts = doc.modelEntities
+      .filter((e) => e.kind === 'text' && e.layer === 'A-ANNO-TAGS')
+      .map((e) => (e as { text: string }).text);
+    const ff = texts.filter((t) => /^FF-\d{2}$/.test(t));
+    expect(ff.length).toBeGreaterThan(0);
+    expect(new Set(ff).size).toBe(ff.length);
+    // desk_1 is 2400 x 800 mm (min dimension >= 800) so it also gets a size callout
+    expect(texts).toContain('2400x800');
+    // annotations must survive the DXF writer
+    expect(writeShopDrawingsDxf(doc)).toContain('FF-01');
+  });
+
+  it('gives the FF&E sheet its own overall dimension strings', () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'FF&E Dims' } });
+    const sheet102 = doc.sheets.find((s) => s.sheetNumber.endsWith('102'))!;
+    const dims = doc.modelEntities.filter(
+      (e) =>
+        e.kind === 'dimLinear' &&
+        e.layer === 'A-ANNO-DIMS' &&
+        e.p1.x >= sheet102.modelBounds.minX &&
+        e.p1.x <= sheet102.modelBounds.maxX &&
+        e.p1.y >= sheet102.modelBounds.minY &&
+        e.p1.y <= sheet102.modelBounds.maxY,
+    );
+    expect(dims.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('draws the sheet rail (sheet data, scale bar, legend, notes) on every page', async () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'Rail Test' } });
+    const pdf = renderShopDrawingsVectorPdfBlob(doc);
+    const text = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+    for (const needle of ['SHEET DATA', 'SCALE BAR', 'LEGEND', 'NOTES', 'FF&E PIECES', 'DIMENSIONS']) {
+      expect(text).toContain(needle);
+    }
+    // furniture and joinery outlines are filled with a light tint on the plot
+    // (the same tints are used by the legend swatches)
+    expect(text).toContain('0.99 0.96 0.92 rg'); // A-FURN fill
+    expect(text).toContain('0.91 0.94 0.98 rg'); // A-MILL fill
+    expect((text.match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBeGreaterThanOrEqual(6);
+  });
+});

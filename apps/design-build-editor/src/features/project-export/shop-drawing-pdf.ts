@@ -208,6 +208,261 @@ export function hatchSegmentsForLoop(
   return out;
 }
 
+function entityInSheetBounds(e: CadEntity, b: CadSheetSpec['modelBounds']): boolean {
+  switch (e.kind) {
+    case 'line':
+      return insideBounds(e.a, b, 1) || insideBounds(e.b, b, 1);
+    case 'polyline':
+      return e.vertices.some((v) => insideBounds(v, b, 1));
+    case 'arc':
+    case 'circle':
+      return insideBounds(e.center, b, e.radius + 1);
+    case 'text':
+    case 'insert':
+      return insideBounds(e.position, b);
+    case 'hatch':
+      return e.loops.some((l) => l.some((p) => insideBounds(p, b, 1)));
+    case 'dimLinear':
+      return insideBounds(e.p1, b) || insideBounds(e.p2, b);
+  }
+}
+
+interface SheetStats {
+  walls: number;
+  columns: number;
+  furniture: number;
+  openings: number;
+  dimensions: number;
+  entities: number;
+}
+
+function computeSheetStats(doc: ShopDrawingDocument, sheet: CadSheetSpec): SheetStats {
+  const s: SheetStats = { walls: 0, columns: 0, furniture: 0, openings: 0, dimensions: 0, entities: 0 };
+  for (const e of doc.modelEntities) {
+    if (!sheet.visibleLayers.includes(e.layer)) continue;
+    if (!entityInSheetBounds(e, sheet.modelBounds)) continue;
+    s.entities++;
+    if (e.kind === 'polyline' && e.closed) {
+      if (/^A-WALL/.test(e.layer)) s.walls++;
+      else if (e.layer === 'A-COLS') s.columns++;
+      else if (e.layer === 'A-FURN' || e.layer === 'A-MILL') s.furniture++;
+    } else if (e.kind === 'dimLinear') {
+      s.dimensions++;
+    } else if (e.kind === 'text' && /^([DW])-/.test(e.text)) {
+      s.openings++;
+    }
+  }
+  return s;
+}
+
+/** Right-hand drawing rail: sheet data, scale bar, legend and standard notes. */
+function drawSheetRail(pdf: jsPDF, sheet: CadSheetSpec, doc: ShopDrawingDocument): void {
+  const x0 = 306;
+  const x1 = 404;
+  const yTop = 20;
+  const yBottom = 250;
+  pdf.setFillColor(255, 255, 255);
+  pdf.setDrawColor(203, 213, 225);
+  pdf.setLineWidth(0.2);
+  pdf.rect(x0, yTop, x1 - x0, yBottom - yTop, 'F');
+  pdf.rect(x0, yTop, x1 - x0, yBottom - yTop);
+
+  let y = yTop + 6;
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(7);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text('SHEET DATA', x0 + 3, y);
+  y += 4;
+  pdf.setDrawColor(226, 232, 240);
+  pdf.line(x0 + 3, y, x1 - 3, y);
+  y += 5;
+
+  const stats = computeSheetStats(doc, sheet);
+  const spanX = Math.max(0, sheet.modelBounds.maxX - sheet.modelBounds.minX) / 1000;
+  const spanY = Math.max(0, sheet.modelBounds.maxY - sheet.modelBounds.minY) / 1000;
+  const rows: [string, string][] = [
+    ['SCALE', `1:${sheet.scaleDenominator}`],
+    ['EXTENT', `${spanX.toFixed(2)} × ${spanY.toFixed(2)} m`],
+    ['WALLS', String(stats.walls)],
+    ['COLUMNS', String(stats.columns)],
+    ['OPENING TAGS', String(stats.openings)],
+    ['FF&E PIECES', String(stats.furniture)],
+    ['DIMENSIONS', String(stats.dimensions)],
+    ['ENTITIES', String(stats.entities)],
+    ['SHEET', `${sheet.sheetNumber} (${doc.sheets.indexOf(sheet) + 1}/${doc.sheets.length})`],
+  ];
+  pdf.setFontSize(5.6);
+  for (const [label, value] of rows) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setTextColor(71, 85, 105);
+    pdf.text(label, x0 + 3, y);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(value, x1 - 3, y, { align: 'right' });
+    y += 4.4;
+  }
+
+  const section = (title: string) => {
+    y += 3.2;
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(6.2);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(title, x0 + 3, y);
+    y += 1.6;
+    pdf.setDrawColor(226, 232, 240);
+    pdf.line(x0 + 3, y, x1 - 3, y);
+    y += 4.2;
+  };
+
+  section('SCALE BAR');
+  const scaleMmPerMetre = 1000 / sheet.scaleDenominator;
+  const segM = [1, 2, 5, 10].find((m) => scaleMmPerMetre * m <= 12) ?? 10;
+  const segW = scaleMmPerMetre * segM;
+  const segs = Math.max(2, Math.min(6, Math.floor((x1 - x0 - 8) / segW)));
+  const barW = segW * segs;
+  const bx = x0 + 4;
+  const barY = y;
+  for (let i = 0; i < segs; i++) {
+    pdf.setFillColor(i % 2 === 0 ? 15 : 255, i % 2 === 0 ? 23 : 255, i % 2 === 0 ? 42 : 255);
+    pdf.rect(bx + i * segW, barY, segW, 2.2, 'F');
+  }
+  pdf.setDrawColor(15, 23, 42);
+  pdf.setLineWidth(0.15);
+  pdf.rect(bx, barY, barW, 2.2);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(4.8);
+  pdf.setTextColor(71, 85, 105);
+  for (let i = 0; i <= segs; i++) {
+    pdf.text(`${i * segM}`, bx + i * segW, barY + 5.2, { align: 'center' });
+  }
+  pdf.text('m', bx + barW + 1.5, barY + 5.2, { align: 'left' });
+  y = barY + 8.5;
+
+  const legendRow = (draw: () => void, label: string) => {
+    pdf.setDrawColor(15, 23, 42);
+    pdf.setLineWidth(0.18);
+    draw();
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(5.2);
+    pdf.setTextColor(30, 41, 59);
+    pdf.text(label, x0 + 25, y + 1.1);
+    y += 4.6;
+  };
+
+  section('LEGEND');
+  legendRow(
+    () => {
+      const lw = 15;
+      const lh = 3.6;
+      const loop = [
+        { x: x0 + 4, y: y - 3.4 },
+        { x: x0 + 4 + lw, y: y - 3.4 },
+        { x: x0 + 4 + lw, y: y + 0.6 },
+        { x: x0 + 4, y: y + 0.6 },
+      ];
+      pdf.setDrawColor(100, 116, 139);
+      pdf.setLineWidth(0.09);
+      for (const s of hatchSegmentsForLoop(loop, 'ANSI31', 0.9, 45)) pdf.line(s.a.x, s.a.y, s.b.x, s.b.y);
+      pdf.setDrawColor(15, 23, 42);
+      pdf.setLineWidth(0.5);
+      pdf.line(x0 + 4, y + 0.6, x0 + 4 + lw, y + 0.6);
+    },
+    'Cut wall — poché',
+  );
+  legendRow(
+    () => {
+      pdf.setDrawColor(37, 99, 235);
+      pdf.setLineWidth(0.5);
+      pdf.line(x0 + 4, y - 1.6, x0 + 19, y - 1.6);
+      pdf.setLineWidth(0.15);
+      pdf.line(x0 + 4, y - 0.4, x0 + 19, y - 0.4);
+      pdf.line(x0 + 4, y + 0.8, x0 + 19, y + 0.8);
+    },
+    'Glazing — window',
+  );
+  legendRow(
+    () => {
+      const cx = x0 + 9;
+      const cy = y - 1.4;
+      const r = 3;
+      const steps = 10;
+      let prev = { x: cx, y: cy };
+      for (let i = 1; i <= steps; i++) {
+        const a = (-Math.PI / 2) + ((Math.PI / 2) * i) / steps;
+        const p = { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
+        pdf.setDrawColor(22, 163, 74);
+        pdf.setLineWidth(0.3);
+        pdf.line(prev.x, prev.y, p.x, p.y);
+        prev = p;
+      }
+      pdf.setDrawColor(22, 163, 74);
+      pdf.setLineWidth(0.4);
+      pdf.line(cx, cy, cx, cy + r);
+    },
+    'Door — leaf & swing',
+  );
+  legendRow(
+    () => {
+      pdf.setFillColor(252, 245, 234);
+      pdf.setDrawColor(180, 83, 9);
+      pdf.setLineWidth(0.25);
+      pdf.rect(x0 + 5.5, y - 3.4, 7, 4, 'F');
+      pdf.rect(x0 + 5.5, y - 3.4, 7, 4);
+    },
+    'Furniture / joinery',
+  );
+  legendRow(
+    () => {
+      pdf.setDrawColor(15, 23, 42);
+      pdf.setLineWidth(0.25);
+      pdf.circle(x0 + 11.5, y - 1.0, 2.0, 'S');
+      pdf.setFillColor(15, 23, 42);
+      pdf.setLineWidth(0.1);
+      pdf.line(x0 + 9.5, y - 1.0, x0 + 11.5, y - 3.8);
+      pdf.line(x0 + 13.5, y - 1.0, x0 + 11.5, y - 3.8);
+      pdf.line(x0 + 9.5, y - 1.0, x0 + 13.5, y - 1.0);
+      pdf.setFillColor(255, 255, 255);
+    },
+    'Section marker',
+  );
+  legendRow(
+    () => {
+      pdf.setDrawColor(124, 58, 237);
+      pdf.setLineWidth(0.25);
+      pdf.setLineDashPattern([1.6, 1.0], 0);
+      pdf.line(x0 + 4, y - 1.4, x0 + 19, y - 1.4);
+      pdf.setLineDashPattern([], 0);
+    },
+    'Ceiling — dashed',
+  );
+  legendRow(
+    () => {
+      pdf.setDrawColor(190, 18, 60);
+      pdf.setLineWidth(0.2);
+      pdf.line(x0 + 4, y - 1.4, x0 + 19, y - 1.4);
+      pdf.line(x0 + 4, y - 2.6, x0 + 4, y - 0.2);
+      pdf.line(x0 + 19, y - 2.6, x0 + 19, y - 0.2);
+    },
+    'Dimension — mm',
+  );
+
+  section('NOTES');
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(4.9);
+  pdf.setTextColor(51, 65, 85);
+  const noteLines = pdf.splitTextToSize(
+    'Dimensions in millimetres. Do not scale from this drawing. Verify all settings on site before fabrication. This drawing is part of the contractual package.',
+    x1 - x0 - 8,
+  );
+  pdf.text(noteLines, x0 + 4, y);
+  y += noteLines.length * 2.6 + 1.5;
+  pdf.setDrawColor(226, 232, 240);
+  pdf.line(x0 + 3, y, x1 - 3, y);
+  pdf.setFontSize(4.6);
+  pdf.setTextColor(100, 116, 139);
+  pdf.text('Geometry source: model-space CAD database', x0 + 4, y + 4);
+}
+
 /** Renders all sheets of a `ShopDrawingDocument` into a multi-page ISO A3 vector PDF Blob. */
 export function renderShopDrawingsVectorPdfBlob(doc: ShopDrawingDocument): Blob {
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
@@ -256,6 +511,25 @@ export function renderShopDrawingsVectorPdfBlob(doc: ShopDrawingDocument): Blob 
           if (ent.vertices.length < 2) break;
           const n = ent.vertices.length;
           const end = ent.closed ? n : n - 1;
+          // Furniture and joinery read as objects when their outlines are filled
+          // with a light tint; the DXF/DWG keep the same outlines as vector data.
+          if (ent.closed && ent.vertices.length >= 3 && (ent.layer === 'A-FURN' || ent.layer === 'A-MILL')) {
+            const fill = ent.layer === 'A-MILL' ? [232, 240, 251] : [252, 245, 234];
+            pdf.setFillColor(fill[0], fill[1], fill[2]);
+            const start = ent.vertices[0]!;
+            const segs: [number, number][] = [];
+            for (let i = 1; i < ent.vertices.length; i++) {
+              const p = ent.vertices[i]!;
+              const q = ent.vertices[i - 1]!;
+              segs.push([tx(p.x) - tx(q.x), ty(p.y) - ty(q.y)]);
+            }
+            segs.push([
+              tx(start.x) - tx(ent.vertices[ent.vertices.length - 1]!.x),
+              ty(start.y) - ty(ent.vertices[ent.vertices.length - 1]!.y),
+            ]);
+            pdf.lines(segs, tx(start.x), ty(start.y), [1, 1], 'F', true);
+            pdf.setFillColor(255, 255, 255);
+          }
           for (let i = 0; i < end; i++) {
             const p0 = ent.vertices[i]!;
             const p1 = ent.vertices[(i + 1) % n]!;
@@ -289,7 +563,14 @@ export function renderShopDrawingsVectorPdfBlob(doc: ShopDrawingDocument): Blob 
           break;
         }
         case 'circle': {
-          pdf.circle(tx(ent.center.x), ty(ent.center.y), Math.max(0.25, ent.radius * k), 'S');
+          const rPaper = Math.max(0.25, ent.radius * k);
+          if (ent.layer === 'A-FURN' || ent.layer === 'A-MILL') {
+            const fill = ent.layer === 'A-MILL' ? [232, 240, 251] : [252, 245, 234];
+            pdf.setFillColor(fill[0], fill[1], fill[2]);
+            pdf.circle(tx(ent.center.x), ty(ent.center.y), rPaper, 'F');
+            pdf.setFillColor(255, 255, 255);
+          }
+          pdf.circle(tx(ent.center.x), ty(ent.center.y), rPaper, 'S');
           break;
         }
         case 'arc': {
@@ -375,6 +656,7 @@ export function renderShopDrawingsVectorPdfBlob(doc: ShopDrawingDocument): Blob 
         }
       }
     }
+    drawSheetRail(pdf, sheet, doc);
     pdf.setLineDashPattern([], 0);
   });
 
