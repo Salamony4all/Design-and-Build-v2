@@ -316,7 +316,9 @@ function drawSheetRail(pdf: jsPDF, sheet: CadSheetSpec, doc: ShopDrawingDocument
 
   section('SCALE BAR');
   const scaleMmPerMetre = 1000 / sheet.scaleDenominator;
-  const segM = [1, 2, 5, 10].find((m) => scaleMmPerMetre * m <= 12) ?? 10;
+  // Largest nice segment that still fits (sub-metre ones at 1:20–1:75); never wider than the rail.
+  const niceSegs = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
+  const segM = [...niceSegs].reverse().find((m) => scaleMmPerMetre * m <= 15) ?? niceSegs[0];
   const segW = scaleMmPerMetre * segM;
   const segs = Math.max(2, Math.min(6, Math.floor((x1 - x0 - 8) / segW)));
   const barW = segW * segs;
@@ -333,7 +335,7 @@ function drawSheetRail(pdf: jsPDF, sheet: CadSheetSpec, doc: ShopDrawingDocument
   pdf.setFontSize(4.8);
   pdf.setTextColor(71, 85, 105);
   for (let i = 0; i <= segs; i++) {
-    pdf.text(`${i * segM}`, bx + i * segW, barY + 5.2, { align: 'center' });
+    pdf.text(`${+(i * segM).toFixed(2)}`, bx + i * segW, barY + 5.2, { align: 'center' });
   }
   pdf.text('m', bx + barW + 1.5, barY + 5.2, { align: 'left' });
   y = barY + 8.5;

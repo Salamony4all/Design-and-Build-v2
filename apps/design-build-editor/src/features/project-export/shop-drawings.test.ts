@@ -224,4 +224,37 @@ describe('FF&E tagging, size callouts and the sheet rail', () => {
     expect(text).toContain('0.91 0.94 0.98 rg'); // A-MILL fill
     expect((text.match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBeGreaterThanOrEqual(6);
   });
+
+  it('keeps the scale bar inside the rail at 1:75 and 1:20 (sub-metre segments)', async () => {
+    const doc = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'Scale Bar' } });
+    expect(doc.sheets.some((s) => s.scaleDenominator > 50)).toBe(true);
+    const text = Buffer.from(await renderShopDrawingsVectorPdfBlob(doc).arrayBuffer()).toString('latin1');
+    // dark scale-bar segments: fill colour 15/23/42 then a rectangle; none may be wider than the 98 mm rail (278 pt)
+    const widths = [...text.matchAll(/0\.06 0\.09 0\.16 rg\s+[-\d.]+ [-\d.]+ ([-\d.]+) [-\d.]+ re/g)].map((m) => Math.abs(Number(m[1])));
+    expect(widths.length).toBeGreaterThan(0);
+    for (const w of widths) expect(w).toBeLessThan(60);
+  });
+
+  it('draws a tiled piece once: one tag and the overall size, and a printer on its stand is not joinery', () => {
+    const item = (id: string, x: number, w: number, h: number, meta: Record<string, unknown>) => ({
+      id, type: 'item', name: 'x', position: [x, 0, -4], rotation: [0, 0, 0],
+      asset: { dimensions: [w, h, 1.2] },
+      metadata: { source: 'plan-furniture', sizeM: [w, 1.2], ...meta },
+    });
+    const nodes: Record<string, unknown> = {
+      ...SAMPLE_NODES,
+      t0: item('t0', 3.0, 2.33, 0.74, { kind: 'table', subtype: 'meeting-table', typeId: 'T', parentPieceId: 'fp_89', tiledBayIndex: 0, tiledBayCount: 3 }),
+      t1: item('t1', 5.33, 2.33, 0.74, { kind: 'table', subtype: 'meeting-table', typeId: 'T', parentPieceId: 'fp_89', tiledBayIndex: 1, tiledBayCount: 3 }),
+      t2: item('t2', 7.66, 2.33, 0.74, { kind: 'table', subtype: 'meeting-table', typeId: 'T', parentPieceId: 'fp_89', tiledBayIndex: 2, tiledBayCount: 3 }),
+      p0: item('p0', 9.0, 1.08, 0.78, { kind: 'storage', subtype: 'credenza', typeId: 'P', parentPieceId: 'fp_5', tiledBayIndex: 0, tiledBayCount: 2 }),
+      p1: item('p1', 9.0, 0.58, 0.2, { kind: 'equipment', subtype: 'equipment', typeId: 'P', parentPieceId: 'fp_5', tiledBayIndex: 1, tiledBayCount: 2 }),
+    };
+    const before = buildShopDrawingDocument(SAMPLE_NODES, { projectMeta: { projectName: 'a' } });
+    const after = buildShopDrawingDocument(nodes, { projectMeta: { projectName: 'b' } });
+    // two pieces added (the table and the printer), not five
+    expect(after.summary.furniture - before.summary.furniture).toBe(2);
+    expect(after.summary.joineryDetails).toBe(before.summary.joineryDetails);
+    const dxf = writeShopDrawingsDxf(after);
+    expect(dxf).toContain('6990x1200');
+  });
 });

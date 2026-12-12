@@ -211,6 +211,53 @@ function parseItemKeys(meta: AnyNode): string[] {
   return keys;
 }
 
+/**
+ * Joins the modular bays of one drawn piece into a single item: the union of the bays in the
+ * piece's own frame. A stack of different parts (a printer on its stand) is named after the part
+ * on top and is not joinery; a run of identical modules keeps the module's own name.
+ */
+function mergeTiledBays(parentId: string, bays: ParsedItem[]): ParsedItem {
+  const ordered = [...bays].sort((a, b) => a.id.localeCompare(b.id));
+  const first = ordered[0];
+  const ang = first.angleRad;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  let top = 0;
+  let base = Infinity;
+  for (const b of ordered) {
+    const local = rotatePt(b.cx - first.cx, b.cy - first.cy, -ang);
+    minU = Math.min(minU, local.x - b.wMm / 2);
+    maxU = Math.max(maxU, local.x + b.wMm / 2);
+    minV = Math.min(minV, local.y - b.dMm / 2);
+    maxV = Math.max(maxV, local.y + b.dMm / 2);
+    base = Math.min(base, b.elevationMm);
+    top = Math.max(top, b.elevationMm + b.hMm);
+  }
+  const mid = rotatePt((minU + maxU) / 2, (minV + maxV) / 2, ang);
+  const mixed = new Set(ordered.map((b) => `${b.kind}/${b.subtype}`)).size > 1;
+  const named = mixed ? ordered.reduce((hi, b) => (b.elevationMm + b.hMm > hi.elevationMm + hi.hMm ? b : hi), first) : first;
+  const tagKeys = [...new Set(ordered.flatMap((b) => b.tagKeys))];
+  const withRef = ordered.find((b) => b.refSn);
+  return {
+    ...first,
+    id: parentId,
+    kind: named.kind,
+    subtype: named.subtype,
+    label: named.label,
+    cx: first.cx + mid.x,
+    cy: first.cy + mid.y,
+    wMm: maxU - minU,
+    dMm: maxV - minV,
+    elevationMm: Number.isFinite(base) ? base : 0,
+    hMm: top - (Number.isFinite(base) ? base : 0),
+    isJoinery: mixed ? false : first.isJoinery,
+    tagKeys,
+    ...(withRef ? { refSn: withRef.refSn } : {}),
+  };
+}
+
 function parseSceneGeometry(
   rawNodes: Record<string, unknown>,
   boqTags: readonly ShopDrawingBoqTag[],
@@ -224,6 +271,7 @@ function parseSceneGeometry(
   const slabs: ParsedSlab[] = [];
   const ceilings: ParsedCeiling[] = [];
   const items: ParsedItem[] = [];
+  const tiledGroups = new Map<string, ParsedItem[]>();
   const bounds = emptyBox();
   let maxHeightMm = 3000;
 
@@ -482,10 +530,20 @@ function parseSceneGeometry(
         tagKeys: parseItemKeys(meta),
         ...(Array.isArray(product?.finishes) ? { finishes: product.finishes as ParsedItem['finishes'] } : {}),
       };
-      items.push(item);
+      const parentPieceId = typeof meta.parentPieceId === 'string' ? meta.parentPieceId : '';
+      if (parentPieceId && num(meta.tiledBayCount) > 1) {
+        const group = tiledGroups.get(parentPieceId) ?? [];
+        group.push(item);
+        tiledGroups.set(parentPieceId, group);
+      } else {
+        items.push(item);
+      }
       growBox(bounds, { x: item.cx, y: item.cy }, Math.max(wMm, dMm) / 2);
     }
   }
+  // Modular bays of one drawn piece (a tiled boardroom table, a printer on its stand) are one
+  // piece on the drawings: one tag, one overall size.
+  for (const [parentId, bays] of tiledGroups) items.push(mergeTiledBays(parentId, bays));
 
   // Match items to BOQ S.N / codes cleanly
   const tagByKey = new Map<string, ShopDrawingBoqTag>();
