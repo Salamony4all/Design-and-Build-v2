@@ -163,6 +163,7 @@ export async function generateScultaViaApi(payload: {
   referenceImageDataUrl?: string;
   referenceImageTitle?: string;
   applyReferenceSkin?: boolean;
+  forceDepthRelief?: boolean;
   includeStep?: boolean;
 }): Promise<ScultaCompiledAssemblyResult> {
   const assemblyId = payload.assemblyId || uid('sculta');
@@ -293,6 +294,7 @@ export async function installScultaWallAddon(opts: {
   locationDescription?: string;
   referenceImageDataUrl?: string;
   referenceImageTitle?: string;
+  forceDepthRelief?: boolean;
   side?: 'front' | 'back';
   params?: Record<string, number>;
   name?: string;
@@ -326,6 +328,7 @@ export async function installScultaWallAddon(opts: {
           referenceImageDataUrl: opts.referenceImageDataUrl,
           referenceImageTitle: opts.referenceImageTitle,
           applyReferenceSkin: false,
+          forceDepthRelief: opts.forceDepthRelief === true,
           includeStep: true,
         })
       : await compileScultaViaApi({

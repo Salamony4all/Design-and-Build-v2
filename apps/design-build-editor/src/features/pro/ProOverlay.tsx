@@ -36,7 +36,12 @@ import {
   installWorkspaceLibraryModel,
   resolveWorkspaceLibraryAsset,
   type WorkspaceLibraryCategory,
+  type WorkspaceLibraryItem,
 } from '@/features/furniture/workspace-library';
+import {
+  fetchCustomGlbModels,
+  onCustomGlbModelsChange,
+} from '@/features/furniture/custom-glb-store';
 
 export type BuildToolId =
   | 'wall'
@@ -490,23 +495,40 @@ function CatalogTab() {
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [customModels, setCustomModels] = useState<WorkspaceLibraryItem[]>([]);
+
+  useEffect(() => {
+    const unsub = onCustomGlbModelsChange(setCustomModels);
+    void fetchCustomGlbModels();
+    return unsub;
+  }, []);
+
+  const allModels = useMemo(
+    () => [...customModels, ...WORKSPACE_MODEL_LIBRARY],
+    [customModels],
+  );
 
   const filtered = useMemo(() => {
     const q = wsQuery.trim().toLowerCase();
-    return WORKSPACE_MODEL_LIBRARY.filter((item) => {
-      if (wsCategory !== 'all' && item.category !== wsCategory) return false;
+    return allModels.filter((item) => {
+      if (wsCategory === 'custom') {
+        if (!item.directGlbUrl) return false;
+      } else if (wsCategory !== 'all' && item.category !== wsCategory) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
         item.shortLabel.toLowerCase().includes(q) ||
+        (item.brand ? item.brand.toLowerCase().includes(q) : false) ||
         item.summary.toLowerCase().includes(q) ||
         item.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [wsCategory, wsQuery]);
+  }, [allModels, wsCategory, wsQuery]);
 
   const handleArmOrPlace = async (itemId: string) => {
-    const item = WORKSPACE_MODEL_LIBRARY.find((m) => m.id === itemId);
+    const item = allModels.find((m) => m.id === itemId);
     if (!item) return;
     setBusyId(itemId);
     try {
@@ -524,7 +546,7 @@ function CatalogTab() {
         ed.setTool?.('item');
         ed.setSelectedItem(asset);
       } else {
-        await installWorkspaceLibraryModel(itemId);
+        await installWorkspaceLibraryModel(item);
       }
     } finally {
       setBusyId(null);
@@ -549,7 +571,7 @@ function CatalogTab() {
             color: sourceTab === 'workspace' ? '#93c5fd' : '#cbd5e1',
           }}
         >
-          Workspace ({WORKSPACE_MODEL_LIBRARY.length})
+          Library ({allModels.length})
         </button>
         <button
           type="button"

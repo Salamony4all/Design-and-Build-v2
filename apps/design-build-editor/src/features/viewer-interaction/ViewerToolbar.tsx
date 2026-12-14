@@ -5,19 +5,32 @@
 // navigation stay with the official OrbitControls.
 
 'use client';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useViewer } from '@pascal-app/viewer';
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import { selectNodes } from './selection-context';
 import { SCULTA_TEMPLATE_CATALOG } from '../sculta/sculta-templates';
 import { installScultaFloorAssembly, resizeReferenceImageFile } from '../sculta/compile-sculta-client';
+import { authConfigured, currentUser, openSignIn } from '../auth/auth-session';
+import {
+  fetchAvailableBrandNames,
+  fetchCustomGlbModels,
+  inspectGlbFile,
+  onCustomGlbModelsChange,
+  searchCatalogProductsForLinking,
+  uploadCustomGlbModel,
+  type CatalogProductLinkCandidate,
+  type InspectedGlbResult,
+} from '../furniture/custom-glb-store';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
   getWorkspaceLibraryThumbnail,
   installWorkspaceLibraryModel,
+  preloadImportantCommercialGlbs,
   type WorkspaceLibraryCategory,
+  type WorkspaceLibraryItem,
 } from '../furniture/workspace-library';
 import {
   Box,
@@ -105,7 +118,7 @@ export function ViewerToolbar({
   const { canUndo, canRedo } = useSceneHistoryState();
   const isPro = mode === 'pro';
   const [addOpen, setAddOpen] = useState(false);
-  const [addTab, setAddTab] = useState<'workspace' | 'sculta'>('workspace');
+  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'sculta'>('workspace');
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [addBusy, setAddBusy] = useState(false);
@@ -114,17 +127,78 @@ export function ViewerToolbar({
   const [addStatus, setAddStatus] = useState<string | null>(null);
   const addRefInput = useRef<HTMLInputElement | null>(null);
 
-  const filteredWorkspaceItems = WORKSPACE_MODEL_LIBRARY.filter((item) => {
-    if (wsCategory !== 'all' && item.category !== wsCategory) return false;
+  // Enriched Supabase GLB catalog + "Upload GLB" form state
+  const [customGlbModels, setCustomGlbModels] = useState<WorkspaceLibraryItem[]>([]);
+  const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
+  const [glbFile, setGlbFile] = useState<File | null>(null);
+  const [glbInspect, setGlbInspect] = useState<InspectedGlbResult | null>(null);
+  const [glbName, setGlbName] = useState('');
+  const [glbBrand, setGlbBrand] = useState('NARBUTAS');
+  const [glbCategory, setGlbCategory] = useState<WorkspaceLibraryCategory>('narbutas');
+  const [glbDimW, setGlbDimW] = useState('1.4');
+  const [glbDimH, setGlbDimH] = useState('0.9');
+  const [glbDimD, setGlbDimD] = useState('0.8');
+  const [glbLinkQuery, setGlbLinkQuery] = useState('');
+  const [glbLinkCandidates, setGlbLinkCandidates] = useState<CatalogProductLinkCandidate[]>([]);
+  const [glbLinkProduct, setGlbLinkProduct] = useState<CatalogProductLinkCandidate | null>(null);
+  const [glbUploadBusy, setGlbUploadBusy] = useState(false);
+  const glbFileInput = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    preloadImportantCommercialGlbs();
+    const unsub = onCustomGlbModelsChange(setCustomGlbModels);
+    void fetchCustomGlbModels();
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!addOpen) return;
+    void fetchCustomGlbModels();
+    if (addTab === 'upload-glb') {
+      void fetchAvailableBrandNames().then(setBrandNames);
+    }
+  }, [addOpen, addTab]);
+
+  useEffect(() => {
+    if (addTab !== 'upload-glb' || glbLinkQuery.trim().length < 2) {
+      setGlbLinkCandidates([]);
+      return;
+    }
+    let alive = true;
+    const t = window.setTimeout(() => {
+      void searchCatalogProductsForLinking(glbBrand, glbLinkQuery).then((rows) => {
+        if (alive) setGlbLinkCandidates(rows);
+      });
+    }, 220);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [addTab, glbBrand, glbLinkQuery]);
+
+  const allLibraryItems = useMemo(
+    () => [...customGlbModels, ...WORKSPACE_MODEL_LIBRARY],
+    [customGlbModels],
+  );
+
+  const filteredWorkspaceItems = useMemo(() => {
     const q = wsQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.shortLabel.toLowerCase().includes(q) ||
-      item.summary.toLowerCase().includes(q) ||
-      item.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  });
+    return allLibraryItems.filter((item) => {
+      if (wsCategory === 'custom') {
+        if (!item.directGlbUrl) return false;
+      } else if (wsCategory !== 'all' && item.category !== wsCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.shortLabel.toLowerCase().includes(q) ||
+        (item.brand ? item.brand.toLowerCase().includes(q) : false) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [allLibraryItems, wsCategory, wsQuery]);
 
   // In PRO the drawing tools live in the editor's build dock (ProOverlay), with
   // labels; this bar keeps the views, history and the way out.
@@ -256,43 +330,74 @@ export function ViewerToolbar({
                     className={`db-model-popover__tab ${addTab === 'workspace' ? 'is-active' : ''}`}
                     onClick={() => setAddTab('workspace')}
                   >
-                    Workspace ({WORKSPACE_MODEL_LIBRARY.length})
+                    Library ({allLibraryItems.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`db-model-popover__tab ${addTab === 'upload-glb' ? 'is-active' : ''}`}
+                    onClick={() => setAddTab('upload-glb')}
+                  >
+                    Upload GLB
                   </button>
                   <button
                     type="button"
                     className={`db-model-popover__tab ${addTab === 'sculta' ? 'is-active' : ''}`}
                     onClick={() => setAddTab('sculta')}
                   >
-                    Custom / Sculta AI
+                    Sculta AI
                   </button>
                 </div>
 
                 {addTab === 'workspace' ? (
                   <div>
-                    <input
-                      type="text"
-                      value={wsQuery}
-                      onChange={(e) => setWsQuery(e.target.value)}
-                      placeholder="Search boardroom, bench, cubicle, phone booth..."
-                      style={{
-                        width: '100%',
-                        fontSize: 11.5,
-                        padding: '6px 9px',
-                        borderRadius: 7,
-                        border: '1px solid #cbd5e1',
-                        background: '#ffffff',
-                        color: '#0f172a',
-                        marginBottom: 8,
-                        boxSizing: 'border-box',
-                      }}
-                    />
+                    <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                      <input
+                        type="text"
+                        value={wsQuery}
+                        onChange={(e) => setWsQuery(e.target.value)}
+                        placeholder="Search NARBUTAS, linear train, bed, fashion, kiosk..."
+                        style={{
+                          flex: 1,
+                          fontSize: 11.5,
+                          padding: '6px 9px',
+                          borderRadius: 7,
+                          border: '1px solid #cbd5e1',
+                          background: '#ffffff',
+                          color: '#0f172a',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAddTab('upload-glb')}
+                        title="Upload a .glb 3D model to enrich your shared brand GLB database"
+                        style={{
+                          width: 'auto',
+                          height: 'auto',
+                          padding: '5px 9px',
+                          borderRadius: 7,
+                          border: '1px solid rgba(59,130,246,0.35)',
+                          background: 'rgba(59,130,246,0.08)',
+                          color: '#1d4ed8',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          whiteSpace: 'nowrap',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Upload size={11} /> + GLB
+                      </button>
+                    </div>
                     <div className="db-model-popover__pills">
                       <button
                         type="button"
                         className={`db-model-popover__pill ${wsCategory === 'all' ? 'is-active' : ''}`}
                         onClick={() => setWsCategory('all')}
                       >
-                        All ({WORKSPACE_MODEL_LIBRARY.length})
+                        All ({allLibraryItems.length})
                       </button>
                       {WORKSPACE_LIBRARY_CATEGORIES.map((cat) => (
                         <button
@@ -301,7 +406,7 @@ export function ViewerToolbar({
                           className={`db-model-popover__pill ${wsCategory === cat.id ? 'is-active' : ''}`}
                           onClick={() => setWsCategory(cat.id)}
                         >
-                          {cat.label}
+                          {cat.id === 'custom' ? `${cat.label} (${customGlbModels.length})` : cat.label}
                         </button>
                       ))}
                     </div>
@@ -320,7 +425,7 @@ export function ViewerToolbar({
                             setAddBusy(true);
                             setAddStatus(`Placing ${item.shortLabel}...`);
                             try {
-                              const res = await installWorkspaceLibraryModel(item.id);
+                              const res = await installWorkspaceLibraryModel(item);
                               if (res) {
                                 selectNodes([res.nodeId]);
                                 setAddStatus(null);
@@ -345,12 +450,270 @@ export function ViewerToolbar({
                           <div className="db-model-popover__card-info">
                             <span className="db-model-popover__card-title">{item.shortLabel}</span>
                             <span className="db-model-popover__card-meta">
+                              {item.brand ? `${item.brand} · ` : ''}
                               {item.dimensionsM[0].toFixed(1)}×{item.dimensionsM[2].toFixed(1)}m
-                              {item.seats ? ` · ${item.seats} pax` : ''}
+                              {item.seats ? ` · ${item.seats}p` : ''}
                             </span>
                           </div>
                         </button>
                       ))}
+                      {filteredWorkspaceItems.length === 0 && (
+                        <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: '#64748b', padding: '14px 8px', textAlign: 'center' }}>
+                          {wsCategory === 'custom'
+                            ? 'No uploaded GLB models yet. Click "+ GLB" to upload one to your database.'
+                            : 'No matching models found. Try another keyword or upload a custom .glb.'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : addTab === 'upload-glb' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    <div style={{ fontSize: 11, color: '#475569', lineHeight: 1.35 }}>
+                      Upload a binary <code>.glb</code> model (up to 25 MB) to save it to your shared Supabase <b>furniture-glb</b> library and optionally link it to a BOQ v2 brand product.
+                    </div>
+                    <button
+                      type="button"
+                      className="db-btn-quiet"
+                      disabled={glbUploadBusy}
+                      onClick={() => glbFileInput.current?.click()}
+                      style={{ width: '100%', height: 'auto', padding: '7px 10px', justifyContent: 'center' }}
+                    >
+                      <Upload size={12} /> {glbFile ? `${glbFile.name} (${(glbFile.size / 1024 / 1024).toFixed(2)} MB)` : 'Choose .glb 3D Model File'}
+                    </button>
+                    <input
+                      ref={glbFileInput}
+                      type="file"
+                      accept=".glb,model/gltf-binary"
+                      hidden
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setGlbUploadBusy(true);
+                        setAddStatus('Inspecting GLB geometry & dimensions...');
+                        try {
+                          const info = await inspectGlbFile(file);
+                          setGlbFile(file);
+                          setGlbInspect(info);
+                          const pretty = file.name.replace(/\.glb$/i, '').replace(/[_-]+/g, ' ').trim();
+                          setGlbName((prev) => prev || pretty);
+                          setGlbDimW(String(info.dimensionsM[0]));
+                          setGlbDimH(String(info.dimensionsM[1]));
+                          setGlbDimD(String(info.dimensionsM[2]));
+                          setAddStatus(`Ready: ${info.meshCount || 1} meshes · ${info.dimensionsM[0]}×${info.dimensionsM[2]}×${info.dimensionsM[1]}m`);
+                        } catch (err) {
+                          setGlbFile(null);
+                          setGlbInspect(null);
+                          setAddStatus(err instanceof Error ? err.message : 'Invalid GLB file');
+                        } finally {
+                          setGlbUploadBusy(false);
+                        }
+                      }}
+                    />
+
+                    {glbInspect && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 7px', borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                        {glbInspect.thumbnailDataUrl && (
+                          <img
+                            src={glbInspect.thumbnailDataUrl}
+                            alt="GLB preview"
+                            style={{ width: 44, height: 44, borderRadius: 6, objectFit: 'cover', border: '1px solid #cbd5e1' }}
+                          />
+                        )}
+                        <div style={{ fontSize: 10.5, color: '#334155', lineHeight: 1.35 }}>
+                          <div><b>{glbInspect.meshCount || 1}</b> meshes · {(glbInspect.fileBytes / 1024).toFixed(0)} KB</div>
+                          <div>Auto-measured: {glbInspect.dimensionsM[0]}W × {glbInspect.dimensionsM[2]}D × {glbInspect.dimensionsM[1]}H m</div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={glbName}
+                        onChange={(e) => setGlbName(e.target.value)}
+                        placeholder="Model Name (e.g. NOVA U 4-Pax)"
+                        disabled={glbUploadBusy}
+                        style={{ gridColumn: '1 / -1', fontSize: 11.5, padding: '5px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
+                      />
+                      <select
+                        value={glbBrand}
+                        onChange={(e) => setGlbBrand(e.target.value)}
+                        disabled={glbUploadBusy}
+                        style={{ fontSize: 11, padding: '5px 7px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
+                      >
+                        {brandNames.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={glbCategory}
+                        onChange={(e) => setGlbCategory(e.target.value as WorkspaceLibraryCategory)}
+                        disabled={glbUploadBusy}
+                        style={{ fontSize: 11, padding: '5px 7px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
+                      >
+                        {WORKSPACE_LIBRARY_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                      <label style={{ fontSize: 10, color: '#64748b' }}>
+                        Width (m)
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.15"
+                          value={glbDimW}
+                          onChange={(e) => setGlbDimW(e.target.value)}
+                          style={{ width: '100%', fontSize: 11, padding: '4px 6px', borderRadius: 5, border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                        />
+                      </label>
+                      <label style={{ fontSize: 10, color: '#64748b' }}>
+                        Depth (m)
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.15"
+                          value={glbDimD}
+                          onChange={(e) => setGlbDimD(e.target.value)}
+                          style={{ width: '100%', fontSize: 11, padding: '4px 6px', borderRadius: 5, border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                        />
+                      </label>
+                      <label style={{ fontSize: 10, color: '#64748b' }}>
+                        Height (m)
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.15"
+                          value={glbDimH}
+                          onChange={(e) => setGlbDimH(e.target.value)}
+                          style={{ width: '100%', fontSize: 11, padding: '4px 6px', borderRadius: 5, border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                        />
+                      </label>
+                    </div>
+
+                    <div>
+                      <input
+                        type="text"
+                        value={glbLinkQuery}
+                        onChange={(e) => {
+                          setGlbLinkQuery(e.target.value);
+                          setGlbLinkProduct(null);
+                        }}
+                        placeholder={`Optional: link to ${glbBrand} product in BOQ v2 DB...`}
+                        disabled={glbUploadBusy}
+                        style={{ width: '100%', fontSize: 11, padding: '5px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', boxSizing: 'border-box' }}
+                      />
+                      {glbLinkProduct && (
+                        <div style={{ fontSize: 10.5, color: '#0f766e', marginTop: 3 }}>
+                          Linked to DB product: <b>{glbLinkProduct.brand} — {glbLinkProduct.model}</b>
+                        </div>
+                      )}
+                      {!glbLinkProduct && glbLinkCandidates.length > 0 && (
+                        <div style={{ maxHeight: 88, overflowY: 'auto', marginTop: 3, border: '1px solid #e2e8f0', borderRadius: 6, background: '#fff' }}>
+                          {glbLinkCandidates.map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() => {
+                                setGlbLinkProduct(cand);
+                                setGlbLinkQuery(cand.model);
+                                setGlbLinkCandidates([]);
+                              }}
+                              style={{
+                                width: '100%',
+                                height: 'auto',
+                                textAlign: 'left',
+                                justifyContent: 'flex-start',
+                                padding: '4px 7px',
+                                fontSize: 10.5,
+                                color: '#1e293b',
+                                borderBottom: '1px solid #f1f5f9',
+                                borderRadius: 0,
+                              }}
+                            >
+                              {cand.brand} · {cand.model}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {addStatus && (
+                      <div style={{ fontSize: 11, color: '#0f766e' }}>{addStatus}</div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="db-wall-btn"
+                        disabled={glbUploadBusy || !glbFile}
+                        style={{ flex: 1, height: 'auto', padding: '7px 10px', justifyContent: 'center' }}
+                        onClick={async () => {
+                          if (!glbFile) return;
+                          setGlbUploadBusy(true);
+                          setAddStatus('Uploading GLB to library...');
+                          try {
+                            const dims: [number, number, number] = [
+                              Math.max(0.15, Number(glbDimW) || 1.2),
+                              Math.max(0.15, Number(glbDimH) || 0.9),
+                              Math.max(0.15, Number(glbDimD) || 0.8),
+                            ];
+                            const res = await uploadCustomGlbModel({
+                              file: glbFile,
+                              name: glbName.trim() || glbFile.name.replace(/\.glb$/i, ''),
+                              brand: glbBrand,
+                              category: glbCategory,
+                              dimensionsM: dims,
+                              thumbnailBlob: glbInspect?.thumbnailBlob,
+                              thumbnailDataUrl: glbInspect?.thumbnailDataUrl,
+                              catalogProductId: glbLinkProduct?.id ?? null,
+                            });
+                            const placed = await installWorkspaceLibraryModel(res.item);
+                            if (placed) selectNodes([placed.nodeId]);
+                            setAddStatus(
+                              res.persisted
+                                ? `Saved to Supabase DB${res.linkedCatalogProduct ? ' & linked to BOQ product' : ''} and placed in scene!`
+                                : 'Placed locally (sign in to persist to shared Supabase DB).',
+                            );
+                            setGlbFile(null);
+                            setGlbInspect(null);
+                            setGlbName('');
+                            setGlbLinkQuery('');
+                            setGlbLinkProduct(null);
+                            if (placed) setAddOpen(false);
+                          } catch (err) {
+                            setAddStatus(err instanceof Error ? err.message : 'GLB upload failed');
+                          } finally {
+                            setGlbUploadBusy(false);
+                          }
+                        }}
+                      >
+                        {glbUploadBusy ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                        {currentUser() ? 'Upload to DB & Place' : 'Place Locally'}
+                      </button>
+                      {authConfigured() && !currentUser() && (
+                        <button
+                          type="button"
+                          onClick={() => openSignIn('Sign in to save uploaded GLB models into your shared Supabase catalog.')}
+                          style={{
+                            width: 'auto',
+                            height: 'auto',
+                            padding: '6px 9px',
+                            borderRadius: 7,
+                            border: '1px solid #cbd5e1',
+                            background: '#fff',
+                            color: '#1e293b',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Sign in
+                        </button>
+                      )}
                     </div>
                   </div>
                 ) : (

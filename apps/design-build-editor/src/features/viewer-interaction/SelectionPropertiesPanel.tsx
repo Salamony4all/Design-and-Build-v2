@@ -146,6 +146,7 @@ function WallCladdingDecorSection({
   const [scultaBusy, setScultaBusy] = useState(false);
   const [scultaPrompt, setScultaPrompt] = useState('');
   const [scultaRefImage, setScultaRefImage] = useState<{ dataUrl: string; title: string } | null>(null);
+  const [forceDepthRelief, setForceDepthRelief] = useState(false);
   const [scultaStatus, setScultaStatus] = useState<string | null>(null);
   const artFileRef = useRef<HTMLInputElement | null>(null);
   const wallRefInputRef = useRef<HTMLInputElement | null>(null);
@@ -640,16 +641,43 @@ function WallCladdingDecorSection({
           <Upload size={12} /> {scultaRefImage ? 'Change Gypsum / Wall Reference' : 'Upload Gypsum Art / Wall Reference Photo'}
         </button>
         {scultaRefImage && (
-          <div className="db-wall-art-preview">
-            <img src={scultaRefImage.dataUrl} alt={scultaRefImage.title} />
-            <span>{scultaRefImage.title}</span>
-            <button
-              type="button"
-              className="db-wall-reset"
-              onClick={() => setScultaRefImage(null)}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
+            <div className="db-wall-art-preview">
+              <img src={scultaRefImage.dataUrl} alt={scultaRefImage.title} />
+              <span>{scultaRefImage.title}</span>
+              <button
+                type="button"
+                className="db-wall-reset"
+                onClick={() => setScultaRefImage(null)}
+              >
+                Clear
+              </button>
+            </div>
+            <label
+              title="Carve real 3D photo relief + CNC heightmap directly via Depth Anything V2 (no AI Studio key required). Leave unchecked for AI Studio multi-part joinery decomposition."
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: forceDepthRelief ? '#0f766e' : '#334155',
+                background: forceDepthRelief ? 'rgba(15,118,110,0.09)' : 'rgba(241,245,249,0.9)',
+                border: `1px solid ${forceDepthRelief ? 'rgba(15,118,110,0.35)' : 'rgba(148,163,184,0.35)'}`,
+                borderRadius: 6,
+                padding: '4px 7px',
+                cursor: 'pointer',
+              }}
             >
-              Clear
-            </button>
+              <input
+                type="checkbox"
+                checked={forceDepthRelief}
+                disabled={scultaBusy}
+                onChange={(e) => setForceDepthRelief(e.target.checked)}
+                style={{ margin: 0, accentColor: '#0f766e' }}
+              />
+              <span>3D Carved Relief (Depth Anything V2 · no AI key needed)</span>
+            </label>
           </div>
         )}
         <input
@@ -694,13 +722,20 @@ function WallCladdingDecorSection({
           onClick={async () => {
             if (!wallIds[0] || (!scultaPrompt.trim() && !scultaRefImage)) return;
             setScultaBusy(true);
-            setScultaStatus(scultaRefImage ? 'Analyzing reference photo & space context...' : 'Building parametric wall addon...');
+            setScultaStatus(
+              forceDepthRelief && scultaRefImage
+                ? 'Extracting 3D bas-relief heightfield via Depth Anything V2...'
+                : scultaRefImage
+                  ? 'Analyzing reference photo & space context...'
+                  : 'Building parametric wall addon...',
+            );
             try {
               const res = await installScultaWallAddon({
                 wallId: wallIds[0],
                 prompt: scultaPrompt.trim() || undefined,
                 referenceImageDataUrl: scultaRefImage?.dataUrl,
                 referenceImageTitle: scultaRefImage?.title,
+                forceDepthRelief,
                 side: mountedSide,
                 onInvalidate,
               });

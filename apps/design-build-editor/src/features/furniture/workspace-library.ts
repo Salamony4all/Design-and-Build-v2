@@ -21,6 +21,7 @@ import {
   registerManagedGlbBlob,
 } from './plan-furniture';
 import {
+  PRELOAD_PRIORITY_GLB_SLUGS,
   WORKSPACE_LIBRARY_BY_ID,
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
@@ -33,6 +34,7 @@ import {
 } from './workspace-library-catalog';
 
 export {
+  PRELOAD_PRIORITY_GLB_SLUGS,
   WORKSPACE_LIBRARY_BY_ID,
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
@@ -42,6 +44,45 @@ export {
   type WorkspaceLibraryCategoryMeta,
   type WorkspaceLibraryItem,
 };
+
+let preloadedOnce = false;
+
+/**
+ * Gently pre-warms the browser HTTP cache with high-frequency commercial PBR GLBs
+ * (NARBUTAS workstations & chairs, beddings, lounges, shelving) on idle slices
+ * so 1-click model placement is near-instant without impacting main-thread INP.
+ */
+export function preloadImportantCommercialGlbs(): void {
+  if (preloadedOnce || typeof window === 'undefined' || typeof fetch !== 'function') return;
+  preloadedOnce = true;
+
+  const urls = PRELOAD_PRIORITY_GLB_SLUGS
+    .map((slug) => COMMERCIAL_GLB_BY_SLUG.get(slug))
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .map((entry) => resolveCommercialAssetUrl(entry.src, entry.cdnSrc));
+
+  const scheduleIdle = (cb: () => void) => {
+    const w = window as unknown as { requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => void };
+    if (typeof w.requestIdleCallback === 'function') {
+      w.requestIdleCallback(cb, { timeout: 4000 });
+    } else {
+      window.setTimeout(cb, 650);
+    }
+  };
+
+  let cursor = 0;
+  const nextBatch = () => {
+    const batch = urls.slice(cursor, cursor + 3);
+    cursor += 3;
+    if (batch.length === 0) return;
+    Promise.allSettled(
+      batch.map((url) => fetch(url, { cache: 'force-cache', credentials: 'same-origin' })),
+    ).finally(() => {
+      if (cursor < urls.length) scheduleIdle(nextBatch);
+    });
+  };
+  scheduleIdle(nextBatch);
+}
 
 const proceduralExporter = new GLTFExporter();
 const proceduralBlobCache = new Map<string, Promise<string>>();
@@ -54,6 +95,24 @@ export async function resolveWorkspaceLibraryAsset(
   item: WorkspaceLibraryItem,
   originOverride?: string,
 ): Promise<{ asset: AssetInput; geometrySpec?: CustomModelRecipe; catalogId?: string }> {
+  // 1. User-uploaded or Supabase-backed direct GLB URL
+  if (item.directGlbUrl) {
+    const asset: AssetInput = {
+      id: item.id,
+      category: 'furniture',
+      tags: ['floor', ...item.tags],
+      name: item.name,
+      src: item.directGlbUrl,
+      thumbnail: item.directThumbUrl || WORKSPACE_THUMB_SVG,
+      dimensions: [...item.dimensionsM],
+      offset: [0, item.offsetY ?? 0, 0],
+      rotation: [0, 0, 0],
+      scale: item.scaleOverride ? [...item.scaleOverride] : [1, 1, 1],
+    };
+    return { asset, catalogId: item.customModelId || item.id };
+  }
+
+  // 2. Verified commercial PBR GLB from the preloaded commercial catalog
   if (item.commercialSlug) {
     const entry = COMMERCIAL_GLB_BY_SLUG.get(item.commercialSlug);
     if (entry) {
@@ -170,10 +229,13 @@ function findPlacementPoint(nodes: Record<string, Record<string, unknown>>): { l
  * Pascal ItemNode, ready to drag, rotate, render, and export to BOQ/shop drawings.
  */
 export async function installWorkspaceLibraryModel(
-  modelId: string,
+  modelIdOrItem: string | WorkspaceLibraryItem,
   positionOverride?: [number, number],
 ): Promise<{ nodeId: string; item: WorkspaceLibraryItem } | null> {
-  const item = WORKSPACE_LIBRARY_BY_ID.get(modelId);
+  const item =
+    typeof modelIdOrItem === 'string'
+      ? WORKSPACE_LIBRARY_BY_ID.get(modelIdOrItem)
+      : modelIdOrItem;
   if (!item) return null;
 
   const scene = getPascalStores().useScene.getState() as unknown as {

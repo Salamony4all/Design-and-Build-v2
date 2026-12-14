@@ -93,7 +93,71 @@ export const LEGACY_POLYHAVEN_UPGRADE_MAP: Readonly<Record<string, string>> = {
   pachira_aquatica_01: 'statement-plant-tropical',
   modern_ceiling_lamp_01: 'statement-chandelier-linear',
   ornate_mirror_01: 'hotel-mirror-black',
+  chinese_screen_panels: 'whiteboard-mobile',
 };
+
+/**
+ * Hardened brand-aware commercial GLB resolver: maps real products from the shared
+ * Supabase brands DB (NARBUTAS, M&W, Ottimo, Arper, B&T Design, Nurus, Teknion ME,
+ * Raha, Cloud Nine, Danube Home, Home Centre, HADID, FREZZA, Ofifran, Dauphin, Sedus)
+ * directly to a verified commercial PBR GLB slug with zero legacy Poly Haven fallbacks.
+ */
+export function resolveBrandModelToCommercialSlug(
+  brand = '',
+  model = '',
+  subtype = '',
+  shape = '',
+): string | null {
+  const hay = `${brand} ${model} ${subtype} ${shape}`.toLowerCase();
+  // NARBUTAS signature series
+  if (/narbutas|\bnova\s*u\b|\bnova\s*wood\b|\bzedo\b|\bd[- ]?chair\b|\bofy\b|\bsandie\b|\bsurf\b|\bt[ -]?easy\b|\btwist\s*&?\s*sit\b|\bsilent\s*room\b|\bsonus\b/.test(hay)) {
+    if (/sit[- ]?stand|active|motion|b[- ]?active|q[- ]?active/.test(hay)) return 'workstation-sitstand';
+    if (/nova|zedo|workstation|bench\s*desk/.test(hay) && !/meeting|conference|chair|lounge/.test(hay)) return 'workstation-bay-oak';
+    if (/sandie.*exec|north\s*cape|d[- ]?chair.*exec|executive.*chair/.test(hay)) return 'executive-chair-leather';
+    if (/ofy|surf/.test(hay)) return 'task-chair-mesh-compact';
+    if (/d[- ]?chair|task.*chair|swivel/.test(hay)) return 'task-chair-mesh';
+    if (/wind|polytone|ciff|moon|eva|conference.*chair/.test(hay)) return 'conference-chair-ribbed';
+    if (/twist.*sit|vegas|kopa|danae|tula|salida|lounge/.test(hay)) return 'lounge-armchair-boucle';
+    if (/flip[- ]?top|forum|nova.*meeting|zedo.*meeting|meeting.*table/.test(hay)) return 'meeting-table-rect-2m';
+    if (/silent\s*room|sonus|booth|pod/.test(hay)) return 'banquette-corner-l';
+    if (/domino.*reception|choice.*cabinet/.test(hay)) return 'credenza-modern-white-oak';
+  }
+  // Hospitality & Beddings brands (Raha, Cloud Nine, Danube Home, Home Centre, HADID)
+  if (/bed|mattress|raha|cloud\s*nine/.test(hay) && !/bedside|nightstand/.test(hay)) {
+    if (/single|twin|bunk/.test(hay)) return /grey|gray|fabric|tuft/.test(hay) ? 'hotel-bed-single-grey' : 'hotel-bed-single-oak';
+    if (/brass|gold|royal/.test(hay)) return 'hotel-bed-king-brass';
+    if (/queen|160|150/.test(hay)) return 'hotel-bed-queen-tufted';
+    return 'hotel-bed-king-tufted';
+  }
+  if (/nightstand|bedside/.test(hay)) return 'hotel-nightstand-walnut';
+  if (/wardrobe|closet/.test(hay)) return /mirror/.test(hay) ? 'hotel-wardrobe-mirrored' : 'hotel-wardrobe-sliding';
+  if (/dresser|chest/.test(hay)) return 'hotel-dresser-walnut';
+  // Workstations & Desks (Ottimo, M&W, Nurus, Ofifran, FREZZA, Teknion)
+  if (/sit[- ]?stand|height[- ]?adjust/.test(hay)) return 'workstation-sitstand';
+  if (/l[- ]?desk|l[- ]?shape.*desk|corner.*desk|return/.test(hay)) {
+    return /executive|director|manager/.test(hay) ? 'l-desk-executive-return' : /black|dark|charcoal/.test(hay) ? 'l-desk-corner-black' : 'l-desk-corner-oak';
+  }
+  if (/workstation|benching|face\s*to\s*face|single\s*line|cluster/.test(hay)) return 'workstation-bay-oak';
+  if (/executive.*desk|manager.*table|directional/.test(hay)) return 'desk-executive-oak';
+  // Seating & Lounges
+  if (/u[- ]?sofa|u[- ]?shape.*sofa/.test(hay)) return 'u-sofa-lounge';
+  if (/l[- ]?sofa|sectional|corner.*sofa/.test(hay)) return /chaise/.test(hay) ? 'l-sofa-chaise-right' : 'l-sofa-sectional-corner';
+  if (/\bsofa\b|settee|loveseat/.test(hay)) return /leather/.test(hay) ? 'lounge-sofa-leather' : /ecru|cream|white|ivory/.test(hay) ? 'lounge-sofa-3seat-ecru' : 'lounge-sofa-3seat-dark';
+  if (/armchair|lounge\s*chair/.test(hay)) return /emerald/.test(hay) ? 'statement-lounge-emerald' : /velvet/.test(hay) ? 'lounge-armchair-velvet' : /round|curved|tub/.test(hay) ? 'lounge-armchair-curved' : 'lounge-armchair-boucle';
+  if (/pouf|ottoman/.test(hay)) return /square|cream/.test(hay) ? 'pouf-square-cream' : 'pouf-round-charcoal';
+  if (/executive.*chair|high[- ]?back/.test(hay)) return 'executive-chair-leather';
+  if (/task.*chair|office.*chair|operator|ergonomic.*chair/.test(hay)) return 'task-chair-mesh';
+  if (/conference.*chair/.test(hay)) return 'conference-chair-ribbed';
+  if (/visitor.*chair|training.*chair|sled/.test(hay)) return 'visitor-chair-mesh';
+  // Retail / Shelving / Storage / Tables
+  if (/coffee.*table/.test(hay)) return /round|glass/.test(hay) ? 'coffee-table-round-glass' : /marble|gold/.test(hay) ? 'coffee-table-marble-gold' : 'coffee-table-walnut';
+  if (/meeting.*table|boardroom|conference.*table/.test(hay)) return /round|circular/.test(hay) ? 'meeting-table-round' : /boardroom|long|large/.test(hay) ? 'meeting-table-rect-long' : 'meeting-table-rect-2m';
+  if (/shelv|bookcase|gondola|display.*rack/.test(hay)) return /walnut|dark/.test(hay) ? 'shelving-steel-walnut' : 'shelving-steel-oak';
+  if (/archive|filing|locker|storage.*rack/.test(hay)) return 'storage-rack-archive';
+  if (/pedestal/.test(hay)) return 'pedestal-mobile-rolling';
+  if (/credenza|sideboard|reception/.test(hay)) return 'credenza-modern-white-oak';
+  return null;
+}
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const r3 = (v: number) => Math.round(v * 1000) / 1000;

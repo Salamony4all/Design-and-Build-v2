@@ -507,6 +507,7 @@ export async function POST(req: NextRequest) {
       referenceImageDataUrl?: string;
       referenceImageTitle?: string;
       applyReferenceSkin?: boolean;
+      forceDepthRelief?: boolean;
       includeStep?: boolean;
     };
 
@@ -545,8 +546,10 @@ export async function POST(req: NextRequest) {
     const hasAiKey = Boolean(provider?.apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
     let aiFailureReason: string | null = null;
 
-    // When both a live Sculta engine AND an LLM key are available, synthesize bespoke Sculta-Pipe code on the fly!
-    if (hasLiveScultaEngine && hasAiKey) {
+    // When both a live Sculta engine AND an LLM key are available (and caller did not
+    // explicitly force direct Depth Anything V2 photo relief), synthesize bespoke CAD!
+    const forceDepthRelief = body.forceDepthRelief === true && body.placement === 'wall-side' && hasRefImage;
+    if (hasLiveScultaEngine && hasAiKey && !forceDepthRelief) {
       const wallContextText = body.hostWall
         ? `\nHost elevation wall dimensions (mm): width/developed_arc=${body.hostWall.wallLengthMm}, height=${body.hostWall.wallHeightMm}, thickness=${body.hostWall.wallThicknessMm}${
             body.hostWall.curveOffsetMm && Math.abs(body.hostWall.curveOffsetMm) >= 15

@@ -673,6 +673,300 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     return group;
   }
 
+  // ── 3c. Retail, Fashion Shop Fixtures, Kiosks & Exhibition Display Booths ──
+  if (
+    subtype === 'fashion-clothing-rail' ||
+    subtype === 'fashion-wall-bay' ||
+    subtype === 'retail-display-table' ||
+    subtype === 'fashion-mannequin-podium' ||
+    subtype === 'fitting-room' ||
+    subtype === 'glass-vitrine' ||
+    subtype === 'retail-wall-shelving' ||
+    subtype === 'retail-gondola' ||
+    subtype === 'retail-checkout' ||
+    subtype === 'exhibition-booth' ||
+    subtype === 'mall-kiosk'
+  ) {
+    const w = Math.max(0.55, recipe.widthM || 1.6);
+    const d = Math.max(0.4, recipe.depthM || 0.7);
+    const h = Math.max(0.85, recipe.heightM || 1.8);
+    const holder = new THREE.Group();
+    const brassMat = stdMat(look.accent || '#b5925b', 0.28, 0.78);
+    const stoneMat = stdMat(look.secondary || '#ebe6de', 0.28, 0.05);
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: '#ffebd0',
+      emissive: '#ffc97a',
+      emissiveIntensity: 0.55,
+      roughness: 0.3,
+    });
+    const vitrineGlassMat = new THREE.MeshStandardMaterial({
+      color: '#d8eef5',
+      roughness: 0.08,
+      metalness: 0.1,
+      opacity: 0.34,
+      transparent: true,
+      depthWrite: false,
+    });
+
+    if (subtype === 'fashion-clothing-rail') {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w, 0.09, d), stoneMat);
+      plinth.position.y = 0.045;
+      holder.add(plinth);
+      const railH = h - 0.09;
+      for (const sx of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, railH, 12), brassMat);
+        post.position.set(sx * (w / 2 - 0.08), 0.09 + railH / 2, 0);
+        holder.add(post);
+      }
+      const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, w - 0.14, 12), brassMat);
+      topBar.rotation.z = Math.PI / 2;
+      topBar.position.set(0, h - 0.03, 0);
+      const midBar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, w - 0.16, 12), brassMat);
+      midBar.rotation.z = Math.PI / 2;
+      midBar.position.set(0, h * 0.56, d * 0.16);
+      holder.add(topBar, midBar);
+      const palette = ['#d8cfc4', '#8f7d6e', '#2f353d', '#c3b2a0', '#606d7a', '#dfd8ce'];
+      const garmentCount = Math.max(5, Math.min(14, Math.round((w - 0.28) / 0.11)));
+      for (let i = 0; i < garmentCount; i++) {
+        const gx = -(w - 0.32) / 2 + (i / Math.max(1, garmentCount - 1)) * (w - 0.32);
+        const gMat = stdMat(palette[i % palette.length]!, 0.84, 0.02);
+        const garment = new THREE.Mesh(new THREE.BoxGeometry(0.042, Math.min(0.86, railH * 0.56), Math.min(0.42, d * 0.68)), gMat);
+        garment.position.set(gx, h - 0.08 - Math.min(0.43, railH * 0.28), 0);
+        holder.add(garment);
+      }
+    } else if (subtype === 'fashion-wall-bay') {
+      const back = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.04), stoneMat);
+      back.position.set(0, h / 2, -d / 2 + 0.02);
+      const baseCab = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, 0.44, d - 0.04), bodyMat);
+      baseCab.position.set(0, 0.22, 0.01);
+      const baseTop = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, d), stoneMat);
+      baseTop.position.set(0, 0.455, 0);
+      const header = new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, d * 0.85), bodyMat);
+      header.position.set(0, h - 0.04, -d * 0.075);
+      const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, 0.018, 0.03), ledMat);
+      ledStrip.position.set(0, h - 0.09, -d / 2 + 0.07);
+      holder.add(back, baseCab, baseTop, header, ledStrip);
+      for (const sx of [-1, 1]) {
+        const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.045, h, d * 0.88), bodyMat);
+        jamb.position.set(sx * (w / 2 - 0.0225), h / 2, -d * 0.06);
+        holder.add(jamb);
+      }
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, w - 0.12, 12), brassMat);
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(0, 1.48, 0.02);
+      holder.add(rail);
+      const tones = ['#dfd8cf', '#9e8b7a', '#353c45', '#c7b8a8', '#75685d'];
+      const gCnt = Math.max(6, Math.min(14, Math.round((w - 0.3) / 0.15)));
+      for (let i = 0; i < gCnt; i++) {
+        const gx = -(w - 0.32) / 2 + (i / Math.max(1, gCnt - 1)) * (w - 0.32);
+        const item = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.72, 0.34), stdMat(tones[i % tones.length]!, 0.84, 0.02));
+        item.position.set(gx, 1.08, 0.02);
+        holder.add(item);
+      }
+      for (const sy of [1.72, 2.04]) {
+        if (sy >= h - 0.15) continue;
+        const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.028, d * 0.74), stoneMat);
+        shelf.position.set(0, sy, -d * 0.1);
+        holder.add(shelf);
+        for (let f = 0; f < 4; f++) {
+          const fx = -(w * 0.34) + (f / 3) * (w * 0.68);
+          const stack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.24), stdMat(tones[(f + 1) % tones.length]!, 0.85, 0.02));
+          stack.position.set(fx, sy + 0.075, -d * 0.08);
+          holder.add(stack);
+        }
+      }
+    } else if (subtype === 'retail-display-table') {
+      const mainTop = new THREE.Mesh(new THREE.BoxGeometry(w, 0.045, d), stoneMat);
+      mainTop.position.set(0, h - 0.0225, 0);
+      holder.add(mainTop);
+      for (const sx of [-1, 1]) {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.04, h - 0.045, d - 0.08), brassMat);
+        frame.position.set(sx * (w / 2 - 0.06), (h - 0.045) / 2, 0);
+        holder.add(frame);
+      }
+      const lowerShelf = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, 0.035, d * 0.82), bodyMat);
+      lowerShelf.position.set(0, h * 0.42, 0);
+      const riser = new THREE.Mesh(new THREE.BoxGeometry(w * 0.42, 0.14, d * 0.45), bodyMat);
+      riser.position.set(0, h + 0.07, 0);
+      holder.add(lowerShelf, riser);
+      const foldColors = ['#e4ddd4', '#b89f86', '#3a424d', '#9b8d80'];
+      for (let i = 0; i < 4; i++) {
+        const fx = -w * 0.34 + (i / 3) * (w * 0.68);
+        const stack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, 0.26), stdMat(foldColors[i % foldColors.length]!, 0.86, 0.02));
+        stack.position.set(fx, h + 0.055, d * 0.24);
+        holder.add(stack);
+      }
+    } else if (subtype === 'fashion-mannequin-podium') {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w, 0.28, d), stoneMat);
+      plinth.position.y = 0.14;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.015, 0.03, d + 0.015), brassMat);
+      trim.position.y = 0.015;
+      const archBack = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, h - 0.28, 0.06), bodyMat);
+      archBack.position.set(0, 0.28 + (h - 0.28) / 2, -d / 2 + 0.04);
+      const halo = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, 0.025, 0.025), ledMat);
+      halo.position.set(0, h - 0.06, -d / 2 + 0.08);
+      holder.add(plinth, trim, archBack, halo);
+      const manMat = stdMat('#ede9e2', 0.42, 0.04);
+      const count = w >= 1.1 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        const mx = count === 1 ? 0 : (i === 0 ? -w * 0.22 : w * 0.22);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.85, 10), brassMat);
+        pole.position.set(mx, 0.28 + 0.425, 0.06);
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.56, 16), manMat);
+        torso.position.set(mx, 0.28 + 1.05, 0.06);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), manMat);
+        head.position.set(mx, 0.28 + 1.46, 0.06);
+        holder.add(pole, torso, head);
+      }
+    } else if (subtype === 'fitting-room') {
+      const wallT = 0.06;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), bodyMat);
+      back.position.set(0, h / 2, -d / 2 + wallT / 2);
+      const sideL = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d), bodyMat);
+      sideL.position.set(-w / 2 + wallT / 2, h / 2, 0);
+      const sideR = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d), bodyMat);
+      sideR.position.set(w / 2 - wallT / 2, h / 2, 0);
+      const mirror = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, Math.min(1.9, h - 0.3), 0.016), stdMat('#dce7ee', 0.06, 0.85));
+      mirror.position.set(0, 1.08, -d / 2 + wallT + 0.012);
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, w - wallT * 2, 12), brassMat);
+      rod.rotation.z = Math.PI / 2;
+      rod.position.set(0, h - 0.14, d / 2 - 0.05);
+      const drape = new THREE.Mesh(new THREE.BoxGeometry(w * 0.34, h - 0.18, 0.06), stdMat('#7a6a5e', 0.88, 0.02));
+      drape.position.set(-w / 2 + wallT + w * 0.17, (h - 0.18) / 2, d / 2 - 0.05);
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, d * 0.45), stoneMat);
+      bench.position.set(w / 2 - wallT - 0.22, 0.22, -0.05);
+      holder.add(back, sideL, sideR, mirror, rod, drape, bench);
+    } else if (subtype === 'glass-vitrine') {
+      const pedH = h >= 1.75 ? h * 0.46 : h * 0.62;
+      const glassH = h - pedH - 0.04;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, 0.07, d - 0.04), accentMat);
+      plinth.position.y = 0.035;
+      const pedestal = new THREE.Mesh(new THREE.BoxGeometry(w, pedH - 0.07, d), bodyMat);
+      pedestal.position.y = 0.07 + (pedH - 0.07) / 2;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.026, d + 0.01), stoneMat);
+      deck.position.y = pedH + 0.013;
+      const glassBox = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, glassH, d - 0.02), vitrineGlassMat);
+      glassBox.position.y = pedH + 0.026 + glassH / 2;
+      const topFrame = new THREE.Mesh(new THREE.BoxGeometry(w, 0.032, d), brassMat);
+      topFrame.position.y = h - 0.016;
+      const ledBar = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.016, d - 0.1), ledMat);
+      ledBar.position.y = h - 0.038;
+      holder.add(plinth, pedestal, deck, glassBox, topFrame, ledBar);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.018, glassH, 0.018), brassMat);
+          mullion.position.set(sx * (w / 2 - 0.014), pedH + 0.026 + glassH / 2, sz * (d / 2 - 0.014));
+          holder.add(mullion);
+        }
+      }
+    } else if (subtype === 'retail-wall-shelving') {
+      const back = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.032), stoneMat);
+      back.position.set(0, h / 2, -d / 2 + 0.016);
+      const baseCab = new THREE.Mesh(new THREE.BoxGeometry(w, 0.42, d), bodyMat);
+      baseCab.position.set(0, 0.21, 0);
+      const header = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, d), accentMat);
+      header.position.set(0, h - 0.09, 0);
+      const headerGlow = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.02, 0.03), ledMat);
+      headerGlow.position.set(0, h - 0.19, d / 2 - 0.06);
+      holder.add(back, baseCab, header, headerGlow);
+      for (const sx of [-1, 1]) {
+        const upright = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, d), accentMat);
+        upright.position.set(sx * (w / 2 - 0.02), h / 2, 0);
+        holder.add(upright);
+      }
+      const tiers = 4;
+      for (let t = 0; t < tiers; t++) {
+        const sy = 0.72 + (t / (tiers - 1)) * (h - 1.05);
+        const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.08, 0.026, d - 0.05), bodyMat);
+        shelf.position.set(0, sy, 0.01);
+        holder.add(shelf);
+      }
+    } else if (subtype === 'retail-gondola') {
+      const spine = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, h - 0.06, 0.05), accentMat);
+      spine.position.y = h / 2;
+      const baseDeck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d), bodyMat);
+      baseDeck.position.y = 0.08;
+      const topSign = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, 0.07), accentMat);
+      topSign.position.y = h - 0.05;
+      holder.add(spine, baseDeck, topSign);
+      const shelfD = (d - 0.08) / 2;
+      for (let t = 0; t < 3; t++) {
+        const sy = 0.48 + t * ((h - 0.72) / 3);
+        for (const sz of [-1, 1]) {
+          const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.024, shelfD * (1 - t * 0.1)), stoneMat);
+          shelf.position.set(0, sy, sz * (0.03 + (shelfD * (1 - t * 0.1)) / 2));
+          holder.add(shelf);
+        }
+      }
+    } else if (subtype === 'retail-checkout') {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.08, d - 0.06), accentMat);
+      plinth.position.y = 0.04;
+      const carcass = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.12, d - 0.04), bodyMat);
+      carcass.position.y = 0.08 + (h - 0.12) / 2;
+      const topSlab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, 0.04, d), stoneMat);
+      topSlab.position.y = h - 0.02;
+      const posScreen = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.25, 0.03), stdMat('#1c2026', 0.28, 0.4));
+      posScreen.position.set(-w * 0.22, h + 0.2, 0);
+      const posStand = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.035, 0.12, 10), accentMat);
+      posStand.position.set(-w * 0.22, h + 0.06, 0);
+      const glassCube = new THREE.Mesh(new THREE.BoxGeometry(w * 0.28, 0.24, d * 0.52), vitrineGlassMat);
+      glassCube.position.set(w * 0.28, h + 0.12, 0.06);
+      holder.add(plinth, carcass, topSlab, posScreen, posStand, glassCube);
+    } else if (subtype === 'exhibition-booth') {
+      const deckH = 0.08;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(w, deckH, d), stdMat('#3c434d', 0.72, 0.08));
+      deck.position.y = deckH / 2;
+      const wallH = h - deckH;
+      const backWall = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, 0.12), stoneMat);
+      backWall.position.set(0, deckH + wallH / 2, -d / 2 + 0.06);
+      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, wallH, d * 0.78), bodyMat);
+      sideWall.position.set(-w / 2 + 0.06, deckH + wallH / 2, -d * 0.11);
+      const fascia = new THREE.Mesh(new THREE.BoxGeometry(w, 0.36, 0.18), accentMat);
+      fascia.position.set(0, h - 0.18, d * 0.18);
+      const fasciaGlow = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, 0.04, 0.12), ledMat);
+      fasciaGlow.position.set(0, h - 0.37, d * 0.18);
+      const colR = new THREE.Mesh(new THREE.BoxGeometry(0.14, wallH, 0.14), accentMat);
+      colR.position.set(w / 2 - 0.08, deckH + wallH / 2, d * 0.18);
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.5, w * 0.42), 0.98, 0.58), bodyMat);
+      counter.position.set(w * 0.18, deckH + 0.49, d * 0.24);
+      const counterTop = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.54, w * 0.44), 0.036, 0.62), stoneMat);
+      counterTop.position.set(w * 0.18, deckH + 0.998, d * 0.24);
+      const screen = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.45, w * 0.44), 0.84, 0.04), stdMat('#1a1f26', 0.25, 0.4));
+      screen.position.set(0.15, deckH + 1.55, -d / 2 + 0.14);
+      holder.add(deck, backWall, sideWall, fascia, fasciaGlow, colR, counter, counterTop, screen);
+    } else {
+      const deckH = 0.07;
+      const counterH = 1.02;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(w, deckH, d), stdMat('#d8d2c8', 0.6, 0.05));
+      deck.position.y = deckH / 2;
+      const counterF = new THREE.Mesh(new THREE.BoxGeometry(w - 0.08, counterH - deckH, 0.56), bodyMat);
+      counterF.position.set(0, deckH + (counterH - deckH) / 2, d / 2 - 0.3);
+      const counterB = new THREE.Mesh(new THREE.BoxGeometry(w - 0.08, counterH - deckH, 0.52), bodyMat);
+      counterB.position.set(0, deckH + (counterH - deckH) / 2, -d / 2 + 0.28);
+      const counterL = new THREE.Mesh(new THREE.BoxGeometry(0.52, counterH - deckH, d - 1.15), bodyMat);
+      counterL.position.set(-w / 2 + 0.28, deckH + (counterH - deckH) / 2, 0);
+      const vitrine = new THREE.Mesh(new THREE.BoxGeometry(w * 0.52, 0.32, 0.46), vitrineGlassMat);
+      vitrine.position.set(0, counterH + 0.16, d / 2 - 0.3);
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(w, 0.32, d), accentMat);
+      canopy.position.y = h - 0.16;
+      const canopyGlow = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, 0.035, d - 0.16), ledMat);
+      canopyGlow.position.y = h - 0.33;
+      holder.add(deck, counterF, counterB, counterL, vitrine, canopy, canopyGlow);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, h - deckH - 0.32, 0.09), brassMat);
+          post.position.set(sx * (w / 2 - 0.07), deckH + (h - deckH - 0.32) / 2, sz * (d / 2 - 0.07));
+          holder.add(post);
+        }
+      }
+    }
+
+    holder.rotation.y = facing !== null ? Math.PI / 2 - facing : -recipe.angle;
+    group.add(holder);
+    group.userData.architecturalLock = true;
+    return group;
+  }
+
   // ── 4. Seating (booth, banquette, stool, chair, armchair, bench, sofa) ────
   if (subtype === 'booth' || subtype === 'banquette') {
     const isBooth = subtype === 'booth';
