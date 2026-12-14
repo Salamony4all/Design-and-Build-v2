@@ -9,12 +9,38 @@ import {
 } from './workspace-library-catalog';
 
 describe('Expanded Workspace 3D Models Library', () => {
-  it('covers Meeting Rooms, Workstations, Cubicles & Pods, and Support & Storage with unique valid entries', () => {
-    expect(WORKSPACE_MODEL_LIBRARY.length).toBeGreaterThanOrEqual(28);
+  it('covers Meeting Rooms, Workstations (Linear & Back-to-Back Trains), Cubicles & Pods, and Support & Storage with unique valid entries', () => {
+    expect(WORKSPACE_MODEL_LIBRARY.length).toBeGreaterThanOrEqual(48);
     const ids = new Set<string>();
     for (const cat of WORKSPACE_LIBRARY_CATEGORIES) {
       const inCat = WORKSPACE_MODEL_LIBRARY.filter((m) => m.category === cat.id);
-      expect(inCat.length).toBeGreaterThanOrEqual(6);
+      expect(inCat.length).toBeGreaterThanOrEqual(8);
+    }
+    // Verify Brands DB workstation train & cluster families are explicitly present
+    const requiredIds = [
+      'ws-linear-2pax',
+      'ws-linear-3pax',
+      'ws-linear-4pax',
+      'ws-bench-2pax',
+      'ws-bench-4pax',
+      'ws-bench-6pax',
+      'ws-bench-8pax',
+      'ws-bench-4pax-glass',
+      'ws-bench-6pax-glass',
+      'ws-bench-4pax-credenza',
+      'ws-bench-4pax-sitstand',
+      'ws-callcenter-4pax',
+      'ws-callcenter-6pax',
+      'ws-cluster-2pax-t',
+      'ws-cluster-2pax-u',
+      'ws-cluster-3pax-120',
+      'ws-cluster-4pax-plus',
+      'ws-training-fliptop',
+      'ws-meeting-pod-2pax',
+      'ws-meeting-pod-6pax',
+    ];
+    for (const reqId of requiredIds) {
+      expect(WORKSPACE_MODEL_LIBRARY.some((m) => m.id === reqId), `Expected library item ${reqId}`).toBe(true);
     }
     for (const item of WORKSPACE_MODEL_LIBRARY) {
       expect(ids.has(item.id)).toBe(false);

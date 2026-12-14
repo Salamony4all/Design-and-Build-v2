@@ -900,15 +900,38 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     return group;
   }
 
-  if (subtype === 'cubicle-pod' || subtype === 'cubicle-single' || (subtype === 'workstation' && long >= 1.35)) {
-    const w = Math.max(1.35, recipe.widthM || 2.8);
-    const d = Math.max(0.75, recipe.depthM || 1.55);
+  if (
+    subtype === 'cubicle-pod' ||
+    subtype === 'cubicle-single' ||
+    subtype === 'workstation-linear' ||
+    subtype === 'workstation-glass' ||
+    subtype === 'workstation-credenza' ||
+    subtype === 'workstation-sitstand' ||
+    subtype === 'workstation-callcenter' ||
+    subtype === 'workstation-t-shape' ||
+    subtype === 'workstation-u-shape' ||
+    subtype === 'workstation-120' ||
+    subtype === 'training-table' ||
+    (subtype === 'workstation' && long >= 1.35)
+  ) {
+    const w = Math.max(1.2, recipe.widthM || 2.8);
+    const d = Math.max(0.65, recipe.depthM || 1.55);
     const deskH = 0.74;
-    const screenH = subtype === 'cubicle-single' ? 1.32 : 1.24;
+    const screenH =
+      subtype === 'cubicle-single' || subtype === 'workstation-callcenter'
+        ? Math.max(1.32, recipe.heightM || 1.36)
+        : Math.max(1.2, recipe.heightM || 1.24);
     const oakMat = stdMat(look.body, 0.56, 0.04);
     const feltMat = stdMat(look.secondary, 0.88, 0.02);
     const trimMat = stdMat('#b4bcc4', 0.32, 0.72);
     const screenMat = stdMat('#1c2026', 0.28, 0.35);
+    const glassSpineMat = new THREE.MeshStandardMaterial({
+      color: '#cfe8f2',
+      roughness: 0.14,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+    });
     const holder = new THREE.Group();
 
     const addMonitorAt = (mx: number, mz: number, rotY: number) => {
@@ -927,14 +950,125 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       holder.add(mGroup);
     };
 
-    const addPedestalAt = (px: number, pz: number) => {
+    const addPedestalAt = (px: number, pz: number, rotY = 0) => {
       const ped = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.52), stdMat('#e4e6e8', 0.55, 0.08));
       ped.position.set(px, 0.31, pz);
+      ped.rotation.y = rotY;
       holder.add(ped);
     };
 
-    if (subtype === 'cubicle-pod') {
-      // 4-seat cross-partitioned acoustic cubicle pod
+    if (subtype === 'training-table') {
+      // Flip-top modular folding training desk with steel T-legs, castors & modesty panel
+      const top = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, d), oakMat);
+      top.position.set(0, deskH - 0.015, 0);
+      const modesty = new THREE.Mesh(new THREE.BoxGeometry(w - 0.18, 0.28, 0.02), feltMat);
+      modesty.position.set(0, deskH - 0.19, -d / 2 + 0.09);
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, 0.045, 0.045), accentMat);
+      crossBeam.position.set(0, deskH - 0.06, 0);
+      holder.add(top, modesty, crossBeam);
+      for (const sx of [-1, 1]) {
+        const lx = sx * (w / 2 - 0.1);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH - 0.08, 0.045), accentMat);
+        post.position.set(lx, 0.05 + (deskH - 0.08) / 2, 0);
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.032, d - 0.08), accentMat);
+        foot.position.set(lx, 0.045, 0);
+        holder.add(post, foot);
+        for (const sz of [-1, 1]) {
+          const castor = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.026, 12), trimMat);
+          castor.rotation.z = Math.PI / 2;
+          castor.position.set(lx, 0.025, sz * (d / 2 - 0.08));
+          holder.add(castor);
+        }
+      }
+    } else if (subtype === 'workstation-120') {
+      // True 3-seat 120-degree Y-shape radial workstation cluster (M&W 120 Degree Combination)
+      const armLen = Math.min(w, d) * 0.48;
+      const armW = 0.72;
+      const partT = 0.05;
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, screenH, 16), trimMat);
+      hub.position.y = screenH / 2;
+      holder.add(hub);
+      for (let i = 0; i < 3; i++) {
+        const ang = (i * 2 * Math.PI) / 3;
+        const wingGroup = new THREE.Group();
+        wingGroup.rotation.y = ang;
+        // Radial acoustic felt divider arm
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(armLen, screenH, partT), feltMat);
+        fin.position.set(armLen / 2, screenH / 2, 0);
+        const finCap = new THREE.Mesh(new THREE.BoxGeometry(armLen + 0.01, 0.024, partT + 0.008), trimMat);
+        finCap.position.set(armLen / 2, screenH + 0.012, 0);
+        // 120-degree angled desk leaf between divider i and divider i+1 (bisector at +60 deg)
+        const sectorGroup = new THREE.Group();
+        sectorGroup.rotation.y = Math.PI / 3;
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(armLen * 0.94, 0.032, armW), oakMat);
+        leaf.position.set(armLen * 0.46, deskH - 0.016, 0);
+        const endLeg = new THREE.Mesh(new THREE.BoxGeometry(0.04, deskH - 0.03, armW * 0.8), accentMat);
+        endLeg.position.set(armLen * 0.88, (deskH - 0.03) / 2, 0);
+        const mon = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.32, 0.52), screenMat);
+        mon.position.set(armLen * 0.28, deskH + 0.25, 0);
+        const monNeck = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.03), accentMat);
+        monNeck.position.set(armLen * 0.26, deskH + 0.08, 0);
+        const ped = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.6, 0.48), stdMat('#e4e6e8', 0.55, 0.08));
+        ped.position.set(armLen * 0.66, 0.3, 0.16);
+        sectorGroup.add(leaf, endLeg, mon, monNeck, ped);
+        wingGroup.add(fin, finCap, sectorGroup);
+        holder.add(wingGroup);
+      }
+    } else if (subtype === 'workstation-t-shape' || subtype === 'workstation-u-shape') {
+      // 2-Pax L-Desk Cluster: T-Shape (central shared return) or U-Shape (outer return wings)
+      const partT = 0.05;
+      const topD = Math.min(0.74, d * 0.46);
+      const retW = 0.62;
+      const retLen = Math.max(0.55, d - topD - 0.04);
+      // Back acoustic spine running full width
+      const backSpine = new THREE.Mesh(new THREE.BoxGeometry(w, screenH, partT), feltMat);
+      backSpine.position.set(0, screenH / 2, -d / 2 + partT / 2);
+      const backCap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.024, partT + 0.008), trimMat);
+      backCap.position.set(0, screenH + 0.012, -d / 2 + partT / 2);
+      holder.add(backSpine, backCap);
+
+      // Main worktop spanning both seats along back spine
+      const mainTop = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.032, topD), oakMat);
+      mainTop.position.set(0, deskH - 0.016, -d / 2 + partT + topD / 2 + 0.005);
+      holder.add(mainTop);
+
+      if (subtype === 'workstation-t-shape') {
+        // Central shared divider wing + twin center returns forming a T
+        const midDiv = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH, d), feltMat);
+        midDiv.position.set(0, screenH / 2, 0);
+        const midCap = new THREE.Mesh(new THREE.BoxGeometry(partT + 0.008, 0.024, d + 0.01), trimMat);
+        midCap.position.set(0, screenH + 0.012, 0);
+        holder.add(midDiv, midCap);
+        for (const sx of [-1, 1]) {
+          const retTop = new THREE.Mesh(new THREE.BoxGeometry(retW, 0.032, retLen), oakMat);
+          retTop.position.set(sx * (partT / 2 + retW / 2 + 0.005), deskH - 0.016, d / 2 - retLen / 2 - 0.01);
+          const outerLeg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH - 0.03, topD * 0.85), accentMat);
+          outerLeg.position.set(sx * (w / 2 - 0.05), (deskH - 0.03) / 2, -d / 2 + partT + topD / 2);
+          const retLeg = new THREE.Mesh(new THREE.BoxGeometry(retW * 0.82, deskH - 0.03, 0.045), accentMat);
+          retLeg.position.set(sx * (partT / 2 + retW / 2 + 0.005), (deskH - 0.03) / 2, d / 2 - 0.06);
+          holder.add(retTop, outerLeg, retLeg);
+          addMonitorAt(sx * (w * 0.27), -d / 2 + partT + 0.24, 0);
+          addPedestalAt(sx * (partT / 2 + retW / 2 + 0.02), d / 2 - 0.34);
+        }
+      } else {
+        // U-Shape: twin outer returns + outer side privacy screens framing an open center U-bay
+        const centerDiv = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH - 0.2, topD), feltMat);
+        centerDiv.position.set(0, 0.2 + (screenH - 0.2) / 2, -d / 2 + partT + topD / 2);
+        holder.add(centerDiv);
+        for (const sx of [-1, 1]) {
+          const sidePanel = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH, d), feltMat);
+          sidePanel.position.set(sx * (w / 2 - partT / 2), screenH / 2, 0);
+          const retTop = new THREE.Mesh(new THREE.BoxGeometry(retW, 0.032, retLen), oakMat);
+          retTop.position.set(sx * (w / 2 - partT - retW / 2 - 0.005), deskH - 0.016, d / 2 - retLen / 2 - 0.01);
+          const retLeg = new THREE.Mesh(new THREE.BoxGeometry(retW * 0.82, deskH - 0.03, 0.045), accentMat);
+          retLeg.position.set(sx * (w / 2 - partT - retW / 2 - 0.005), (deskH - 0.03) / 2, d / 2 - 0.06);
+          holder.add(sidePanel, retTop, retLeg);
+          addMonitorAt(sx * (w * 0.24), -d / 2 + partT + 0.24, 0);
+          addPedestalAt(sx * (w / 2 - partT - retW / 2), d / 2 - 0.34);
+        }
+      }
+    } else if (subtype === 'cubicle-pod') {
+      // 4-seat cross-partitioned acoustic cubicle pod (Plus / + / X-Shape)
       const partT = 0.055;
       const spineX = new THREE.Mesh(new THREE.BoxGeometry(w, screenH, partT), feltMat);
       spineX.position.y = screenH / 2;
@@ -982,41 +1116,118 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       addMonitorAt(0, -d / 2 + partT + 0.24, 0);
       addPedestalAt(w / 2 - partT - 0.25, -d / 2 + partT + 0.34);
     } else {
-      // Modular back-to-back or single-row office workstation bench cluster with central acoustic felt spine
-      const rows = d >= 1.18 ? 2 : 1;
-      const cols = Math.max(1, Math.min(6, Math.round(w / 1.42)));
-      const bayW = w / cols;
+      // Modular linear single-side OR back-to-back workstation train
+      // Variants: standard PET spine, glass divider spine, integrated side credenza, dual sit-stand, call-center privacy wings
+      const isLinear = subtype === 'workstation-linear';
+      const isGlass = subtype === 'workstation-glass';
+      const isCredenza = subtype === 'workstation-credenza';
+      const isSitStand = subtype === 'workstation-sitstand';
+      const isCallCenter = subtype === 'workstation-callcenter';
+      const credW = isCredenza ? 0.52 : 0;
+      const deskSpanW = Math.max(1.35, w - credW);
+      const deskOffsetX = isCredenza ? -credW / 2 : 0;
+      const rows = isLinear ? 1 : d >= 1.18 ? 2 : 1;
+      const cols = Math.max(1, Math.min(6, Math.round(deskSpanW / 1.4)));
+      const bayW = deskSpanW / cols;
       const bayD = rows === 2 ? (d - 0.06) / 2 : d;
+
       if (rows === 2) {
-        const spine = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, screenH - 0.35, 0.045), feltMat);
-        spine.position.set(0, 0.35 + (screenH - 0.35) / 2, 0);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(w - 0.03, 0.022, 0.052), trimMat);
-        cap.position.set(0, screenH + 0.01, 0);
-        holder.add(spine, cap);
+        if (isGlass) {
+          // Frosted tempered glass acoustic divider + brushed aluminum clamps & base channel
+          const lowerRail = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.04, 0.04, 0.045), trimMat);
+          lowerRail.position.set(deskOffsetX, deskH + 0.01, 0);
+          const glassPane = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.06, screenH - deskH, 0.014), glassSpineMat);
+          glassPane.position.set(deskOffsetX, deskH + (screenH - deskH) / 2, 0);
+          const topTrim = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.04, 0.018, 0.024), trimMat);
+          topTrim.position.set(deskOffsetX, screenH + 0.008, 0);
+          holder.add(lowerRail, glassPane, topTrim);
+        } else {
+          const spineBaseY = isCallCenter ? 0.08 : 0.35;
+          const spine = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.04, screenH - spineBaseY, 0.045), feltMat);
+          spine.position.set(deskOffsetX, spineBaseY + (screenH - spineBaseY) / 2, 0);
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.03, 0.022, 0.052), trimMat);
+          cap.position.set(deskOffsetX, screenH + 0.01, 0);
+          holder.add(spine, cap);
+        }
+        // Per-seat acoustic side privacy wings for Call Center / Modular Cubicle trains
+        if (isCallCenter) {
+          for (let i = 0; i <= cols; i++) {
+            const wx = deskOffsetX - deskSpanW / 2 + i * bayW;
+            const wing = new THREE.Mesh(new THREE.BoxGeometry(0.042, screenH - 0.08, d - 0.04), feltMat);
+            wing.position.set(wx, 0.08 + (screenH - 0.08) / 2, 0);
+            const wingCap = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.022, d - 0.02), trimMat);
+            wingCap.position.set(wx, screenH + 0.01, 0);
+            holder.add(wing, wingCap);
+          }
+        }
       } else {
-        const modesty = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, screenH - deskH + 0.28, 0.04), feltMat);
-        modesty.position.set(0, deskH - 0.28 + (screenH - deskH + 0.28) / 2, -d / 2 + 0.02);
-        holder.add(modesty);
+        // Linear single-line train: continuous back acoustic PET screen + aluminum top cap + bay dividers
+        const backScreen = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.02, screenH - 0.32, 0.042), feltMat);
+        backScreen.position.set(deskOffsetX, 0.32 + (screenH - 0.32) / 2, -d / 2 + 0.024);
+        const backCap = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.01, 0.022, 0.05), trimMat);
+        backCap.position.set(deskOffsetX, screenH + 0.01, -d / 2 + 0.024);
+        holder.add(backScreen, backCap);
+        // Subtle between-bay desk divider fins along linear run
+        for (let i = 1; i < cols; i++) {
+          const bx = deskOffsetX - deskSpanW / 2 + i * bayW;
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.032, screenH - deskH, d * 0.72), feltMat);
+          fin.position.set(bx, deskH + (screenH - deskH) / 2, -d * 0.1);
+          holder.add(fin);
+        }
       }
-      // Shared A-frame steel legs at bay boundaries
-      for (let i = 0; i <= cols; i++) {
-        const lx = -w / 2 + i * bayW;
-        const insetX = i === 0 ? lx + 0.04 : i === cols ? lx - 0.04 : lx;
-        const frameLeg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH - 0.035, d - 0.08), accentMat);
-        frameLeg.position.set(insetX, (deskH - 0.035) / 2, 0);
-        holder.add(frameLeg);
+
+      // Legs: either motorized dual telescopic sit-stand columns or shared architectural A-frame portal legs
+      if (isSitStand) {
+        const cableTray = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.12, 0.09, 0.14), accentMat);
+        cableTray.position.set(deskOffsetX, deskH - 0.11, 0);
+        holder.add(cableTray);
+        for (let c = 0; c < cols; c++) {
+          const bx = deskOffsetX - deskSpanW / 2 + (c + 0.5) * bayW;
+          for (const sx of [-1, 1]) {
+            const colX = bx + sx * (bayW * 0.42);
+            for (let r = 0; r < rows; r++) {
+              const rz = rows === 2 ? (r === 0 ? -(bayD / 2 + 0.03) : bayD / 2 + 0.03) : 0;
+              const col = new THREE.Mesh(new THREE.BoxGeometry(0.065, deskH - 0.04, 0.085), accentMat);
+              col.position.set(colX, (deskH - 0.04) / 2, rz);
+              const foot = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.028, bayD * 0.78), accentMat);
+              foot.position.set(colX, 0.014, rz);
+              holder.add(col, foot);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i <= cols; i++) {
+          const lx = deskOffsetX - deskSpanW / 2 + i * bayW;
+          const insetX = i === 0 ? lx + 0.04 : i === cols ? lx - 0.04 : lx;
+          const frameLeg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH - 0.035, d - 0.08), accentMat);
+          frameLeg.position.set(insetX, (deskH - 0.035) / 2, 0);
+          holder.add(frameLeg);
+        }
       }
+
+      // Integrated end credenza storage tower (Ottimo 4 Pax with Credenza / M&W Fixed Pedestal Bench)
+      if (isCredenza) {
+        const credX = deskSpanW / 2;
+        const credBody = new THREE.Mesh(new THREE.BoxGeometry(credW - 0.02, deskH - 0.04, d - 0.04), stdMat('#eaecef', 0.52, 0.06));
+        credBody.position.set(credX, (deskH - 0.04) / 2, 0);
+        const credTop = new THREE.Mesh(new THREE.BoxGeometry(credW, 0.032, d - 0.02), oakMat);
+        credTop.position.set(credX, deskH - 0.016, 0);
+        const credPlinth = new THREE.Mesh(new THREE.BoxGeometry(credW - 0.04, 0.05, d - 0.08), accentMat);
+        credPlinth.position.set(credX, 0.025, 0);
+        holder.add(credBody, credTop, credPlinth);
+      }
+
       for (let r = 0; r < rows; r++) {
         const rz = rows === 2 ? (r === 0 ? -(bayD / 2 + 0.03) : bayD / 2 + 0.03) : 0;
-        const topSlab = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.032, bayD - 0.02), oakMat);
-        topSlab.position.set(0, deskH - 0.016, rz);
+        const topSlab = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.02, 0.032, bayD - 0.02), oakMat);
+        topSlab.position.set(deskOffsetX, deskH - 0.016, rz);
         holder.add(topSlab);
         for (let c = 0; c < cols; c++) {
-          const bx = -w / 2 + (c + 0.5) * bayW;
-          const mZ = rows === 2 ? (r === 0 ? -0.24 : 0.24) : -d / 2 + 0.22;
+          const bx = deskOffsetX - deskSpanW / 2 + (c + 0.5) * bayW;
+          const mZ = rows === 2 ? (r === 0 ? -0.24 : 0.24) : -d / 2 + 0.24;
           const rotY = rows === 2 ? (r === 0 ? Math.PI : 0) : 0;
           addMonitorAt(bx, mZ, rotY);
-          addPedestalAt(bx + bayW * 0.28, rz);
+          if (!isSitStand) addPedestalAt(bx + bayW * 0.28, rz);
         }
       }
     }

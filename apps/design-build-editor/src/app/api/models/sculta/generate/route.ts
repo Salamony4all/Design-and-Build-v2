@@ -770,7 +770,7 @@ export async function POST(req: NextRequest) {
                 }
               }
             } else {
-              aiFailureReason = repairedLlm.error || attempt.workerError;
+              aiFailureReason = repairedLlm.error || attempt.workerError || null;
               break;
             }
           }
@@ -798,6 +798,83 @@ export async function POST(req: NextRequest) {
       aiFailureReason = 'No AI Studio API key connected';
     } else {
       aiFailureReason = 'Live Sculta CAD worker not configured';
+    }
+
+    // Direct Depth Anything V2 Small Photo-to-3D Bas-Relief path (requires ZERO AI Studio key!):
+    // Whenever a user uploads a reference photo for an elevation wall and Vision-AI did not
+    // produce a multi-zone blueprint (e.g. no AI key connected), run our live Depth Anything V2
+    // worker directly to sculpt the actual 3D relief & CNC heightmap from their photo instead
+    // of falling back to a generic rectangular wall template.
+    if (
+      body.placement === 'wall-side' &&
+      hasRefImage &&
+      body.referenceImageDataUrl &&
+      hasLiveScultaEngine &&
+      process.env.DEPTH_WORKER_URL?.trim()
+    ) {
+      const extractedHm = await tryExtractDepthReliefHeightmap(body.referenceImageDataUrl);
+      if (extractedHm) {
+        const directTitle = (
+          rawPrompt ||
+          body.referenceImageTitle ||
+          '3D Photo Bas-Relief Wall'
+        )
+          .replace(/[-_]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 56);
+        const directSpec: WallElevationSpec = {
+          kind: 'wall-elevation',
+          title: directTitle || '3D Photo Bas-Relief Wall',
+          referenceAspectRatio: Math.max(0.75, Math.min(2.2, extractedHm.sourceAspect || 1.35)),
+          distributionMode: 'continuous-relief',
+          backingColorRgb: [0.93, 0.91, 0.87],
+          coveTopLed: true,
+          elements: [
+            {
+              kind: 'sculpted-bas-relief',
+              label: directTitle || '3D Photo Bas-Relief',
+              u0: 0.01,
+              u1: 0.99,
+              v0: 0.02,
+              v1: 0.98,
+              pattern: 'organic-swirl',
+              reliefDepthMm: 64,
+              colorRgb: [0.93, 0.91, 0.87],
+              ledTopBottom: true,
+            },
+          ],
+        };
+        const directScript = compileWallElevationSpecToSculta(directSpec, body.hostWall);
+        const directRelief = extractBasReliefDisplacement(directSpec);
+        if (directRelief) {
+          directRelief.heightmap = extractedHm;
+        }
+        const directAttempt = await compileScultaServerRequest({
+          assemblyId,
+          name: directSpec.title,
+          category: 'wall-addon',
+          script: directScript,
+          hostWall: body.hostWall,
+          referenceSkin: makeRefSkin(undefined, 'planar-front'),
+          basRelief: directRelief,
+          includeStep: body.includeStep === true,
+          includePng: true,
+        });
+        if (directAttempt.engine === 'sculta-worker' || directAttempt.engine === 'sculta-cli') {
+          const curveInfo = directAttempt.curvedWallRadiusMm
+            ? ` · curved R=${(directAttempt.curvedWallRadiusMm / 1000).toFixed(2)}m`
+            : '';
+          const opCount = body.hostWall?.openingsMm?.length ?? 0;
+          const openingInfo =
+            opCount > 0 ? ` · ${opCount} ${opCount === 1 ? 'opening' : 'openings'} cut out` : '';
+          return NextResponse.json({
+            ...directAttempt,
+            aiSynthesized: false,
+            aiNote: `Direct 3D Photo Relief via Depth Anything V2 (${extractedHm.width}×${extractedHm.height} heightfield${openingInfo}${curveInfo}) — connect AI Studio for full multi-zone joinery decomposition`,
+          });
+        }
+      }
     }
 
     // Scale-aware fallback: NEVER shrink a full floor-to-ceiling column/gate into a 1m reception counter!
