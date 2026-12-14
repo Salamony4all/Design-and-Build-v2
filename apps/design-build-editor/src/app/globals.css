@@ -3466,7 +3466,7 @@ button { cursor: pointer; }
   .db-props {
     top: auto; left: 8px; right: 8px; width: auto;
     bottom: calc(var(--db-dock-top, 66px) + 58px);
-    max-height: min(34vh, 260px); padding: 10px 12px;
+    max-height: min(52vh, 420px); padding: 10px 12px;
   }
   .db-props.hidden { transform: translateY(120%); }
 

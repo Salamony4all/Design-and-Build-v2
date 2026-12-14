@@ -1323,7 +1323,156 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       }
       addMonitorAt(w >= 1.1 ? -0.1 : 0, -d / 2 + 0.24, 0);
     } else if (subtype === 'workstation-l-modern') {
-      // Architectural commercial L-shaped workstation with mitered oak top, U-loop steel legs & return credenza
+      // Exact CAD-polygon L-shaped architectural workstation (preserves BOTH left-handed & right-handed
+      // mirrored CAD L-desks at any angle, even when facing is unknown, with zero pinwheel collisions).
+      const cadPts = clean.map((q) => ({ x: q.x - recipe.centerM.x, z: q.y - recipe.centerM.y }));
+      let signedArea2 = 0;
+      for (let i = 0; i < cadPts.length; i++) {
+        const a = cadPts[i]!;
+        const b = cadPts[(i + 1) % cadPts.length]!;
+        signedArea2 += a.x * b.z - b.x * a.z;
+      }
+      const inwardSign = signedArea2 >= 0 ? 1 : -1;
+      const cadEdges = cadPts.map((a, i) => {
+        const bIdx = (i + 1) % cadPts.length;
+        const b = cadPts[bIdx]!;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dz);
+        const tx = len > 1e-5 ? dx / len : 1;
+        const tz = len > 1e-5 ? dz / len : 0;
+        return {
+          aIdx: i,
+          bIdx,
+          a,
+          b,
+          len,
+          tx,
+          tz,
+          inX: -tz * inwardSign,
+          inZ: tx * inwardSign,
+          midX: (a.x + b.x) / 2,
+          midZ: (a.z + b.z) / 2,
+        };
+      });
+
+      const byLen = [...cadEdges].sort((u, v) => v.len - u.len);
+      const e1 = byLen[0];
+      const e2 = byLen[1];
+      const sharesCorner =
+        Boolean(e1 && e2) &&
+        (e1!.bIdx === e2!.aIdx || e2!.bIdx === e1!.aIdx) &&
+        Math.abs(e1!.tx * e2!.tx + e1!.tz * e2!.tz) < 0.35;
+      const topExtruded =
+        cadPts.length >= 5 && sharesCorner && e1!.len >= 1.05 && e2!.len >= 1.05
+          ? safeExtrude(clean, recipe.centerM, deskH - 0.028, deskH, oakMat, false)
+          : null;
+
+      if (topExtruded && e1 && e2) {
+        const exactGroup = new THREE.Group();
+        exactGroup.add(topExtruded);
+
+        const screenPanelH = Math.max(0.32, screenH - deskH);
+        const legH = deskH - 0.028;
+
+        // 1. Clamp-on acoustic PET privacy screens + anodized aluminum top caps strictly along the 2 outer back edges
+        for (const backEdge of [e1, e2]) {
+          const rotY = Math.atan2(-backEdge.tz, backEdge.tx);
+          const inset = 0.02;
+          const sx = backEdge.midX + backEdge.inX * inset;
+          const sz = backEdge.midZ + backEdge.inZ * inset;
+          const panelLen = Math.max(0.4, backEdge.len - 0.03);
+          const screenMesh = new THREE.Mesh(new THREE.BoxGeometry(panelLen, screenPanelH, 0.032), feltMat);
+          screenMesh.position.set(sx, deskH + screenPanelH / 2 - 0.015, sz);
+          screenMesh.rotation.y = rotY;
+          const capMesh = new THREE.Mesh(new THREE.BoxGeometry(panelLen + 0.006, 0.016, 0.038), trimMat);
+          capMesh.position.set(sx, deskH + screenPanelH - 0.01, sz);
+          capMesh.rotation.y = rotY;
+          exactGroup.add(screenMesh, capMesh);
+
+          // Recessed under-desk steel cable beam running parallel to each back wing
+          const beamInset = 0.24;
+          const beamLen = Math.max(0.4, backEdge.len - 0.36);
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(beamLen, 0.055, 0.075), accentMat);
+          beam.position.set(backEdge.midX + backEdge.inX * beamInset, deskH - 0.08, backEdge.midZ + backEdge.inZ * beamInset);
+          beam.rotation.y = rotY;
+          exactGroup.add(beam);
+        }
+
+        // 2. Outer 90-degree corner vertical support leg tucked cleanly inside the apex
+        const cornerIdx = e1.bIdx === e2.aIdx ? e1.bIdx : e1.aIdx;
+        const cornerPt = cadPts[cornerIdx]!;
+        const cornerInX = e1.inX + e2.inX;
+        const cornerInZ = e1.inZ + e2.inZ;
+        const cornerPost = new THREE.Mesh(new THREE.BoxGeometry(0.044, legH, 0.044), accentMat);
+        cornerPost.position.set(cornerPt.x + cornerInX * 0.075, legH / 2, cornerPt.z + cornerInZ * 0.075);
+        exactGroup.add(cornerPost);
+
+        // 3. Open architectural white steel U-loop portal legs on BOTH outer arm-end edges
+        const outerTipA = e1.bIdx === cornerIdx ? e1.aIdx : e1.bIdx;
+        const outerTipB = e2.bIdx === cornerIdx ? e2.aIdx : e2.bIdx;
+        const armEndEdges = cadEdges.filter(
+          (ed) =>
+            ed !== e1 &&
+            ed !== e2 &&
+            ed.len >= 0.42 &&
+            ed.len <= 1.1 &&
+            (ed.aIdx === outerTipA || ed.bIdx === outerTipA || ed.aIdx === outerTipB || ed.bIdx === outerTipB),
+        );
+
+        const addAlignedULoop = (ed: (typeof cadEdges)[number]) => {
+          const tube = 0.038;
+          const span = Math.max(0.36, ed.len - 0.06);
+          const rotY = Math.atan2(-ed.tz, ed.tx);
+          const inset = 0.06;
+          const uGroup = new THREE.Group();
+          const postGeo = new THREE.BoxGeometry(tube, legH - tube, tube);
+          const pA = new THREE.Mesh(postGeo, accentMat);
+          pA.position.set(-span / 2 + tube / 2, tube / 2 + (legH - tube) / 2, 0);
+          const pB = new THREE.Mesh(postGeo, accentMat);
+          pB.position.set(span / 2 - tube / 2, tube / 2 + (legH - tube) / 2, 0);
+          const railGeo = new THREE.BoxGeometry(span, tube * 0.85, tube);
+          const botRail = new THREE.Mesh(railGeo, accentMat);
+          botRail.position.set(0, tube * 0.425, 0);
+          const topRail = new THREE.Mesh(railGeo, accentMat);
+          topRail.position.set(0, legH - tube * 0.425, 0);
+          uGroup.add(pA, pB, botRail, topRail);
+          uGroup.position.set(ed.midX + ed.inX * inset, 0, ed.midZ + ed.inZ * inset);
+          uGroup.rotation.y = rotY;
+          exactGroup.add(uGroup);
+        };
+
+        for (const ed of armEndEdges.slice(0, 2)) {
+          addAlignedULoop(ed);
+        }
+
+        // 4. Tucked 3-drawer white steel mobile pedestal under the narrower return arm, facing the inner chair cutout
+        const pedEdge = [...armEndEdges].sort((u, v) => u.len - v.len)[0];
+        if (pedEdge && pedEdge.len >= 0.5) {
+          const pGroup = new THREE.Group();
+          const pedW = Math.min(0.41, pedEdge.len - 0.14);
+          const body = new THREE.Mesh(new THREE.BoxGeometry(pedW, 0.58, 0.48), pedMat);
+          body.position.y = 0.32;
+          const plinth = new THREE.Mesh(new THREE.BoxGeometry(pedW - 0.03, 0.03, 0.44), accentMat);
+          plinth.position.y = 0.015;
+          pGroup.add(body, plinth);
+          for (const gy of [0.22, 0.41, 0.54]) {
+            const groove = new THREE.Mesh(new THREE.BoxGeometry(pedW - 0.02, 0.008, 0.008), revealMat);
+            groove.position.set(0, gy, 0.242);
+            const pull = new THREE.Mesh(new THREE.BoxGeometry(Math.min(0.12, pedW * 0.35), 0.012, 0.012), trimMat);
+            pull.position.set(0, gy - 0.03, 0.244);
+            pGroup.add(groove, pull);
+          }
+          pGroup.position.set(pedEdge.midX + pedEdge.inX * 0.32, 0, pedEdge.midZ + pedEdge.inZ * 0.32);
+          pGroup.rotation.y = Math.atan2(pedEdge.inX, pedEdge.inZ);
+          exactGroup.add(pGroup);
+        }
+
+        group.add(exactGroup);
+        return group;
+      }
+
+      // Fallback rectangular-footprint L-workstation (e.g. Library placement without 6-vertex CAD polygon)
       const mainD = Math.min(0.76, Math.max(0.58, d * 0.48));
       const retW = Math.min(0.68, Math.max(0.52, w * 0.42));
       const retLen = Math.max(0.52, d - mainD);
@@ -1337,11 +1486,9 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       grommet.position.set(-w * 0.14, deskH + 0.002, -d / 2 + 0.14);
       holder.add(mainTop, retTop, cableBeam, grommet);
 
-      // Architectural U-loop steel legs on the open left end & corner rear (zero residential diagonal wires)
       addULoopLeg(-w / 2 + 0.055, -d / 2 + mainD / 2, Math.max(0.46, mainD - 0.06));
       addULoopLeg(w / 2 - 0.055, -d / 2 + mainD / 2, Math.max(0.46, mainD - 0.06));
 
-      // Integrated low side-return credenza drawer unit under the return wing
       const credH = deskH - 0.032;
       const credD = Math.max(0.42, retLen - 0.04);
       const credW = Math.max(0.42, retW - 0.04);
@@ -1358,7 +1505,6 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
         holder.add(groove, pull);
       }
 
-      // Wrap-around clamp-on acoustic PET desk screens along rear + return outer edge
       const screenPanelH = Math.max(0.32, screenH - deskH);
       const backScreen = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, screenPanelH, 0.032), feltMat);
       backScreen.position.set(0, deskH + screenPanelH / 2 - 0.02, -d / 2 + 0.02);

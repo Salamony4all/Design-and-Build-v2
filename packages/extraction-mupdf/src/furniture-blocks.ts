@@ -1691,6 +1691,21 @@ export function detectFurniture(
         p.heightM = 0.75;
       }
     } else if (
+      (p.kind === 'table' || p.kind === 'sofa' || p.kind === 'unknown') &&
+      !isStorageSpace &&
+      isCubicleNum(p.label) &&
+      p.shape !== 'round' &&
+      p.widthM >= 1.3 &&
+      p.widthM <= 2.15 &&
+      p.depthM >= 1.25 &&
+      p.depthM <= 2.15
+    ) {
+      // Numbered office cubicle L-bays ("01".."99") near a refreshment/pantry label stay workstations, never dining tables
+      p.kind = 'desk';
+      p.subtype = 'workstation';
+      p.room = 'office';
+      p.heightM = 0.75;
+    } else if (
       p.kind === 'sofa' &&
       !isStorageSpace &&
       p.widthM >= 2.4 &&

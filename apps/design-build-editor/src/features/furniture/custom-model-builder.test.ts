@@ -285,5 +285,67 @@ describe('custom-model-builder', () => {
     expect(meshCount(lDesk)).toBeGreaterThanOrEqual(20);
     expect(boxOf(lDesk).max.y).toBeGreaterThan(1.0);
     disposeObject3D(lDesk);
+
+    // Exact mirrored left-handed (fp_1) and right-handed (fp_2) CAD L-polygons from Oman Office Plan
+    const leftPts = [[-0.64, -0.96], [0.2, -0.96], [0.2, 0.02], [0.22, 0.04], [1, 0.04], [1, 0.68], [-0.64, 0.68]].map(([x, y]) => ({ x: 10 + x, y: 20 + y }));
+    const rightPts = [[-0.64, -0.68], [1, -0.68], [1, -0.06], [0.22, -0.06], [0.2, -0.04], [0.2, 0.96], [-0.64, 0.96]].map(([x, y]) => ({ x: 10 + x, y: 20 + y }));
+
+    const leftBuilt = buildCustomFurnitureGroup(
+      baseRecipe({
+        kind: 'desk',
+        subtype: 'workstation-l-modern',
+        shape: 'free',
+        widthM: 1.64,
+        depthM: 1.64,
+        heightM: 1.1,
+        centerM: { x: 10, y: 20 },
+        outlineM: leftPts,
+      }),
+    );
+    const leftBox = boxOf(leftBuilt);
+    expect(leftBox.min.x).toBeGreaterThanOrEqual(-0.68);
+    expect(leftBox.max.x).toBeLessThanOrEqual(1.04);
+    expect(leftBox.min.z).toBeGreaterThanOrEqual(-1.0);
+    expect(leftBox.max.z).toBeLessThanOrEqual(0.72);
+    expect(leftBox.max.y).toBeGreaterThan(1.05);
+    // Inner chair cutout quadrant (x > 0.28, z < -0.05) must stay completely clear of meshes
+    let leftCutoutHits = 0;
+    leftBuilt.updateMatrixWorld(true);
+    leftBuilt.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh || (obj as THREE.Mesh).geometry instanceof THREE.ExtrudeGeometry) return;
+      const mb = new THREE.Box3().setFromObject(obj);
+      const c = mb.getCenter(new THREE.Vector3());
+      if (c.x > 0.28 && c.z < -0.05) leftCutoutHits++;
+    });
+    expect(leftCutoutHits).toBe(0);
+    disposeObject3D(leftBuilt);
+
+    const rightBuilt = buildCustomFurnitureGroup(
+      baseRecipe({
+        kind: 'desk',
+        subtype: 'workstation-l-modern',
+        shape: 'free',
+        widthM: 1.64,
+        depthM: 1.64,
+        heightM: 1.1,
+        centerM: { x: 10, y: 20 },
+        outlineM: rightPts,
+      }),
+    );
+    const rightBox = boxOf(rightBuilt);
+    expect(rightBox.min.x).toBeGreaterThanOrEqual(-0.68);
+    expect(rightBox.max.x).toBeLessThanOrEqual(1.04);
+    expect(rightBox.min.z).toBeGreaterThanOrEqual(-0.72);
+    expect(rightBox.max.z).toBeLessThanOrEqual(1.0);
+    let rightCutoutHits = 0;
+    rightBuilt.updateMatrixWorld(true);
+    rightBuilt.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh || (obj as THREE.Mesh).geometry instanceof THREE.ExtrudeGeometry) return;
+      const mb = new THREE.Box3().setFromObject(obj);
+      const c = mb.getCenter(new THREE.Vector3());
+      if (c.x > 0.28 && c.z > 0.05) rightCutoutHits++;
+    });
+    expect(rightCutoutHits).toBe(0);
+    disposeObject3D(rightBuilt);
   });
 });
