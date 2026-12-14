@@ -110,10 +110,17 @@ function lookOf(kind: string, subtype?: string, tint?: string, accentTint?: stri
     case 'coffee-table':
     case 'dining-table':
     case 'meeting-table':
-      return { body: '#d8cdbf', accent: '#6e665e', secondary: '#c5b8a7' };
+    case 'boardroom-table':
+      return { body: '#9a7652', accent: '#2f343b', secondary: '#c5b8a7' };
     case 'desk':
+    case 'workstation':
+    case 'cubicle-pod':
+    case 'cubicle-single':
     case 'reception-counter':
-      return { body: '#dfd6ca', accent: '#787068', secondary: '#c8bfb3' };
+      return { body: '#c9a67d', accent: '#333840', secondary: '#8c96a2' };
+    case 'phone-booth':
+    case 'meeting-pod':
+      return { body: '#8f6949', accent: '#2a2e35', secondary: '#6c7782' };
     case 'retail-kiosk':
     case 'bar-counter':
       return { body: '#7c563a', accent: '#8c6f47', secondary: '#d8cfc0' };
@@ -349,37 +356,70 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     pbr.metalness,
   );
 
-  // ── 1. Tables & Coffee/Side/Meeting/Dining Tables ─────────────────────────
+  // ── 1. Tables & Coffee/Side/Meeting/Boardroom/Dining Tables ───────────────
   if (
     recipe.kind === 'table' ||
     recipe.kind === 'side-table' ||
     subtype === 'coffee-table' ||
     subtype === 'dining-table' ||
     subtype === 'meeting-table' ||
+    subtype === 'boardroom-table' ||
     subtype === 'side-table'
   ) {
     const defaultH = subtype === 'coffee-table' ? 0.42 : recipe.kind === 'side-table' || subtype === 'side-table' ? 0.5 : 0.74;
     const h = recipe.heightM > 0.25 && recipe.heightM <= 1.2 ? recipe.heightM : defaultH;
-    const top = safeExtrude(clean, recipe.centerM, h - 0.04, h, stdMat(look.body, 0.55), true) ?? fallbackBox(recipe, h - 0.04, h, stdMat(look.body, 0.55));
+    const isBoardroom = subtype === 'boardroom-table' && long >= 2.2;
+    const topMat = stdMat(look.body, isBoardroom ? 0.44 : 0.55, 0.04);
+    const top = safeExtrude(clean, recipe.centerM, h - 0.042, h, topMat, true) ?? fallbackBox(recipe, h - 0.042, h, topMat);
     group.add(top);
 
-    const legH = Math.max(0.05, h - 0.04);
+    const legH = Math.max(0.05, h - 0.042);
     if (recipe.shape !== 'round' && long > 2.2) {
-      // Twin pedestals for long conference / dining tables
-      const offset = long * 0.28;
+      // Twin pedestals for standard long tables; triple sculpted steel blade pedestals + AV/power grommets for boardrooms
+      const pedCount = isBoardroom && long >= 4.4 ? 3 : 2;
       const ux = Math.cos(recipe.angle);
       const uz = Math.sin(recipe.angle);
-      for (const sgn of [-1, 1]) {
-        const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, legH, 16), accentMat);
-        ped.position.set(sgn * offset * ux, legH / 2, sgn * offset * uz);
-        const foot = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(0.26, short * 0.28), Math.min(0.28, short * 0.3), 0.025, 20), accentMat);
-        foot.position.set(sgn * offset * ux, 0.0125, sgn * offset * uz);
-        group.add(ped, foot);
+      const span = long * 0.64;
+      for (let i = 0; i < pedCount; i++) {
+        const t = -0.5 + i / (pedCount - 1);
+        const along = t * span;
+        const px = along * ux;
+        const pz = along * uz;
+        if (isBoardroom) {
+          // Architectural tapered steel blade pedestal + floor plinth bar
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.11, legH - 0.03, Math.min(0.46, short * 0.34)), accentMat);
+          col.position.set(px, 0.03 + (legH - 0.03) / 2, pz);
+          col.rotation.y = -recipe.angle;
+          const foot = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, Math.min(0.76, short * 0.56)), accentMat);
+          foot.position.set(px, 0.015, pz);
+          foot.rotation.y = -recipe.angle;
+          group.add(col, foot);
+        } else {
+          const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, legH, 16), accentMat);
+          ped.position.set(px, legH / 2, pz);
+          const foot = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(0.26, short * 0.28), Math.min(0.28, short * 0.3), 0.025, 20), accentMat);
+          foot.position.set(px, 0.0125, pz);
+          group.add(ped, foot);
+        }
       }
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(offset * 2, 0.04, 0.05), accentMat);
-      rail.position.y = Math.min(0.25, legH * 0.45);
+      // Structural under-table spine beam & cable trough
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(span + 0.2, 0.055, 0.12), accentMat);
+      rail.position.y = legH - 0.04;
       rail.rotation.y = -recipe.angle;
       group.add(rail);
+      // Recessed brushed-aluminum AV / power grommet boxes along boardroom centerline
+      if (isBoardroom) {
+        const grommetMat = stdMat('#aeb5bd', 0.32, 0.72);
+        const grommetCount = Math.max(2, Math.min(5, Math.round(long / 1.35)));
+        const grommetGeo = new THREE.BoxGeometry(0.32, 0.008, 0.14);
+        for (let g = 0; g < grommetCount; g++) {
+          const off = -long * 0.34 + (g / Math.max(1, grommetCount - 1)) * (long * 0.68);
+          const box = new THREE.Mesh(grommetGeo, grommetMat);
+          box.position.set(off * ux, h + 0.002, off * uz);
+          box.rotation.y = -recipe.angle;
+          group.add(box);
+        }
+      }
     } else if (recipe.shape === 'rect' && long > 1.35) {
       // 4 inset corner legs rotated along the table's axis
       const corners = insetRectCorners(recipe.widthM, recipe.depthM, Math.min(0.12, short * 0.18), recipe.angle);
@@ -753,7 +793,238 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     return group;
   }
 
-  // ── 5. Desks & Reception Counters ─────────────────────────────────────────
+  // ── 5. Workstations, Acoustic Cubicles, Pods, Desks & Reception Counters ─
+  if (subtype === 'phone-booth') {
+    const w = Math.max(0.95, recipe.widthM || 1.15);
+    const d = Math.max(0.95, recipe.depthM || 1.15);
+    const h = Math.max(2.1, recipe.heightM || 2.25);
+    const wallT = 0.07;
+    const feltMat = stdMat('#5f6b75', 0.9, 0.02);
+    const oakMat = stdMat('#b98f61', 0.58, 0.04);
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#cbe7f5',
+      roughness: 0.08,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    const holder = new THREE.Group();
+    // Base floor deck + ceiling roof cap
+    const floorDeck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), accentMat);
+    floorDeck.position.y = 0.03;
+    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, d), accentMat);
+    roofCap.position.y = h - 0.04;
+    // Back + Left + Right acoustic shell walls
+    const backW = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.14, wallT), feltMat);
+    backW.position.set(0, 0.06 + (h - 0.14) / 2, -d / 2 + wallT / 2);
+    const leftW = new THREE.Mesh(new THREE.BoxGeometry(wallT, h - 0.14, d - wallT), feltMat);
+    leftW.position.set(-w / 2 + wallT / 2, 0.06 + (h - 0.14) / 2, wallT / 2);
+    const rightW = new THREE.Mesh(new THREE.BoxGeometry(wallT, h - 0.14, d - wallT), feltMat);
+    rightW.position.set(w / 2 - wallT / 2, 0.06 + (h - 0.14) / 2, wallT / 2);
+    // Exterior decorative timber slats on side walls
+    const slatGeo = new THREE.BoxGeometry(0.018, h - 0.18, 0.03);
+    for (let z = -d * 0.42; z <= d * 0.42; z += 0.075) {
+      for (const sgn of [-1, 1]) {
+        const slat = new THREE.Mesh(slatGeo, oakMat);
+        slat.position.set(sgn * (w / 2 + 0.008), h / 2, z);
+        holder.add(slat);
+      }
+    }
+    // Front clear glass door + slim frame + stainless pull handle
+    const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, h - 0.18, 0.014), glassMat);
+    frontGlass.position.set(0, h / 2, d / 2 - 0.02);
+    const pull = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.48, 12), stdMat('#cfd5dc', 0.25, 0.85));
+    pull.position.set(w / 2 - 0.14, 1.05, d / 2 + 0.015);
+    // Interior oak writing ledge + seated stool + ceiling LED glow panel
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, 0.035, 0.34), oakMat);
+    shelf.position.set(0, 0.98, -d / 2 + wallT + 0.18);
+    const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.16, 0.06, 16), feltMat);
+    seat.position.set(0, 0.68, 0.08);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.62, 12), accentMat);
+    stem.position.set(0, 0.34, 0.08);
+    const led = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.55, 0.015, d * 0.45),
+      new THREE.MeshStandardMaterial({ color: '#fff4dc', emissive: '#ffdf9e', emissiveIntensity: 0.6 }),
+    );
+    led.position.set(0, h - 0.09, 0);
+    holder.add(floorDeck, roofCap, backW, leftW, rightW, frontGlass, pull, shelf, seat, stem, led);
+    holder.rotation.y = facing !== null ? Math.PI / 2 - facing : -recipe.angle;
+    group.add(holder);
+    group.userData.architecturalLock = true;
+    return group;
+  }
+
+  if (subtype === 'meeting-pod') {
+    const w = Math.max(1.8, recipe.widthM || 2.2);
+    const d = Math.max(1.5, recipe.depthM || 1.75);
+    const h = Math.max(1.9, recipe.heightM || 2.15);
+    const wallT = 0.08;
+    const feltMat = stdMat('#5f6b75', 0.9, 0.02);
+    const cushionMat = stdMat('#8d97a1', 0.88, 0.01);
+    const oakMat = stdMat('#c49b6c', 0.56, 0.04);
+    const holder = new THREE.Group();
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, d), accentMat);
+    deck.position.y = 0.025;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(w, 0.07, d), feltMat);
+    roof.position.y = h - 0.035;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.12, wallT), feltMat);
+    back.position.set(0, h / 2, -d / 2 + wallT / 2);
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(wallT, h - 0.12, d - wallT), feltMat);
+    sideL.position.set(-w / 2 + wallT / 2, h / 2, wallT / 2);
+    const sideR = new THREE.Mesh(new THREE.BoxGeometry(wallT, h - 0.12, d - wallT), feltMat);
+    sideR.position.set(w / 2 - wallT / 2, h / 2, wallT / 2);
+    // Opposing upholstered booth benches along left & right walls
+    const benchW = 0.52;
+    const benchD = d - 0.24;
+    for (const sgn of [-1, 1]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(benchW, 0.38, benchD), accentMat);
+      base.position.set(sgn * (w / 2 - wallT - benchW / 2), 0.24, 0.04);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(benchW, 0.09, benchD), cushionMat);
+      seat.position.set(sgn * (w / 2 - wallT - benchW / 2), 0.46, 0.04);
+      const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.52, benchD), cushionMat);
+      backrest.position.set(sgn * (w / 2 - wallT - 0.06), 0.74, 0.04);
+      holder.add(base, seat, backrest);
+    }
+    // Central meeting table + wall-mounted huddle screen
+    const tbl = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.65, w - benchW * 2 - 0.24), 0.04, d * 0.66), oakMat);
+    tbl.position.set(0, 0.74, 0.02);
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.7, 14), accentMat);
+    ped.position.set(0, 0.37, 0.02);
+    const tv = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.05, w * 0.5), 0.62, 0.04), stdMat('#1c2026', 0.25, 0.4));
+    tv.position.set(0, 1.32, -d / 2 + wallT + 0.03);
+    holder.add(deck, roof, back, sideL, sideR, tbl, ped, tv);
+    holder.rotation.y = facing !== null ? Math.PI / 2 - facing : -recipe.angle;
+    group.add(holder);
+    group.userData.architecturalLock = true;
+    return group;
+  }
+
+  if (subtype === 'cubicle-pod' || subtype === 'cubicle-single' || (subtype === 'workstation' && long >= 1.35)) {
+    const w = Math.max(1.35, recipe.widthM || 2.8);
+    const d = Math.max(0.75, recipe.depthM || 1.55);
+    const deskH = 0.74;
+    const screenH = subtype === 'cubicle-single' ? 1.32 : 1.24;
+    const oakMat = stdMat(look.body, 0.56, 0.04);
+    const feltMat = stdMat(look.secondary, 0.88, 0.02);
+    const trimMat = stdMat('#b4bcc4', 0.32, 0.72);
+    const screenMat = stdMat('#1c2026', 0.28, 0.35);
+    const holder = new THREE.Group();
+
+    const addMonitorAt = (mx: number, mz: number, rotY: number) => {
+      const mGroup = new THREE.Group();
+      const standBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.012, 0.14), accentMat);
+      standBase.position.y = 0.006;
+      const standNeck = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.025), accentMat);
+      standNeck.position.set(0, 0.08, -0.04);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.33, 0.022), screenMat);
+      panel.position.set(0, 0.28, -0.02);
+      const kb = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.014, 0.13), accentMat);
+      kb.position.set(0, 0.007, 0.15);
+      mGroup.add(standBase, standNeck, panel, kb);
+      mGroup.position.set(mx, deskH, mz);
+      mGroup.rotation.y = rotY;
+      holder.add(mGroup);
+    };
+
+    const addPedestalAt = (px: number, pz: number) => {
+      const ped = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.52), stdMat('#e4e6e8', 0.55, 0.08));
+      ped.position.set(px, 0.31, pz);
+      holder.add(ped);
+    };
+
+    if (subtype === 'cubicle-pod') {
+      // 4-seat cross-partitioned acoustic cubicle pod
+      const partT = 0.055;
+      const spineX = new THREE.Mesh(new THREE.BoxGeometry(w, screenH, partT), feltMat);
+      spineX.position.y = screenH / 2;
+      const spineZ = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH, d), feltMat);
+      spineZ.position.y = screenH / 2;
+      const capX = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.025, partT + 0.01), trimMat);
+      capX.position.y = screenH + 0.012;
+      const capZ = new THREE.Mesh(new THREE.BoxGeometry(partT + 0.01, 0.025, d + 0.01), trimMat);
+      capZ.position.y = screenH + 0.012;
+      holder.add(spineX, spineZ, capX, capZ);
+
+      const qW = w / 2 - 0.06;
+      const qD = d / 2 - 0.06;
+      const topDepth = Math.min(0.7, qD * 0.48);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          // Main wing along X + return wing along Z (L-cubicle desk)
+          const mainTop = new THREE.Mesh(new THREE.BoxGeometry(qW - 0.04, 0.032, topDepth), oakMat);
+          mainTop.position.set(sx * (w / 4 + 0.01), deskH - 0.016, sz * (partT / 2 + topDepth / 2 + 0.01));
+          const retLen = Math.max(0.45, qD - topDepth - 0.06);
+          const retTop = new THREE.Mesh(new THREE.BoxGeometry(topDepth * 0.85, 0.032, retLen), oakMat);
+          retTop.position.set(sx * (partT / 2 + topDepth * 0.425 + 0.01), deskH - 0.016, sz * (partT / 2 + topDepth + retLen / 2 + 0.01));
+          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.04, deskH - 0.03, topDepth * 0.82), accentMat);
+          leg.position.set(sx * (w / 2 - 0.08), (deskH - 0.03) / 2, sz * (partT / 2 + topDepth / 2 + 0.01));
+          holder.add(mainTop, retTop, leg);
+          addMonitorAt(sx * (w * 0.28), sz * (partT / 2 + 0.24), sz > 0 ? 0 : Math.PI);
+          addPedestalAt(sx * (w / 2 - 0.34), sz * (partT / 2 + 0.32));
+        }
+      }
+    } else if (subtype === 'cubicle-single') {
+      // 3-sided acoustic felt privacy cubicle with desk, monitor & mobile pedestal
+      const partT = 0.055;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(w, screenH, partT), feltMat);
+      back.position.set(0, screenH / 2, -d / 2 + partT / 2);
+      const sideL = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH, d), feltMat);
+      sideL.position.set(-w / 2 + partT / 2, screenH / 2, 0);
+      const sideR = new THREE.Mesh(new THREE.BoxGeometry(partT, screenH, d), feltMat);
+      sideR.position.set(w / 2 - partT / 2, screenH / 2, 0);
+      const capBack = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.025, partT + 0.01), trimMat);
+      capBack.position.set(0, screenH + 0.012, -d / 2 + partT / 2);
+      const deskD = Math.min(0.75, d * 0.48);
+      const deskTop = new THREE.Mesh(new THREE.BoxGeometry(w - partT * 2 - 0.02, 0.032, deskD), oakMat);
+      deskTop.position.set(0, deskH - 0.016, -d / 2 + partT + deskD / 2 + 0.01);
+      holder.add(back, sideL, sideR, capBack, deskTop);
+      addMonitorAt(0, -d / 2 + partT + 0.24, 0);
+      addPedestalAt(w / 2 - partT - 0.25, -d / 2 + partT + 0.34);
+    } else {
+      // Modular back-to-back or single-row office workstation bench cluster with central acoustic felt spine
+      const rows = d >= 1.18 ? 2 : 1;
+      const cols = Math.max(1, Math.min(6, Math.round(w / 1.42)));
+      const bayW = w / cols;
+      const bayD = rows === 2 ? (d - 0.06) / 2 : d;
+      if (rows === 2) {
+        const spine = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, screenH - 0.35, 0.045), feltMat);
+        spine.position.set(0, 0.35 + (screenH - 0.35) / 2, 0);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w - 0.03, 0.022, 0.052), trimMat);
+        cap.position.set(0, screenH + 0.01, 0);
+        holder.add(spine, cap);
+      } else {
+        const modesty = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, screenH - deskH + 0.28, 0.04), feltMat);
+        modesty.position.set(0, deskH - 0.28 + (screenH - deskH + 0.28) / 2, -d / 2 + 0.02);
+        holder.add(modesty);
+      }
+      // Shared A-frame steel legs at bay boundaries
+      for (let i = 0; i <= cols; i++) {
+        const lx = -w / 2 + i * bayW;
+        const insetX = i === 0 ? lx + 0.04 : i === cols ? lx - 0.04 : lx;
+        const frameLeg = new THREE.Mesh(new THREE.BoxGeometry(0.045, deskH - 0.035, d - 0.08), accentMat);
+        frameLeg.position.set(insetX, (deskH - 0.035) / 2, 0);
+        holder.add(frameLeg);
+      }
+      for (let r = 0; r < rows; r++) {
+        const rz = rows === 2 ? (r === 0 ? -(bayD / 2 + 0.03) : bayD / 2 + 0.03) : 0;
+        const topSlab = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.032, bayD - 0.02), oakMat);
+        topSlab.position.set(0, deskH - 0.016, rz);
+        holder.add(topSlab);
+        for (let c = 0; c < cols; c++) {
+          const bx = -w / 2 + (c + 0.5) * bayW;
+          const mZ = rows === 2 ? (r === 0 ? -0.24 : 0.24) : -d / 2 + 0.22;
+          const rotY = rows === 2 ? (r === 0 ? Math.PI : 0) : 0;
+          addMonitorAt(bx, mZ, rotY);
+          addPedestalAt(bx + bayW * 0.28, rz);
+        }
+      }
+    }
+    holder.rotation.y = facing !== null ? Math.PI / 2 - facing : -recipe.angle;
+    group.add(holder);
+    return group;
+  }
+
   if (recipe.kind === 'desk' || subtype === 'desk' || subtype === 'reception-counter') {
     const isReception = subtype === 'reception-counter' || recipe.widthM > 2.4;
     if (isReception) {
@@ -762,10 +1033,25 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       group.add(plinth, body);
       if (facing !== null) {
         addAll(group, edgeBands(bandPiece, facing, BACK, 0.28, 0.75, 1.06, bodyMat));
-        addAll(group, edgeBands(bandPiece, facing, BACK, 0.32, 1.06, 1.09, secMat));
+        addAll(group, edgeBands(bandPiece, facing, BACK, 0.34, 1.06, 1.095, secMat));
       } else {
         const cap = safeExtrude(clean, recipe.centerM, 0.75, 1.05, bodyMat, true) ?? fallbackBox(recipe, 0.75, 1.05, bodyMat);
-        group.add(cap);
+        const ledge = safeExtrude(clean, recipe.centerM, 1.05, 1.085, secMat, true) ?? fallbackBox(recipe, 1.05, 1.085, secMat);
+        group.add(cap, ledge);
+      }
+      // Decorative vertical oak flutes along front face
+      const ux = Math.cos(recipe.angle);
+      const uz = Math.sin(recipe.angle);
+      const vx = -uz;
+      const vz = ux;
+      const fluteCount = Math.max(6, Math.min(34, Math.round(long / 0.09)));
+      const fluteGeo = new THREE.BoxGeometry(0.022, 0.94, 0.02);
+      for (let i = 0; i < fluteCount; i++) {
+        const along = -long * 0.46 + (i / Math.max(1, fluteCount - 1)) * (long * 0.92);
+        const flute = new THREE.Mesh(fluteGeo, bodyMat);
+        flute.position.set(ux * along + vx * (short / 2 + 0.008), 0.56, uz * along + vz * (short / 2 + 0.008));
+        flute.rotation.y = -recipe.angle;
+        group.add(flute);
       }
       return group;
     }

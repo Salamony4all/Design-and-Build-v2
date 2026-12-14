@@ -305,6 +305,20 @@ const DIVISION_COLOURS: Record<string, { fill: string; stroke: string }> = {
   none: { fill: '#F1F5F9', stroke: '#94A3B8' },
 };
 
+export interface AnnotatedPlanMeta {
+  title: string;
+  date: string;
+  company?: string;
+  client?: string;
+  projectNumber?: string;
+  locationZone?: string;
+  revision?: string;
+  accentColor?: string;
+  companyLogoImg?: HTMLImageElement | null;
+  companyLogoIsLight?: boolean;
+  clientLogoImg?: HTMLImageElement | null;
+}
+
 /**
  * Draws the annotated plan; undefined when the model has no walls or no canvas is available.
  * `forSlide` draws the plan alone (no title bar, no key), for a slide that sets the key as text.
@@ -312,7 +326,7 @@ const DIVISION_COLOURS: Record<string, { fill: string; stroke: string }> = {
 export function renderAnnotatedPlanPng(
   nodes: Record<string, unknown>,
   rows: readonly StandaloneBoqRow[],
-  meta: { title: string; date: string },
+  meta: AnnotatedPlanMeta,
   opts: { forSlide?: boolean } = {},
 ): string | undefined {
   const slide = opts.forSlide === true;
@@ -327,17 +341,65 @@ export function renderAnnotatedPlanPng(
   g.fillStyle = '#FFFFFF';
   g.fillRect(0, 0, lay.width, lay.height);
 
-  // Title block
+  // Title header with Company Logo (left) & Client Logo (right)
   if (!slide) {
+    const accent = meta.accentColor && /^#[0-9a-f]{6}$/i.test(meta.accentColor) ? meta.accentColor : '#2563EB';
     g.fillStyle = '#0F172A';
     g.fillRect(0, 0, lay.width, 86);
+    g.fillStyle = accent;
+    g.fillRect(0, 86, lay.width, 4);
+
+    let leftX = 36;
+    if (meta.companyLogoImg && meta.companyLogoImg.naturalWidth > 0) {
+      const boxW = 190;
+      const boxH = 56;
+      const s = Math.min(boxW / meta.companyLogoImg.naturalWidth, boxH / meta.companyLogoImg.naturalHeight);
+      const dw = meta.companyLogoImg.naturalWidth * s;
+      const dh = meta.companyLogoImg.naturalHeight * s;
+      const bx = leftX;
+      const by = (86 - dh) / 2;
+      if (!meta.companyLogoIsLight) {
+        g.fillStyle = 'rgba(255,255,255,0.96)';
+        g.fillRect(bx - 8, 12, dw + 16, 62);
+      }
+      g.drawImage(meta.companyLogoImg, bx, by, dw, dh);
+      leftX = bx + dw + 28;
+    }
+
+    let rightEdge = lay.width - 36;
+    if (meta.clientLogoImg && meta.clientLogoImg.naturalWidth > 0) {
+      const boxW = 176;
+      const boxH = 52;
+      const s = Math.min(boxW / meta.clientLogoImg.naturalWidth, boxH / meta.clientLogoImg.naturalHeight);
+      const dw = meta.clientLogoImg.naturalWidth * s;
+      const dh = meta.clientLogoImg.naturalHeight * s;
+      const bx = rightEdge - dw - 8;
+      const by = (86 - dh) / 2;
+      g.fillStyle = 'rgba(255,255,255,0.96)';
+      g.fillRect(bx - 8, 12, dw + 16, 62);
+      g.drawImage(meta.clientLogoImg, bx, by, dw, dh);
+      rightEdge = bx - 26;
+    }
+
     g.fillStyle = '#FFFFFF';
-    g.font = 'bold 34px Arial, sans-serif';
-    g.fillText('ANNOTATED PLAN — FURNITURE KEYED TO THE BOQ', 40, 52);
+    g.font = 'bold 28px Arial, sans-serif';
+    g.fillText('ANNOTATED PLAN — FURNITURE KEYED TO THE BOQ', leftX, 40);
     g.fillStyle = '#CBD5E1';
-    g.font = '20px Arial, sans-serif';
-    const sub = `${meta.title}  ·  ${meta.date}`;
-    g.fillText(sub, lay.width - 40 - g.measureText(sub).width, 52);
+    g.font = '18px Arial, sans-serif';
+    const subParts = [
+      meta.title,
+      meta.projectNumber || '',
+      meta.client ? `Client: ${meta.client}` : '',
+      meta.locationZone || '',
+      meta.revision || '',
+      meta.date,
+    ].filter(Boolean);
+    let sub = subParts.join('  ·  ');
+    const maxSubW = Math.max(240, rightEdge - leftX);
+    while (sub.length > 16 && g.measureText(sub).width > maxSubW) {
+      sub = `${sub.slice(0, -2).trimEnd()}…`;
+    }
+    g.fillText(sub, leftX, 68);
   }
 
   // Walls
@@ -430,6 +492,28 @@ export function renderAnnotatedPlanPng(
     const text = `${k.ref}  ${k.label}  ×${k.qty}${k.onPlan !== k.qty ? ` (${k.onPlan})` : ''}`;
     g.fillText(text.length > 62 ? `${text.slice(0, 61)}…` : text, kx + 24, ky);
     ky += lineH;
+  }
+
+  // Side Key Title Block Stamp at bottom of the Key Rail
+  if (meta.company || meta.client || meta.projectNumber) {
+    const boxY = Math.max(ky + 20, lay.height - 108);
+    if (boxY + 86 <= lay.height - 10) {
+      g.fillStyle = '#F8FAFC';
+      g.strokeStyle = '#CBD5E1';
+      g.lineWidth = 2;
+      g.fillRect(kx, boxY, KEY_WIDTH - 36, 82);
+      g.strokeRect(kx, boxY, KEY_WIDTH - 36, 82);
+      g.fillStyle = '#0F172A';
+      g.font = 'bold 16px Arial, sans-serif';
+      g.fillText(`${meta.company || 'Design & Build Studio'}${meta.projectNumber ? `  ·  ${meta.projectNumber}` : ''}`, kx + 14, boxY + 26);
+      g.fillStyle = '#475569';
+      g.font = '15px Arial, sans-serif';
+      const line2 = [meta.client ? `Client: ${meta.client}` : '', meta.locationZone || ''].filter(Boolean).join('  ·  ');
+      g.fillText(line2 || meta.title, kx + 14, boxY + 50);
+      g.fillStyle = '#64748B';
+      g.font = '13px Arial, sans-serif';
+      g.fillText(`Rev: ${meta.revision || 'Rev 00'}  ·  Issued: ${meta.date}`, kx + 14, boxY + 71);
+    }
   }
 
   return canvas.toDataURL('image/png');

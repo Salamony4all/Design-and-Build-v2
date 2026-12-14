@@ -27,6 +27,7 @@ import { collectPageVectors, type Bounds, type MuVector, type Vec2 } from './vec
 import type { MuPdfPureResult, PurePhysicalWall } from './mupdf-pure';
 import type { RecoveredAnnotation, AnnotationSpatialIndex } from 'design-build-extraction-annotations';
 import { collectSegments, detectDoorSymbols, hostDoorSymbols, type DoorSymbolConfig } from './door-symbols';
+import { filterVectorsForStructuralExtraction } from './cad-layer-filter';
 
 export type DoorVerdict = 'ACCEPT' | 'REVIEW' | 'REJECTED';
 export type DoorType = 'SINGLE_SWING' | 'DOUBLE_SWING' | 'SLIDING' | 'REVIEW';
@@ -1042,7 +1043,8 @@ export function runLegacyDoorPipeline(
   _captureLineage = false,
 ): MuPdfPureDoorResult {
   const t0 = Date.now();
-  const { vectors, wallResult, pageBoundsMupdf } = input;
+  const { wallResult, pageBoundsMupdf } = input;
+  const vectors = filterVectorsForStructuralExtraction(input.vectors).vectors;
   const tCol0 = Date.now();
   const primitives = extractDoorPrimitives(vectors, wallResult.accepted, wallResult.scaleMmPerPt, cfg);
   const vectorCollection = Date.now() - tCol0;
@@ -1360,7 +1362,8 @@ export function runDoorPipeline(
 ): MuPdfPureDoorResult {
   if (cfg.enableSymbolDetector === false) return runLegacyDoorPipeline(input, cfg, captureLineage);
   const t0 = Date.now();
-  const { vectors, wallResult, pageBoundsMupdf } = input;
+  const { wallResult, pageBoundsMupdf } = input;
+  const vectors = filterVectorsForStructuralExtraction(input.vectors).vectors;
   const scale = wallResult.scaleMmPerPt;
   const symCfg: DoorSymbolConfig = {
     minLeafMm: cfg.symbolMinLeafMm ?? 500,

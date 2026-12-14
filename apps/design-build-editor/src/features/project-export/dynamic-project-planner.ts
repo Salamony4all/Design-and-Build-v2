@@ -15,6 +15,9 @@ export interface ProjectPlanMetaInput {
   currency?: string;
   contractDurationDays?: number | string;
   vatPercent?: number | string;
+  companyLogo?: string;
+  companyLogoWhite?: string;
+  clientLogo?: string;
 }
 
 export interface ProjectPlanData {
@@ -37,6 +40,8 @@ export interface ProjectPlanData {
     finishDate: Date;
     startDateIso: string;
     finishDateIso: string;
+    companyLogo?: string;
+    clientLogo?: string;
   };
   wbsItems: Array<
     StandaloneBoqRow & {
@@ -516,7 +521,28 @@ export function buildStandaloneProjectPlan(
   }
 
   return {
-    meta: { title, client: clientName, contractor: contractorName, pm: pmName, location: String(metaInput.locationZone || 'Site'), projectNumber: String(metaInput.projectNumber || 'PRJ-2026'), currency, vatPct, vatRate, netTotal, grossTotal, durationDays, scaleTier, floorSqm: r2(floorSqm), startDate, finishDate, startDateIso: ISO_DATE(startDate), finishDateIso: ISO_DATE(finishDate) },
+    meta: {
+      title,
+      client: clientName,
+      contractor: contractorName,
+      pm: pmName,
+      location: String(metaInput.locationZone || 'Site'),
+      projectNumber: String(metaInput.projectNumber || 'PRJ-2026'),
+      currency,
+      vatPct,
+      vatRate,
+      netTotal,
+      grossTotal,
+      durationDays,
+      scaleTier,
+      floorSqm: r2(floorSqm),
+      startDate,
+      finishDate,
+      startDateIso: ISO_DATE(startDate),
+      finishDateIso: ISO_DATE(finishDate),
+      ...(metaInput.companyLogoWhite || metaInput.companyLogo ? { companyLogo: metaInput.companyLogoWhite || metaInput.companyLogo } : {}),
+      ...(metaInput.clientLogo ? { clientLogo: metaInput.clientLogo } : {}),
+    },
     wbsItems, activities, actionItems, deliverables, resources, materials, payments, risks, stakeholders, sCurve,
   };
 }
@@ -563,8 +589,24 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
   const delivLastRow = 4 + plan.deliverables.length;
   const riskLastRow = 4 + plan.risks.length;
 
+  const attachPlanLogos = (ws: import('exceljs').Worksheet, cols: number) => {
+    const place = (dataUrl: string | undefined, colPos: number) => {
+      if (!dataUrl) return;
+      const m = /^data:image\/(png|jpeg|jpg);base64,(.+)$/i.exec(dataUrl.trim());
+      if (!m) return;
+      try {
+        const ext = m[1]!.toLowerCase() === 'png' ? 'png' : 'jpeg';
+        const imgId = wb.addImage({ base64: m[2]!, extension: ext });
+        ws.addImage(imgId, { tl: { col: colPos, row: 0.1 }, ext: { width: 92, height: 34 }, editAs: 'oneCell' });
+      } catch { /* ignore */ }
+    };
+    if (plan.meta.companyLogo) place(plan.meta.companyLogo, Math.max(0, cols - (plan.meta.clientLogo ? 2.15 : 1.05)));
+    if (plan.meta.clientLogo) place(plan.meta.clientLogo, Math.max(0, cols - 1.0));
+  };
+
   const wsDash = wb.addWorksheet('Dashboard | لوحة المعلومات');
-  styleBanner(wsDash, `${plan.meta.title} — Executive Project Control Dashboard`, `${plan.meta.scaleTier} · ${plan.meta.durationDays} Calendar Days · Client: ${plan.meta.client}`, 10);
+  styleBanner(wsDash, `${plan.meta.title} — Executive Project Control Dashboard`, `${plan.meta.scaleTier} · ${plan.meta.durationDays} Calendar Days · Net Area ${plan.meta.floorSqm} m² · Client: ${plan.meta.client}`, 10);
+  attachPlanLogos(wsDash, 10);
   wsDash.getRow(4).values = ['Contract Parameter', 'Value', 'Notes', '', 'Schedule Assumption', 'Value', 'Unit'];
   styleHdr(wsDash.getRow(4), SLATE);
   wsDash.getRow(5).values = ['Project Name', plan.meta.title, plan.meta.projectNumber, '', 'Baseline Start Date', plan.meta.startDate, 'YYYY-MM-DD'];
@@ -614,6 +656,7 @@ export async function buildStandaloneProjectPlanExcel(plan: ProjectPlanData): Pr
 
   const wsWbs = wb.addWorksheet('Scope & WBS');
   styleBanner(wsWbs, 'Scope & Work Breakdown Structure (WBS)', 'Mapped from measured 3D geometry & BOQ', 12);
+  attachPlanLogos(wsWbs, 12);
   wsWbs.getRow(4).values = ['WBS', 'Code', 'Trade', 'Description', 'Official Finishes', 'Unit', 'Qty', 'Exec Act', 'Install Act', `Net (${plan.meta.currency})`, '% Done', 'Status'];
   styleHdr(wsWbs.getRow(4));
   plan.wbsItems.forEach((w, idx) => {

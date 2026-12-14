@@ -1626,25 +1626,54 @@ export function detectFurniture(
   }
 
   // A piece drawn exactly like a labelled thin screen (same layer and size) is a screen too.
+  // Keep depth <= 0.22m so 0.30-0.45m office side credenzas/returns are never turned into vertical screens.
   for (const p of out) {
-    if (p.kind === 'screen' || p.family !== 'furniture' || p.depthM > 0.35 || p.shape === 'round') continue;
-    if (out.some((q) => q.kind === 'screen' && q.label && q.depthM <= 0.35 && q.shape !== 'round' && q.layer === p.layer && Math.abs(q.widthM - p.widthM) <= 0.03 && Math.abs(q.depthM - p.depthM) <= 0.03)) {
+    if (p.kind === 'screen' || p.family !== 'furniture' || p.depthM > 0.22 || p.shape === 'round') continue;
+    if (out.some((q) => q.kind === 'screen' && q.label && q.depthM <= 0.22 && q.shape !== 'round' && q.layer === p.layer && Math.abs(q.widthM - p.widthM) <= 0.03 && Math.abs(q.depthM - p.depthM) <= 0.03)) {
       p.kind = 'screen';
       p.subtype = 'screen';
       p.heightM = KIND_HEIGHT.screen;
     }
   }
 
-  // 5d. Office workstation cubicles, desktop monitors, task chairs, printer areas & pantry counters.
-  //     1) Promote square/L-shaped cubicle desks (1.35..2.05m) & numbered cubicle clusters (2.4..4.2 x 1.25..1.9m)
+  // 5d. Office workstation cubicles, storage/archive/LAN rooms, desktop monitors, task chairs, printer areas & pantry counters.
+  //     1) Reclassify sofa/bed misreads in Document/Store/LAN rooms to storage shelving / server racks,
+  //        and promote square/L-shaped cubicle desks (1.35..2.05m) & numbered cubicle clusters (2.4..4.2 x 1.25..1.9m)
   //        to `desk/workstation` so modular tiling / corner L-desk models fit cleanly without sofa misreads.
   const isCubicleNum = (lbl?: string) => !!lbl && /^\s*0?\d{1,2}\s*$/.test(lbl);
+  const STORAGE_ROOM_TEXT_RE = /\b(document|archive|filing|store|storage|record|lan\s*room|server\s*room|it\s*room|mdf|idf|elec(?:trical)?\s*room)\b/i;
+  const SERVER_ROOM_TEXT_RE = /\b(lan\s*room|server\s*room|it\s*room|data\s*room|mdf|idf)\b/i;
+  const nearestTextFor = (c: Vec2): string => {
+    let bestTxt = '';
+    let bestD = pt(3.2);
+    for (const t of texts) {
+      const tc = { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+      const dd = dist(c, tc);
+      if (dd < bestD) {
+        bestD = dd;
+        bestTxt = t.text;
+      }
+    }
+    return bestTxt;
+  };
   for (const p of out) {
     if (p.label && /\bPRINTER\s*AREA\b/i.test(p.label) && Math.max(p.widthM, p.depthM) <= 1.45 && p.kind !== 'joinery') {
       p.kind = 'equipment';
       p.subtype = 'equipment';
       p.label = `Office Printer (${p.label.trim()})`;
       p.heightM = 0.78;
+      p.customModel = false;
+      continue;
+    }
+    const nearRoomText = `${p.label ?? ''} ${nearestTextFor(p.center)}`;
+    const isStorageSpace = p.room === 'storage' || STORAGE_ROOM_TEXT_RE.test(nearRoomText);
+    if (isStorageSpace && (p.kind === 'sofa' || p.kind === 'bed' || p.kind === 'unknown')) {
+      const isServer = SERVER_ROOM_TEXT_RE.test(nearRoomText);
+      p.kind = 'storage';
+      p.subtype = 'shelving';
+      p.room = 'storage';
+      p.label = isServer ? 'Server Rack (LAN)' : 'Archive Storage Rack';
+      p.heightM = isServer ? 2.05 : 1.95;
       p.customModel = false;
       continue;
     }
@@ -1663,11 +1692,12 @@ export function detectFurniture(
       }
     } else if (
       p.kind === 'sofa' &&
+      !isStorageSpace &&
       p.widthM >= 2.4 &&
       p.widthM <= 4.2 &&
       p.depthM >= 1.25 &&
       p.depthM <= 1.9 &&
-      (p.room === 'office' || p.room === 'storage' || isCubicleNum(p.label))
+      (p.room === 'office' || isCubicleNum(p.label))
     ) {
       p.kind = 'desk';
       p.subtype = 'workstation';
@@ -1717,6 +1747,97 @@ export function detectFurniture(
     if ((p.subtype === 'armchair' || p.subtype === 'chair') && w <= 0.88 && d <= 0.88) {
       p.subtype = 'task-chair';
       if (!p.room) p.room = 'office';
+    }
+  }
+
+  // 5e. Prune redundant overlapping desks/workstations/sofas/storage footprints so stacked CAD sub-blocks
+  //     (e.g. a cubicle desk outline plus an interior return rectangle) never spawn two colliding 3D desks.
+  {
+    const overlapableKind = (k: FurnitureKind) => k === 'desk' || k === 'table' || k === 'sofa' || k === 'storage';
+    const compatibleOverlap = (a: FurniturePiece, b: FurniturePiece) => {
+      if (a.kind === b.kind && overlapableKind(a.kind)) return true;
+      if ((a.kind === 'desk' && b.kind === 'sofa') || (a.kind === 'sofa' && b.kind === 'desk')) return true;
+      return false;
+    };
+    const polyOverlapFrac = (small: FurniturePiece, big: FurniturePiece): number => {
+      if (small.outline.length < 3 || big.outline.length < 3) return 0;
+      let sx0 = Infinity, sy0 = Infinity, sx1 = -Infinity, sy1 = -Infinity;
+      for (const q of small.outline) {
+        if (q.x < sx0) sx0 = q.x;
+        if (q.y < sy0) sy0 = q.y;
+        if (q.x > sx1) sx1 = q.x;
+        if (q.y > sy1) sy1 = q.y;
+      }
+      let insideSmall = 0;
+      let insideBoth = 0;
+      const steps = 5;
+      for (let ix = 0; ix < steps; ix++) {
+        const fx = (ix + 0.5) / steps;
+        const x = sx0 + (sx1 - sx0) * fx;
+        for (let iy = 0; iy < steps; iy++) {
+          const fy = (iy + 0.5) / steps;
+          const y = sy0 + (sy1 - sy0) * fy;
+          const q = { x, y };
+          if (!pointInPolygon(q, small.outline)) continue;
+          insideSmall++;
+          if (pointInPolygon(q, big.outline)) insideBoth++;
+        }
+      }
+      if (insideSmall === 0) return pointInPolygon(small.center, big.outline) ? 1 : 0;
+      return insideBoth / insideSmall;
+    };
+    const dropIdx = new Set<number>();
+    for (let i = 0; i < out.length; i++) {
+      if (dropIdx.has(i)) continue;
+      const a = out[i]!;
+      if (!overlapableKind(a.kind)) continue;
+      for (let j = i + 1; j < out.length; j++) {
+        if (dropIdx.has(j)) continue;
+        const b = out[j]!;
+        if (!compatibleOverlap(a, b)) continue;
+        const maxSpanPt = pt(Math.max(a.widthM, a.depthM, b.widthM, b.depthM) + 0.25);
+        if (dist(a.center, b.center) > maxSpanPt) continue;
+        const aArea = a.areaM2 || a.widthM * a.depthM;
+        const bArea = b.areaM2 || b.widthM * b.depthM;
+        const small = aArea <= bArea ? a : b;
+        const big = aArea <= bArea ? b : a;
+        const frac = polyOverlapFrac(small, big);
+        if (frac < 0.45) continue;
+        // Prefer desk over sofa, higher confidence, or larger complete footprint (e.g. full L-desk over sub-panel)
+        const scoreOf = (p: FurniturePiece) =>
+          (p.kind === 'desk' ? 0.25 : 0) +
+          (p.shape === 'l-shape' ? 0.12 : 0) +
+          (p.confidence ?? 0.5) +
+          Math.min(0.2, (p.areaM2 || p.widthM * p.depthM) * 0.06);
+        if (scoreOf(a) >= scoreOf(b)) dropIdx.add(j);
+        else {
+          dropIdx.add(i);
+          break;
+        }
+      }
+    }
+    if (dropIdx.size > 0) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        if (dropIdx.has(i)) {
+          out.splice(i, 1);
+          outLines.splice(i, 1);
+        }
+      }
+      out.forEach((p, idx) => { p.id = `fp_${idx + 1}`; });
+    }
+  }
+
+  // 5f. Deterministic Chair-Ring Table Recovery:
+  //     When >= 4 chairs form opposing parallel rows or a circular huddle ring enclosing an empty
+  //     table-sized interior with no existing table/desk (e.g. a 20-pax diagonal boardroom where the
+  //     conference table outline was fragmented or on a skipped layer), recover the exact rotated
+  //     meeting-table / dining-table tucked cleanly inside the chair ring BEFORE facing runs.
+  if (readable) {
+    const recoveredTables = recoverMissingTablesFromSeatRings(out, input.walls ?? [], mPerPt);
+    for (const tbl of recoveredTables) {
+      tbl.id = `fp_${out.length + 1}`;
+      out.push(tbl);
+      outLines.push([tbl.outline]);
     }
   }
 
@@ -1923,4 +2044,288 @@ export function detectFurniture(
       ...(cupboardsFixed ? { cupboards: cupboardsFixed } : {}),
     },
   };
+}
+
+/**
+ * Deterministic Chair-Ring Table Recovery:
+ * Finds clusters of >= 4 orphan chairs (not already paired with an existing desk or table)
+ * arranged in opposing parallel rows or a circular huddle ring around an empty table-sized
+ * interior, and synthesizes the exact rotated `meeting-table` / `dining-table` tucked inside.
+ */
+export function recoverMissingTablesFromSeatRings(
+  pieces: readonly FurniturePiece[],
+  walls: readonly FacingWall[],
+  mPerPt: number,
+): FurniturePiece[] {
+  if (!Number.isFinite(mPerPt) || mPerPt <= 0) return [];
+  const pt = (m: number) => m / mPerPt;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+  const existingTablesOrDesks = pieces.filter((p) => p.kind === 'table' || p.kind === 'desk');
+  const distToPolyEdgeM = (c: Vec2, poly: Vec2[]): number => {
+    if (poly.length < 3) return Infinity;
+    if (pointInPolygon(c, poly)) return 0;
+    let best2 = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const d2 = segDist2(c, poly[i]!, poly[(i + 1) % poly.length]!);
+      if (d2 < best2) best2 = d2;
+    }
+    return Math.sqrt(best2) * mPerPt;
+  };
+
+  // Only consider compact orphan seats that do NOT already sit next to an extracted table or desk
+  const seats = pieces.filter((p) => {
+    if (p.kind !== 'seat') return false;
+    if (p.subtype === 'bench' || p.subtype === 'stool') return false;
+    if (Math.max(p.widthM, p.depthM) > 0.95) return false;
+    for (const td of existingTablesOrDesks) {
+      if (distToPolyEdgeM(p.center, td.outline) <= 0.58) return false;
+    }
+    return true;
+  });
+  if (seats.length < 4) return [];
+
+  const crossesWall = (a: Vec2, b: Vec2): boolean => {
+    for (const w of walls) {
+      if (segsIntersect(a, b, w.a, w.b)) return true;
+    }
+    return false;
+  };
+
+  // Connected-components clustering of nearby orphan chairs in the same room (never crossing walls)
+  const n = seats.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r]!;
+    while (x !== r) {
+      const nxt = parent[x]!;
+      parent[x] = r;
+      x = nxt;
+    }
+    return r;
+  };
+  const maxLinkPt = pt(2.45);
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = seats[i]!;
+      const b = seats[j]!;
+      if (a.room && b.room && a.room !== b.room) continue;
+      if (dist(a.center, b.center) > maxLinkPt) continue;
+      if (crossesWall(a.center, b.center)) continue;
+      const ra = find(i);
+      const rb = find(j);
+      if (ra !== rb) parent[ra] = rb;
+    }
+  }
+
+  const clusters = new Map<number, FurniturePiece[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    let arr = clusters.get(r);
+    if (!arr) clusters.set(r, (arr = []));
+    arr.push(seats[i]!);
+  }
+
+  const out: FurniturePiece[] = [];
+  for (const cl of clusters.values()) {
+    if (cl.length < 4) continue;
+    const cx = cl.reduce((s, p) => s + p.center.x, 0) / cl.length;
+    const cy = cl.reduce((s, p) => s + p.center.y, 0) / cl.length;
+    const C: Vec2 = { x: cx, y: cy };
+
+    // Room consensus
+    const roomCounts = new Map<string, number>();
+    for (const p of cl) {
+      if (p.room) roomCounts.set(p.room, (roomCounts.get(p.room) ?? 0) + 1);
+    }
+    let commonRoom: Exclude<RoomContext, null> | undefined;
+    let bestRoomCnt = 0;
+    for (const [rm, cnt] of roomCounts) {
+      if (cnt > bestRoomCnt) {
+        bestRoomCnt = cnt;
+        commonRoom = rm as Exclude<RoomContext, null>;
+      }
+    }
+
+    // 2D covariance PCA of seat centers (in metres)
+    let cxx = 0;
+    let cxy = 0;
+    let cyy = 0;
+    for (const p of cl) {
+      const dx = (p.center.x - cx) * mPerPt;
+      const dy = (p.center.y - cy) * mPerPt;
+      cxx += dx * dx;
+      cxy += dx * dy;
+      cyy += dy * dy;
+    }
+    cxx /= cl.length;
+    cxy /= cl.length;
+    cyy /= cl.length;
+    const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+    const ux = Math.cos(theta);
+    const uy = Math.sin(theta);
+    const vx = -uy;
+    const vy = ux;
+    const tr = cxx + cyy;
+    const disc = Math.sqrt(Math.max(0, (cxx - cyy) * (cxx - cyy) + 4 * cxy * cxy));
+    const eig1 = (tr + disc) / 2;
+    const eig2 = Math.max(1e-6, (tr - disc) / 2);
+
+    const projected = cl.map((p) => {
+      const dx = (p.center.x - cx) * mPerPt;
+      const dy = (p.center.y - cy) * mPerPt;
+      const u = dx * ux + dy * uy;
+      const v = dx * vx + dy * vy;
+      const rad = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      const halfSpan = Math.min(0.36, Math.max(0.22, Math.min(p.widthM, p.depthM) * 0.5));
+      return { p, u, v, rad, ang, halfSpan };
+    });
+
+    const isMeeting = cl.length >= 6 || commonRoom === 'meeting' || commonRoom === 'office';
+    const subtype: FurnitureSubtype = isMeeting ? 'meeting-table' : 'dining-table';
+
+    // Case A: Circular huddle / round dining chair ring
+    const meanR = projected.reduce((s, q) => s + q.rad, 0) / projected.length;
+    const stdR = Math.sqrt(projected.reduce((s, q) => s + (q.rad - meanR) ** 2, 0) / projected.length);
+    const sortedAng = projected.map((q) => q.ang).sort((a, b) => a - b);
+    let maxGap = 0;
+    for (let i = 0; i < sortedAng.length; i++) {
+      const nxt = i + 1 < sortedAng.length ? sortedAng[i + 1]! : sortedAng[0]! + Math.PI * 2;
+      const g = nxt - sortedAng[i]!;
+      if (g > maxGap) maxGap = g;
+    }
+    if (
+      eig1 / eig2 <= 1.55 &&
+      meanR >= 0.65 &&
+      meanR <= 1.65 &&
+      stdR / Math.max(1e-4, meanR) <= 0.24 &&
+      maxGap <= (145 * Math.PI) / 180
+    ) {
+      const diamM = Math.max(0.7, Math.min(2.4, 2 * (meanR - 0.34)));
+      const rPt = pt(diamM / 2);
+      const wallTooClose = walls.some((w) => Math.sqrt(segDist2(C, w.a, w.b)) * mPerPt < diamM * 0.42);
+      const hasTableInside = existingTablesOrDesks.some((td) => dist(td.center, C) * mPerPt < diamM * 0.55);
+      if (!wallTooClose && !hasTableInside) {
+        const outline = Array.from({ length: 24 }, (_, k) => ({
+          x: C.x + rPt * Math.cos((k / 24) * Math.PI * 2),
+          y: C.y + rPt * Math.sin((k / 24) * Math.PI * 2),
+        }));
+        out.push({
+          id: '',
+          typeId: '',
+          layer: 'CHAIR-RING-RECOVERY',
+          family: 'furniture',
+          kind: 'table',
+          subtype,
+          room: commonRoom ?? (isMeeting ? 'meeting' : 'dining'),
+          sourceMode: 'broad',
+          confidence: 0.88,
+          customModel: false,
+          shape: 'round',
+          outline,
+          center: C,
+          widthM: r3(diamM),
+          depthM: r3(diamM),
+          angle: 0,
+          areaM2: r3(Math.PI * (diamM / 2) ** 2),
+          heightM: 0.75,
+          label: isMeeting ? 'Round Meeting Table' : 'Round Dining Table',
+          vectorIds: [],
+          metrics: { busy: 1, fill: 0.79, solidity: 1, circularity: 0.96, corners: 0, bandM: r3(diamM) },
+        });
+        continue;
+      }
+    }
+
+    // Case B: Rectangular / boat conference or dining table enclosed by opposing chair rows
+    const left = projected.filter((q) => q.v < -0.32);
+    const right = projected.filter((q) => q.v > 0.32);
+    if (left.length < 2 || right.length < 2) continue;
+
+    const leftInners = left.map((q) => q.v + q.halfSpan).sort((a, b) => a - b);
+    const rightInners = right.map((q) => q.v - q.halfSpan).sort((a, b) => a - b);
+    const vLeft = leftInners[Math.min(leftInners.length - 1, Math.floor(leftInners.length * 0.75))]!;
+    const vRight = rightInners[Math.max(0, Math.floor(rightInners.length * 0.25))]!;
+    const clearShortM = vRight - vLeft;
+    if (clearShortM < 0.62 || clearShortM > 2.45) continue;
+
+    const sideSeats = [...left, ...right];
+    const uMinSide = Math.min(...sideSeats.map((q) => q.u));
+    const uMaxSide = Math.max(...sideSeats.map((q) => q.u));
+    let uStart = uMinSide - 0.22;
+    let uEnd = uMaxSide + 0.22;
+
+    const endCapBand = Math.max(0.32, clearShortM * 0.48);
+    const headSeats = projected.filter((q) => Math.abs(q.v) <= endCapBand && q.u < uMinSide - 0.05);
+    const footSeats = projected.filter((q) => Math.abs(q.v) <= endCapBand && q.u > uMaxSide + 0.05);
+    if (headSeats.length > 0) {
+      const headInner = Math.max(...headSeats.map((q) => q.u + q.halfSpan));
+      if (headInner < uMinSide + 0.15) uStart = headInner + 0.04;
+    }
+    if (footSeats.length > 0) {
+      const footInner = Math.min(...footSeats.map((q) => q.u - q.halfSpan));
+      if (footInner > uMaxSide - 0.15) uEnd = footInner - 0.04;
+    }
+
+    const tableLongM = uEnd - uStart;
+    const tableShortM = Math.max(0.72, clearShortM - 0.06);
+    if (tableLongM < 1.05 || tableLongM > 11.5 || tableLongM < tableShortM * 0.9) continue;
+
+    const uMid = (uStart + uEnd) / 2;
+    const vMid = (vLeft + vRight) / 2;
+    const center: Vec2 = {
+      x: cx + pt(ux * uMid + vx * vMid),
+      y: cy + pt(uy * uMid + vy * vMid),
+    };
+    const endA: Vec2 = {
+      x: cx + pt(ux * (uStart + 0.12) + vx * vMid),
+      y: cy + pt(uy * (uStart + 0.12) + vy * vMid),
+    };
+    const endB: Vec2 = {
+      x: cx + pt(ux * (uEnd - 0.12) + vx * vMid),
+      y: cy + pt(uy * (uEnd - 0.12) + vy * vMid),
+    };
+    if (crossesWall(endA, endB)) continue;
+
+    const hlPt = pt(tableLongM / 2);
+    const hsPt = pt(tableShortM / 2);
+    const outline: Vec2[] = [
+      { x: center.x - ux * hlPt - vx * hsPt, y: center.y - uy * hlPt - vy * hsPt },
+      { x: center.x + ux * hlPt - vx * hsPt, y: center.y + uy * hlPt - vy * hsPt },
+      { x: center.x + ux * hlPt + vx * hsPt, y: center.y + uy * hlPt + vy * hsPt },
+      { x: center.x - ux * hlPt + vx * hsPt, y: center.y - uy * hlPt + vy * hsPt },
+    ];
+    if (existingTablesOrDesks.some((td) => pointInPolygon(td.center, outline) || pointInPolygon(center, td.outline))) {
+      continue;
+    }
+
+    let normAngle = theta % Math.PI;
+    if (normAngle < 0) normAngle += Math.PI;
+    out.push({
+      id: '',
+      typeId: '',
+      layer: 'CHAIR-RING-RECOVERY',
+      family: 'furniture',
+      kind: 'table',
+      subtype,
+      room: commonRoom ?? (isMeeting ? 'meeting' : 'dining'),
+      sourceMode: 'broad',
+      confidence: 0.9,
+      customModel: false,
+      shape: 'rect',
+      outline,
+      center,
+      widthM: r3(tableLongM),
+      depthM: r3(tableShortM),
+      angle: Math.round(normAngle * 1000) / 1000,
+      areaM2: r3(tableLongM * tableShortM),
+      heightM: 0.75,
+      label: isMeeting ? `Conference Table (${cl.length} Pax)` : `Dining Table (${cl.length} Seat)`,
+      vectorIds: [],
+      metrics: { busy: 1, fill: 1, solidity: 1, circularity: 0.74, corners: 4, bandM: r3(tableShortM) },
+    });
+  }
+  return out;
 }

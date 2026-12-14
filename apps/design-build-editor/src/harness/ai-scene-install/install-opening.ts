@@ -13,6 +13,7 @@
 import { WindowNode, DoorNode } from '@pascal-app/core';
 import type { AnyNode } from '@pascal-app/core';
 import type { WindowContract, DoorContract } from 'design-build-extraction-contracts';
+import { isGlassWallNode, resolvePascalDoorRenderConfig } from '@/features/door-pilot/door-type-map';
 import { uid, addChild, readLiveWallData, worldOpeningToWallLocal, postDebug, aiMeta, resolveHostWallExact, pointToSegmentDist } from './helpers';
 import type { SceneInstallContext } from './types';
 import type { WallInstallEntry } from './install-walls';
@@ -246,11 +247,29 @@ function installDoor(
   const { localPosition, localRotation, worldCentre, centreFromA } = worldOpeningToWallLocal(
     start, end, [dr.startM.x, dr.startM.y], [dr.endM.x, dr.endM.y], centreY,
   );
+  const hostWallNode = ctx.nodes[runtimeWallId] as unknown as Record<string, unknown> | undefined;
+  const hostIsGlass = isGlassWallNode(hostWallNode);
+  const doorWidthM = Math.hypot(dr.endM.x - dr.startM.x, dr.endM.y - dr.startM.y);
+  const drRaw = dr as unknown as { doorType?: string; subtype?: string; kind?: string; glazed?: boolean };
+  const rawDoorHint = drRaw.doorType ?? drRaw.subtype ?? drRaw.kind ?? '';
+  const doorCfg = resolvePascalDoorRenderConfig({
+    rawDoorType: rawDoorHint,
+    widthM: doorWidthM,
+    glazed: drRaw.glazed === true || hostIsGlass,
+    hostedOnGlassPartition: hostIsGlass,
+  });
+  const isGlazedDoor = Boolean(drRaw.glazed === true || hostIsGlass || doorCfg.glazed);
+  const doorLabel =
+    doorCfg.doorType === 'double' || doorCfg.doorType === 'french'
+      ? isGlazedDoor ? 'Double Glass Door' : 'Double Door'
+      : doorCfg.doorType === 'sliding'
+        ? isGlazedDoor ? 'Sliding Glass Door' : 'Sliding Door'
+        : isGlazedDoor ? 'Glass Door' : 'Door';
   const id = uid('door');
   try {
     const node = DoorNode.parse({
       id,
-      name: `Door ${dr.wallId}`,
+      name: `${doorLabel} ${dr.wallId}`,
       parentId: runtimeWallId,
       wallId: runtimeWallId,
       status: 'AUTO_EXTRACTED_DOOR',
@@ -259,6 +278,7 @@ function installDoor(
         physicalWallId: dr.wallId,
         semanticWallId: dr.wallId,
         runtimeWallId,
+        ...(rawDoorHint ? { extractedDoorType: rawDoorHint } : {}),
         sourceMappingHash: 'AI_MULTIPASS_DOOR',
         automaticPromotionAllowed: true,
         positionSource: 'WALL_LOCAL_INTERVAL_FROM_ENDPOINT_A',
@@ -266,15 +286,24 @@ function installDoor(
         centreFromA,
         worldCentre,
         sourceRecordId: dr.id,
+        ...(isGlazedDoor ? { glazed: true, doorMaterial: 'glass' } : {}),
+        ...(hostIsGlass ? { hostedOnGlassPartition: true } : {}),
       }),
-      width: Math.hypot(dr.endM.x - dr.startM.x, dr.endM.y - dr.startM.y),
+      width: doorWidthM,
       height: heightM,
-      frameThickness: 0.05,
-      frameDepth: 0.07,
-      threshold: true,
+      doorType: doorCfg.doorType,
+      leafCount: doorCfg.leafCount,
+      contentPadding: doorCfg.contentPadding,
+      segments: doorCfg.segments,
+      frameThickness: doorCfg.frameThickness ?? 0.05,
+      frameDepth: doorCfg.frameDepth ?? 0.07,
+      threshold: doorCfg.threshold ?? true,
       thresholdHeight: 0.02,
+      ...(doorCfg.slots ? { slots: doorCfg.slots } : {}),
       hingesSide: 'right',
       swingDirection: 'inward',
+      handle: true,
+      handleHeight: 1.05,
       position: localPosition,
       rotation: localRotation,
     } as never) as AnyNode;

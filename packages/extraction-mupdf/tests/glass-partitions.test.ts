@@ -230,6 +230,16 @@ describe('glazing bands: curtain walls, shopfronts and window walls', () => {
     expect(marked.partitions).toHaveLength(0);
     expect(run(vectors, [], [{ ...host, filled: true }]).glassWallIds).toHaveLength(0);
   });
+
+  it('never marks a short exterior perimeter wall or thick masonry wall as a heuristic glazing band', () => {
+    const shortX1 = x0 + pt(2.4);
+    const shortCols = [column(x0 - pt(0.2), y), column(shortX1 + pt(0.2), y)];
+    const vectors = [...shortCols, ...band(x0, shortX1, y, { pitchM: 0.7 })];
+    const perimHost: GlassHostWall = { id: 'w_stair_ext', a: { x: x0, y }, b: { x: shortX1, y }, thickness: pt(0.12), perimeter: true };
+    const thickHost: GlassHostWall = { id: 'w_masonry', a: { x: x0, y }, b: { x: shortX1, y }, thickness: pt(0.22) };
+    expect(run(vectors, [], [perimHost]).glassWallIds).toHaveLength(0);
+    expect(run(vectors, [], [thickHost]).glassWallIds).toHaveLength(0);
+  });
 });
 
 describe('alongWalls', () => {

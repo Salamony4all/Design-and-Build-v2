@@ -25,11 +25,16 @@ import { planLayout, renderAnnotatedPlanPng } from './annotated-plan';
 import {
   buildShopDrawingDocument,
   writeShopDrawingsDxf,
+  type ArchitecturalFeatureSnapshot,
+  type ScultaAssemblyMetadata,
   type ShopDrawingBoqTag,
 } from 'design-build-export-services';
+import { getActiveArchitecturalFeatures } from '@/features/furniture/architectural-features';
 import { renderShopDrawingsVectorPdfBlob } from './shop-drawing-pdf';
+import { makeCuttingListExcelBlob } from './cutting-list-excel';
 import { linesWithProducts, type PictureSource } from './line-pictures';
 import { brandCatalogue, catalogueImageUrl, CARD_PICTURE_SHARE } from './brand-catalogue';
+import type { ProjectSettingsState } from '@/features/project-settings/project-settings-store';
 
 export type StandaloneExportKind =
   | 'BOQ Excel'
@@ -59,12 +64,13 @@ export interface StandaloneRenderEntry {
 
 export interface StandaloneExportContext {
   viewerHandle: ViewerHandle | null;
-  projectMeta: ProjectPlanMetaInput & {
-    company?: string;
-    website?: string;
-    consultant?: string;
-    revision?: string;
-  };
+  projectMeta: Partial<ProjectSettingsState> &
+    ProjectPlanMetaInput & {
+      company?: string;
+      website?: string;
+      consultant?: string;
+      revision?: string;
+    };
   planFileName?: string;
   sourcePdfBytes?: Uint8Array | null;
   planFurniture?: PlanFurniture | null;
@@ -152,6 +158,80 @@ function loadImg(url: string): Promise<HTMLImageElement> {
     img.onerror = (e) => reject(e);
     img.src = url;
   });
+}
+
+interface ParsedLogoImage {
+  dataUrl: string;
+  base64: string;
+  format: 'PNG' | 'JPEG';
+  ext: 'png' | 'jpeg';
+  width: number;
+  height: number;
+}
+
+function decodeBase64Head(b64: string, maxBytes = 65536): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const chars = Math.min(clean.length, Math.ceil((maxBytes * 4) / 3) + 4);
+  const slice = clean.slice(0, chars - (chars % 4));
+  if (typeof Buffer !== 'undefined') return Uint8Array.from(Buffer.from(slice, 'base64'));
+  const bin = atob(slice);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function parseLogoDataUrl(dataUrl?: string, explicitW?: number, explicitH?: number): ParsedLogoImage | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const m = /^data:image\/(png|jpeg|jpg);base64,(.+)$/i.exec(dataUrl.trim());
+  if (!m) return null;
+  const isPng = m[1]!.toLowerCase() === 'png';
+  const format: 'PNG' | 'JPEG' = isPng ? 'PNG' : 'JPEG';
+  const ext: 'png' | 'jpeg' = isPng ? 'png' : 'jpeg';
+  const base64 = m[2]!;
+  if (explicitW && explicitW > 0 && explicitH && explicitH > 0) {
+    return { dataUrl: dataUrl.trim(), base64, format, ext, width: explicitW, height: explicitH };
+  }
+  let width = 320;
+  let height = 110;
+  try {
+    const bytes = decodeBase64Head(base64, 65536);
+    if (isPng && bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+      const w = ((bytes[16]! << 24) | (bytes[17]! << 16) | (bytes[18]! << 8) | bytes[19]!) >>> 0;
+      const h = ((bytes[20]! << 24) | (bytes[21]! << 16) | (bytes[22]! << 8) | bytes[23]!) >>> 0;
+      if (w > 0 && h > 0) {
+        width = w;
+        height = h;
+      }
+    } else if (!isPng && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < bytes.length) {
+        if (bytes[i] !== 0xff) {
+          i++;
+          continue;
+        }
+        const marker = bytes[i + 1]!;
+        if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+          const h = (bytes[i + 5]! << 8) | bytes[i + 6]!;
+          const w = (bytes[i + 7]! << 8) | bytes[i + 8]!;
+          if (w > 0 && h > 0) {
+            width = w;
+            height = h;
+          }
+          break;
+        }
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          i += 2;
+          continue;
+        }
+        const segLen = (bytes[i + 2]! << 8) | bytes[i + 3]!;
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+  } catch {
+    // default aspect ratio
+  }
+  return { dataUrl: dataUrl.trim(), base64, format, ext, width, height };
 }
 
 async function imageToJpegData(url: string, maxDim = 1800): Promise<{ dataUrl: string; width: number; height: number } | null> {
@@ -461,12 +541,20 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
     });
   // A BOQ Flow product placed on a line's pieces gives the line its brand, model, finishes and photo.
   const lines = linesWithProducts(safeNodes, numbered);
-  const title = clip(ctx.projectMeta.projectName || ctx.planFileName?.replace(/\.[^.]+$/, '') || 'Design & Build Project', 72);
-  const company = clip(ctx.projectMeta.company || 'Design & Build Studio', 48);
-  const client = clip(ctx.projectMeta.clientName || '', 48);
-  const currency = clip(ctx.projectMeta.currency || 'OMR', 8);
-  const dateStr = ctx.projectMeta.issueDate || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-  const vatPct = Number.isFinite(Number(ctx.projectMeta.vatPercent)) ? Number(ctx.projectMeta.vatPercent) : 5;
+  const pm = ctx.projectMeta;
+  const title = clip(pm.projectName || ctx.planFileName?.replace(/\.[^.]+$/, '') || 'Design & Build Project', 72);
+  const company = clip(pm.company || 'Design & Build Studio', 48);
+  const client = clip(pm.clientName || '', 48);
+  const currency = clip(pm.currency || 'OMR', 8);
+  const dateStr = pm.issueDate || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const vatPct = Number.isFinite(Number(pm.vatPercent)) ? Number(pm.vatPercent) : 5;
+  const accentHex = typeof pm.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(pm.accentColor.trim())
+    ? pm.accentColor.trim().slice(1).toUpperCase()
+    : ACCENT;
+
+  const companyLogoParsed = parseLogoDataUrl(pm.companyLogo, pm.companyLogoWidth, pm.companyLogoHeight);
+  const companyLogoWhiteParsed = parseLogoDataUrl(pm.companyLogoWhite, pm.companyLogoWidth, pm.companyLogoHeight);
+  const clientLogoParsed = parseLogoDataUrl(pm.clientLogo, pm.clientLogoWidth, pm.clientLogoHeight);
 
   const productSource = new Map<string, string>();
   for (const sn of lines.products.keys()) productSource.set(sn, 'Placed from BOQ Flow (matched product)');
@@ -487,7 +575,31 @@ function resolveSnapshotData(ctx: StandaloneExportContext) {
     title,
     slug: safeSlug(title),
     company,
+    companyWebsite: clip(pm.companyWebsite || pm.website || '', 60),
     client,
+    projectNumber: clip(pm.projectNumber || '', 40),
+    locationZone: clip(pm.locationZone || pm.projectLocation || '', 64),
+    contractor: clip(pm.contractor || company, 48),
+    includeContractor: pm.includeContractor !== false,
+    consultant: clip(pm.consultant || 'Lead Consultant', 48),
+    includeConsultant: pm.includeConsultant !== false,
+    projectManager: clip(pm.projectManager || '', 44),
+    siteEngineer: clip(pm.siteEngineer || '', 44),
+    originatorName: clip(pm.originatorName || '', 44),
+    originatorDesignation: clip(pm.originatorDesignation || '', 44),
+    clientRepName: clip(pm.clientRepName || '', 44),
+    clientRepDesignation: clip(pm.clientRepDesignation || '', 44),
+    revision: clip(pm.revision || 'Rev 00', 18),
+    issueStatus: clip(pm.issueStatus || 'FOR APPROVAL', 28),
+    masReference: clip(pm.masReference || 'MAS-001', 28),
+    mirReference: clip(pm.mirReference || 'MIR-001', 28),
+    wirReference: clip(pm.wirReference || 'WIR-001', 28),
+    dnReference: clip(pm.dnReference || 'DN-001', 28),
+    accentHex,
+    companyLogo: companyLogoParsed,
+    companyLogoOnDark: companyLogoWhiteParsed || companyLogoParsed,
+    companyLogoIsLight: Boolean(pm.companyLogoIsLight),
+    clientLogo: clientLogoParsed,
     currency,
     dateStr,
     vatPct,
@@ -534,11 +646,36 @@ async function makeBoqExcelBlob(snap: ReturnType<typeof resolveSnapshotData>): P
   ws.mergeCells(1, 1, 1, headers.length);
   ws.getCell(1, 1).value = `${snap.title} — Post-Build Geometric Bill of Quantities`;
   ws.getCell(1, 1).font = { bold: true, size: 14, color: { argb: `FF${NAVY}` } };
-  ws.getRow(1).height = 26;
+  ws.getRow(1).height = snap.companyLogo || snap.clientLogo ? 32 : 26;
 
   ws.mergeCells(2, 1, 2, headers.length);
-  ws.getCell(2, 1).value = [snap.client ? `Client: ${snap.client}` : '', `Issue Date: ${snap.dateStr}`, `Net Floor: ${snap.takeoff.netFloorAreaM2.toFixed(2)} m²`, `Net Wall Paint: ${snap.takeoff.solidWallNetPaintAreaM2.toFixed(2)} m²`].filter(Boolean).join('  ·  ');
+  ws.getCell(2, 1).value = [
+    snap.projectNumber ? `Project No: ${snap.projectNumber}` : '',
+    snap.client ? `Client: ${snap.client}` : '',
+    snap.locationZone ? `Location: ${snap.locationZone}` : '',
+    `Rev: ${snap.revision}`,
+    `Issue Date: ${snap.dateStr}`,
+    `Net Floor: ${snap.takeoff.netFloorAreaM2.toFixed(2)} m²`,
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
   ws.getCell(2, 1).font = { size: 9.5, color: { argb: `FF${MUTED}` } };
+  ws.getRow(2).height = 20;
+
+  if (snap.companyLogo) {
+    try {
+      const id = wb.addImage({ base64: snap.companyLogo.base64, extension: snap.companyLogo.ext });
+      const s = Math.min(110 / snap.companyLogo.width, 40 / snap.companyLogo.height);
+      ws.addImage(id, { tl: { col: headers.length - (snap.clientLogo ? 2.15 : 1.1), row: 0.1 }, ext: { width: Math.round(snap.companyLogo.width * s), height: Math.round(snap.companyLogo.height * s) }, editAs: 'oneCell' });
+    } catch { /* ignore */ }
+  }
+  if (snap.clientLogo) {
+    try {
+      const id = wb.addImage({ base64: snap.clientLogo.base64, extension: snap.clientLogo.ext });
+      const s = Math.min(105 / snap.clientLogo.width, 40 / snap.clientLogo.height);
+      ws.addImage(id, { tl: { col: headers.length - 1.05, row: 0.1 }, ext: { width: Math.round(snap.clientLogo.width * s), height: Math.round(snap.clientLogo.height * s) }, editAs: 'oneCell' });
+    } catch { /* ignore */ }
+  }
 
   [9, 18, 22, 18, 22, 48, 36, 10, 9, 14, 16, 30].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
@@ -764,24 +901,86 @@ function divisionRows(snap: ReturnType<typeof resolveSnapshotData>, columns: num
   return body;
 }
 
+/** Draws an executive dark navy PDF header band with Company Logo (left) and Client Logo (right). */
+function drawBrandedPdfBanner(
+  doc: PdfDoc,
+  snap: ReturnType<typeof resolveSnapshotData>,
+  title: string,
+  subtitle: string,
+  opts: { centered?: boolean } = {},
+): number {
+  const W = doc.internal.pageSize.getWidth();
+  const barH = 30;
+  doc.setFillColor(...rgb(NAVY));
+  doc.rect(0, 0, W, barH, 'F');
+  doc.setFillColor(...rgb(snap.accentHex));
+  doc.rect(0, barH, W, 1.3, 'F');
+
+  let leftCursor = 14;
+  const compLogo = snap.companyLogoOnDark;
+  if (compLogo) {
+    const f = containBox(compLogo.width, compLogo.height, { x: 12, y: 5, w: 34, h: 19 });
+    if (!snap.companyLogoIsLight && compLogo === snap.companyLogo) {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(f.x - 1.8, f.y - 1.3, f.w + 3.6, f.h + 2.6, 1.6, 1.6, 'F');
+    }
+    try {
+      doc.addImage(compLogo.dataUrl, compLogo.format, f.x, f.y, f.w, f.h);
+      leftCursor = f.x + f.w + 6;
+    } catch { /* ignore */ }
+  }
+
+  let rightCursor = W - 14;
+  if (snap.clientLogo) {
+    const f = containBox(snap.clientLogo.width, snap.clientLogo.height, { x: W - 46, y: 5, w: 34, h: 19 });
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(f.x - 1.8, f.y - 1.3, f.w + 3.6, f.h + 2.6, 1.6, 1.6, 'F');
+    try {
+      doc.addImage(snap.clientLogo.dataUrl, snap.clientLogo.format, f.x, f.y, f.w, f.h);
+      rightCursor = f.x - 6;
+    } catch { /* ignore */ }
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  const titleMaxW = Math.max(60, rightCursor - leftCursor);
+  let titleSize = opts.centered ? 13 : 14.5;
+  doc.setFontSize(titleSize);
+  while (titleSize > 9.5 && doc.getTextWidth(title) > titleMaxW) {
+    titleSize -= 0.6;
+    doc.setFontSize(titleSize);
+  }
+  const textX = opts.centered ? W / 2 : leftCursor;
+  doc.text(title, textX, 13.5, { align: opts.centered ? 'center' : 'left' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(203, 213, 225);
+  let sub = clip(subtitle, 108);
+  while (sub.length > 14 && doc.getTextWidth(sub) > titleMaxW) sub = `${sub.slice(0, -2).trimEnd()}…`;
+  doc.text(sub, textX, 22.0, { align: opts.centered ? 'center' : 'left' });
+  return barH + 6;
+}
+
 async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData>): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const W = doc.internal.pageSize.getWidth();
 
-  doc.setFillColor(...rgb(NAVY));
-  doc.rect(0, 0, W, 28, 'F');
-  doc.setFillColor(...rgb(ACCENT));
-  doc.rect(0, 28, W, 1.2, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('BOQ SUMMARY', 14, 13);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(203, 213, 225);
-  doc.text(clip(`${snap.title}${snap.client ? ` · ${snap.client}` : ''} · ${snap.company} · ${snap.dateStr}`, 110), 14, 21);
+  const startY = drawBrandedPdfBanner(
+    doc,
+    snap,
+    'BOQ SUMMARY',
+    [
+      snap.title,
+      snap.projectNumber || '',
+      snap.client ? `Client: ${snap.client}` : '',
+      snap.revision,
+      snap.dateStr,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
 
   const divTotals = DIVISIONS.map((d) => {
     const items = snap.boqRows.filter((b) => b.division === d.key);
@@ -792,7 +991,7 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
   const vat = net * (snap.vatPct / 100);
 
   autoTable(doc, {
-    startY: 36,
+    startY,
     theme: 'grid',
     margin: { left: 14, right: 14 },
     styles: { fontSize: 8.5, cellPadding: 2.2, lineColor: rgb(LINE), lineWidth: 0.15, textColor: rgb(INK) },
@@ -840,8 +1039,12 @@ async function makeBoqSummaryPdfBlob(snap: ReturnType<typeof resolveSnapshotData
     'Excluded unless listed: structural works, MEP services other than the sanitary fittings and displays listed, authority fees, and loose items not drawn.',
     `VAT is shown at ${snap.vatPct}%. Valid for 30 days from ${snap.dateStr}.`,
   ]);
-  drawSignatures(doc, y, [`Prepared by (${snap.company})`, 'Checked by', `Approved by${snap.client ? ` (${snap.client})` : ''}`]);
-  stampPages(doc, `${snap.title} · BOQ Summary · ${snap.dateStr}`);
+  drawSignatures(doc, y, [
+    `Prepared by (${snap.originatorName || snap.company})`,
+    snap.projectManager ? `Reviewed by (${snap.projectManager})` : 'Checked by',
+    `Approved by${snap.clientRepName ? ` (${snap.clientRepName})` : snap.client ? ` (${snap.client})` : ''}`,
+  ]);
+  stampPages(doc, `${snap.title}${snap.projectNumber ? ` · ${snap.projectNumber}` : ''} · BOQ Summary · ${snap.revision} · ${snap.dateStr}`);
   return doc.output('blob');
 }
 
@@ -851,28 +1054,20 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
   const project = {
-    contractor: snap.company,
-    consultant: 'Design Consultant',
+    contractor: snap.includeContractor ? (snap.contractor || snap.company) : '',
+    consultant: snap.includeConsultant ? snap.consultant : '',
     client: snap.client || 'Client',
-    revision: 'Rev 00',
+    revision: snap.revision || 'Rev 00',
   };
 
-  const header = (doc: PdfDoc, title: string, refCode: string) => {
-    const W = doc.internal.pageSize.getWidth();
-    doc.setFillColor(...rgb(NAVY));
-    doc.rect(0, 0, W, 28, 'F');
-    doc.setFillColor(...rgb(ACCENT));
-    doc.rect(0, 28, W, 1.2, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.text(title, W / 2, 13, { align: 'center' });
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`Ref: ${refCode}  ·  ${clip(snap.title, 60)}  ·  ${snap.dateStr}`, W / 2, 21.5, { align: 'center' });
-    return 34;
-  };
+  const header = (doc: PdfDoc, title: string, refCode: string) =>
+    drawBrandedPdfBanner(
+      doc,
+      snap,
+      title,
+      `Ref: ${refCode}  ·  ${clip(snap.title, 48)}${snap.projectNumber ? `  ·  ${snap.projectNumber}` : ''}  ·  ${snap.dateStr}`,
+      { centered: true },
+    );
 
   /** Project, parties and the document's own fields, two pairs per row. */
   const infoBlock = (doc: PdfDoc, y: number, fields: [string, string][]): number => {
@@ -929,18 +1124,22 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
 
   // MAS: one sheet per line
   const masDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const masPrefix = snap.masReference.replace(/-\d+$/, '') || 'MAS';
   snap.boqRows.forEach((b, idx) => {
     if (idx > 0) masDoc.addPage();
-    const refCode = `MAS-${String(idx + 1).padStart(3, '0')}`;
+    const refCode = `${masPrefix}-${String(idx + 1).padStart(3, '0')}`;
     let y = header(masDoc, 'MATERIAL APPROVAL SHEET', refCode);
-    y = infoBlock(masDoc, y, [
+    const masFields: [string, string][] = [
       ['Project', clip(snap.title, 46)],
       ['Submittal No.', `${refCode} · ${project.revision}`],
       ['Client', project.client],
-      ['Date', snap.dateStr],
-      ['Consultant', project.consultant],
-      ['Contractor', project.contractor],
-    ]);
+      ['Project No.', snap.projectNumber || '—'],
+      ['Location / Zone', snap.locationZone || 'As per drawings'],
+      ['Issue Date', snap.dateStr],
+      ...(project.contractor ? ([['Contractor', project.contractor]] as [string, string][]) : []),
+      ...(project.consultant ? ([['Consultant', project.consultant]] as [string, string][]) : []),
+    ];
+    y = infoBlock(masDoc, y, masFields);
     const pic = pictures[idx];
     if (pic?.dataUrl) {
       const f = containBox(pic.width, pic.height, { x: 14, y, w: 92, h: 57.5 });
@@ -974,17 +1173,17 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
       columnStyles: { 0: { fontStyle: 'bold', cellWidth: 46, fillColor: rgb(SOFT) } },
     });
     actionBlock(masDoc, lastY(masDoc, y + 40) + 6, `MATERIAL APPROVAL SHEET · ${refCode}`, 'Consultant action', ['A  Approved', 'B  Approved as noted', 'C  Revise & resubmit', 'D  Rejected'], [
-      `Submitted by (${project.contractor})`,
-      `Reviewed by (${project.consultant})`,
-      `Approved by (${project.client})`,
+      `Submitted by (${snap.originatorName || project.contractor || snap.company})`,
+      `Reviewed by (${project.consultant || 'Consultant'})`,
+      `Approved by (${snap.clientRepName || project.client})`,
     ]);
   });
-  stampPages(masDoc, `${snap.title} · Material Approval Sheets · ${snap.dateStr}`);
+  stampPages(masDoc, `${snap.title} · Material Approval Sheets · ${project.revision} · ${snap.dateStr}`);
 
   // MIR, WIR, Delivery Note: one schedule of every line
   const makeScheduleSubmittal = (opts: {
     title: string;
-    codePrefix: string;
+    docRef: string;
     statusLabel: string;
     fields: [string, string][];
     actionTitle: string;
@@ -993,13 +1192,14 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
     footer: string;
   }) => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-    let y = header(doc, opts.title, `${opts.codePrefix}-001`);
+    let y = header(doc, opts.title, opts.docRef);
     y = infoBlock(doc, y, [
       ['Project', clip(snap.title, 46)],
-      ['Document No.', `${opts.codePrefix}-001 · ${project.revision}`],
+      ['Document No.', `${opts.docRef} · ${project.revision}`],
+      ...(snap.projectNumber ? ([['Project No.', snap.projectNumber], ['Location / Zone', snap.locationZone || 'Project site']] as [string, string][]) : []),
       ...opts.fields,
     ]);
-    const docTitle = `${opts.title} · ${opts.codePrefix}-001`;
+    const docTitle = `${opts.title} · ${opts.docRef}`;
     autoTable(doc, {
       startY: y,
       theme: 'grid',
@@ -1040,12 +1240,22 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
       path: 'Submittals/MIR.pdf',
       blob: makeScheduleSubmittal({
         title: 'MATERIAL INSPECTION REQUEST',
-        codePrefix: 'MIR',
+        docRef: snap.mirReference || 'MIR-001',
         statusLabel: '[ ] Pass',
-        fields: [['Inspection location', 'Site store / delivery point'], ['Inspection date & time', ''], ['Client', project.client], ['Contractor', project.contractor]],
+        fields: [
+          ['Inspection location', snap.locationZone || 'Site store / delivery point'],
+          ['Inspection date & time', ''],
+          ['Client', project.client],
+          ...(project.contractor ? ([['Contractor', project.contractor]] as [string, string][]) : []),
+          ...(project.consultant ? ([['Consultant', project.consultant]] as [string, string][]) : []),
+          ...(snap.siteEngineer ? ([['Site Engineer', snap.siteEngineer]] as [string, string][]) : []),
+        ],
         actionTitle: 'Inspection result',
         outcomes: ['Accepted', 'Accepted with comments', 'Rejected'],
-        parties: [`Contractor QA/QC (${project.contractor})`, `Inspected by (${project.consultant})`],
+        parties: [
+          `Contractor QA/QC (${snap.originatorName || project.contractor || snap.company})`,
+          `Inspected by (${project.consultant || snap.clientRepName || 'Consultant'})`,
+        ],
         footer: 'Material Inspection Request',
       }),
     },
@@ -1053,12 +1263,22 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
       path: 'Submittals/WIR.pdf',
       blob: makeScheduleSubmittal({
         title: 'WORK INSPECTION REQUEST',
-        codePrefix: 'WIR',
+        docRef: snap.wirReference || 'WIR-001',
         statusLabel: '[ ] Approved',
-        fields: [['Area / level', 'As per annotated plan'], ['Inspection date & time', ''], ['Client', project.client], ['Contractor', project.contractor]],
+        fields: [
+          ['Area / level', snap.locationZone || 'As per annotated plan'],
+          ['Inspection date & time', ''],
+          ['Client', project.client],
+          ...(project.contractor ? ([['Contractor', project.contractor]] as [string, string][]) : []),
+          ...(project.consultant ? ([['Consultant', project.consultant]] as [string, string][]) : []),
+          ...(snap.siteEngineer ? ([['Site Engineer', snap.siteEngineer]] as [string, string][]) : []),
+        ],
         actionTitle: 'Inspection result',
         outcomes: ['Work accepted', 'Accepted with comments', 'Not accepted, re-inspect'],
-        parties: [`Requested by (${project.contractor})`, `Inspected by (${project.consultant})`],
+        parties: [
+          `Requested by (${snap.siteEngineer || project.contractor || snap.company})`,
+          `Inspected by (${project.consultant || snap.clientRepName || 'Consultant'})`,
+        ],
         footer: 'Work Inspection Request',
       }),
     },
@@ -1066,12 +1286,20 @@ async function makeSubmittalsBlobs(snap: ReturnType<typeof resolveSnapshotData>,
       path: 'Submittals/Delivery_Note.pdf',
       blob: makeScheduleSubmittal({
         title: 'DELIVERY NOTE',
-        codePrefix: 'DN',
+        docRef: snap.dnReference || 'DN-001',
         statusLabel: '[ ] Good',
-        fields: [['Delivered to', 'Project site'], ['Delivery date', ''], ['Supplier', project.contractor], ['Vehicle / driver', '']],
+        fields: [
+          ['Delivered to', snap.locationZone || 'Project site'],
+          ['Delivery date', ''],
+          ['Supplier', project.contractor || snap.company],
+          ['Vehicle / driver', ''],
+        ],
         actionTitle: 'Condition on receipt',
         outcomes: ['Received in good condition', 'Received with remarks', 'Refused'],
-        parties: ['Delivered by (supplier / driver)', 'Received by (site store keeper)'],
+        parties: [
+          `Delivered by (${project.contractor || snap.company})`,
+          `Received by (${snap.siteEngineer || snap.clientRepName || 'Site Store Keeper'})`,
+        ],
         footer: 'Delivery Note',
       }),
     },
@@ -1090,6 +1318,33 @@ async function makeFfeScheduleBlob(snap: ReturnType<typeof resolveSnapshotData>,
   ws.mergeCells(1, 1, 1, headers.length);
   ws.getCell(1, 1).value = `${snap.title} — FF&E & Finish Schedule`;
   ws.getCell(1, 1).font = { bold: true, size: 14, color: { argb: `FF${NAVY}` } };
+  ws.getRow(1).height = snap.companyLogo || snap.clientLogo ? 32 : 24;
+  ws.mergeCells(2, 1, 2, headers.length);
+  ws.getCell(2, 1).value = [
+    snap.projectNumber ? `Project No: ${snap.projectNumber}` : '',
+    snap.client ? `Client: ${snap.client}` : '',
+    snap.locationZone || '',
+    `Rev: ${snap.revision}`,
+    `Date: ${snap.dateStr}`,
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+  ws.getCell(2, 1).font = { size: 9.5, color: { argb: `FF${MUTED}` } };
+  ws.getRow(2).height = 18;
+  if (snap.companyLogo) {
+    try {
+      const id = wb.addImage({ base64: snap.companyLogo.base64, extension: snap.companyLogo.ext });
+      const s = Math.min(110 / snap.companyLogo.width, 40 / snap.companyLogo.height);
+      ws.addImage(id, { tl: { col: headers.length - (snap.clientLogo ? 2.15 : 1.1), row: 0.1 }, ext: { width: Math.round(snap.companyLogo.width * s), height: Math.round(snap.companyLogo.height * s) }, editAs: 'oneCell' });
+    } catch { /* ignore */ }
+  }
+  if (snap.clientLogo) {
+    try {
+      const id = wb.addImage({ base64: snap.clientLogo.base64, extension: snap.clientLogo.ext });
+      const s = Math.min(105 / snap.clientLogo.width, 40 / snap.clientLogo.height);
+      ws.addImage(id, { tl: { col: headers.length - 1.05, row: 0.1 }, ext: { width: Math.round(snap.clientLogo.width * s), height: Math.round(snap.clientLogo.height * s) }, editAs: 'oneCell' });
+    } catch { /* ignore */ }
+  }
   [9, 16, 18, 18, 22, 42, 34, 10, 9, 14, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   const hr = ws.getRow(3);
   hr.values = headers;
@@ -1147,14 +1402,44 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(20);
     doc.setTextColor(...rgb(NAVY));
-    doc.text(clip(snap.title, 68), 15, 20);
+    doc.text(clip(snap.title, 60), 15, 20);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(11);
+    doc.setFontSize(10.5);
     doc.setTextColor(...rgb(MUTED));
-    doc.text(`${sub}  ·  ${snap.dateStr}`, 15, 27);
-    doc.setDrawColor(...rgb(ACCENT));
-    doc.setLineWidth(0.8);
-    doc.line(15, 31, 65, 31);
+    const subLine = [
+      sub,
+      snap.projectNumber || '',
+      snap.client ? `Client: ${snap.client}` : '',
+      snap.locationZone || '',
+      snap.revision,
+      snap.dateStr,
+    ]
+      .filter(Boolean)
+      .join('  ·  ');
+    doc.text(clip(subLine, 118), 15, 27);
+    doc.setDrawColor(...rgb(snap.accentHex));
+    doc.setLineWidth(0.9);
+    doc.line(15, 31, 72, 31);
+
+    // Dual logos top-right on A3 Mood Board header
+    let rx = W - 15;
+    if (snap.clientLogo) {
+      const f = containBox(snap.clientLogo.width, snap.clientLogo.height, { x: rx - 42, y: 10, w: 42, h: 17 });
+      try {
+        doc.addImage(snap.clientLogo.dataUrl, snap.clientLogo.format, f.x, f.y, f.w, f.h);
+        rx = f.x - 8;
+      } catch { /* ignore */ }
+    }
+    if (snap.companyLogo) {
+      const f = containBox(snap.companyLogo.width, snap.companyLogo.height, { x: rx - 44, y: 10, w: 44, h: 17 });
+      if (snap.companyLogoIsLight) {
+        doc.setFillColor(...rgb(NAVY));
+        doc.roundedRect(f.x - 2, f.y - 1.5, f.w + 4, f.h + 3, 1.8, 1.8, 'F');
+      }
+      try {
+        doc.addImage(snap.companyLogo.dataUrl, snap.companyLogo.format, f.x, f.y, f.w, f.h);
+      } catch { /* ignore */ }
+    }
   };
 
   // Materials only: preliminaries carry no finish to choose.
@@ -1313,6 +1598,7 @@ async function makeMoodBoardPdfBlob(snap: ReturnType<typeof resolveSnapshotData>
     doc.text(textLines, x + textX, y + 8);
     colY[col] = y + blockH + 5;
   }
+  stampPages(doc, `${snap.title}${snap.projectNumber ? ` · ${snap.projectNumber}` : ''} · ${snap.company} · Mood Board · ${snap.revision} · ${snap.dateStr}`);
   return doc.output('blob');
 }
 
@@ -1342,14 +1628,68 @@ async function makePresentationBlob(
     const j = await imageToJpegData(hero, 1800);
     if (j?.dataUrl) cover.addImage({ data: j.dataUrl, x: 0, y: 0, w: 13.333, h: 7.5 });
   }
-  cover.addShape(pres.ShapeType.rect, { x: 0.5, y: 4.5, w: 7.2, h: 2.4, fill: { color: NAVY, transparency: 15 }, line: { color: NAVY, transparency: 100 } });
-  cover.addText('DESIGN & BUILD PROPOSAL', { x: 0.8, y: 4.7, w: 6.5, h: 0.35, fontSize: 12, bold: true, color: 'A5B4FC', charSpacing: 2 });
-  cover.addText(clip(snap.title, 65), { x: 0.8, y: 5.1, w: 6.5, h: 0.9, fontSize: 26, bold: true, color: 'FFFFFF', fit: 'shrink' });
-  cover.addText([snap.client ? `Client: ${snap.client}` : '', snap.dateStr, snap.company].filter(Boolean).join(' · '), { x: 0.8, y: 6.1, w: 6.5, h: 0.4, fontSize: 12, color: 'CBD5E1' });
+  // Dual Company + Client Logos on top cover header pills
+  if (snap.companyLogoOnDark) {
+    const f = containBox(snap.companyLogoOnDark.width, snap.companyLogoOnDark.height, { x: 0.62, y: 0.42, w: 2.3, h: 0.72 });
+    const useLightPill = !snap.companyLogoIsLight && snap.companyLogoOnDark === snap.companyLogo;
+    cover.addShape(pres.ShapeType.rect, {
+      x: 0.5,
+      y: 0.34,
+      w: 2.54,
+      h: 0.88,
+      fill: { color: useLightPill ? 'FFFFFF' : NAVY, transparency: useLightPill ? 6 : 22 },
+      line: { color: useLightPill ? LINE : NAVY, transparency: 100 },
+    });
+    cover.addImage({ data: snap.companyLogoOnDark.dataUrl, ...f });
+  }
+  if (snap.clientLogo) {
+    const f = containBox(snap.clientLogo.width, snap.clientLogo.height, { x: 10.42, y: 0.42, w: 2.25, h: 0.72 });
+    cover.addShape(pres.ShapeType.rect, {
+      x: 10.28,
+      y: 0.34,
+      w: 2.55,
+      h: 0.88,
+      fill: { color: 'FFFFFF', transparency: 6 },
+      line: { color: LINE, transparency: 100 },
+    });
+    cover.addImage({ data: snap.clientLogo.dataUrl, ...f });
+  }
+  cover.addShape(pres.ShapeType.rect, { x: 0.5, y: 4.5, w: 7.6, h: 2.45, fill: { color: NAVY, transparency: 15 }, line: { color: NAVY, transparency: 100 } });
+  cover.addText('DESIGN & BUILD PROPOSAL', { x: 0.8, y: 4.7, w: 6.8, h: 0.35, fontSize: 12, bold: true, color: 'A5B4FC', charSpacing: 2 });
+  cover.addText(clip(snap.title, 65), { x: 0.8, y: 5.08, w: 6.8, h: 0.9, fontSize: 26, bold: true, color: 'FFFFFF', fit: 'shrink' });
+  cover.addText(
+    [
+      snap.projectNumber || '',
+      snap.client ? `Client: ${snap.client}` : '',
+      snap.locationZone || '',
+      snap.revision,
+      snap.dateStr,
+      snap.company,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    { x: 0.8, y: 6.1, w: 7.0, h: 0.5, fontSize: 11, color: 'CBD5E1' },
+  );
+
+  const stampSlideChrome = (slide: ReturnType<typeof pres.addSlide>, dark = false) => {
+    const logo = dark ? snap.companyLogoOnDark : snap.companyLogo;
+    if (logo) {
+      const f = containBox(logo.width, logo.height, { x: 11.45, y: 0.24, w: 1.45, h: 0.48 });
+      if (!dark && snap.companyLogoIsLight) {
+        slide.addShape(pres.ShapeType.rect, { x: f.x - 0.08, y: f.y - 0.05, w: f.w + 0.16, h: f.h + 0.1, fill: { color: NAVY }, line: { color: NAVY, transparency: 100 } });
+      }
+      slide.addImage({ data: logo.dataUrl, ...f });
+    }
+    slide.addText(
+      [snap.title, snap.projectNumber || '', snap.client || '', snap.company, snap.revision].filter(Boolean).join('  ·  '),
+      { x: 0.5, y: 7.15, w: 12.3, h: 0.25, fontSize: 8, color: dark ? '94A3B8' : MUTED },
+    );
+  };
 
   // 3D Geometry & Surface Takeoff Slide
   if (views.overview) {
     const s = pres.addSlide();
+    stampSlideChrome(s);
     s.addText('3D Model & Pure Geometric Takeoff', { x: 0.5, y: 0.35, w: 10, h: 0.55, fontSize: 22, bold: true, color: NAVY });
     const j = await imageToJpegData(views.overview, 1600);
     if (j?.dataUrl) {
@@ -1373,7 +1713,8 @@ async function makePresentationBlob(
   // The plan, every piece tagged with its BOQ line, the key beside it as text
   if (views.annotated) {
     const s = pres.addSlide();
-    s.addText('Furniture Layout, Keyed to the BOQ', { x: 0.5, y: 0.35, w: 12, h: 0.55, fontSize: 22, bold: true, color: NAVY });
+    stampSlideChrome(s);
+    s.addText('Furniture Layout, Keyed to the BOQ', { x: 0.5, y: 0.35, w: 10.5, h: 0.55, fontSize: 22, bold: true, color: NAVY });
     const key = planLayout(snap.safeNodes, snap.boqRows)?.key ?? [];
     const keyed = Boolean(views.annotatedSlide && key.length);
     const j = await imageToJpegData(keyed ? views.annotatedSlide! : views.annotated, 2400);
@@ -1412,6 +1753,7 @@ async function makePresentationBlob(
     const items = snap.boqRows.filter((b) => b.division === div.key);
     for (let start = 0; start < items.length; start += 6) {
       const ds = pres.addSlide();
+      stampSlideChrome(ds);
       ds.addText(div.shortTitle, { x: 0.5, y: 0.35, w: 10, h: 0.55, fontSize: 22, bold: true, color: NAVY });
       items.slice(start, start + 6).forEach((b, k) => {
         const col = k % 3;
@@ -1445,16 +1787,12 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
   const { jsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const W = doc.internal.pageSize.getWidth();
-  doc.setFillColor(...rgb(NAVY));
-  doc.rect(0, 0, W, 28, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('EXTRACTION & 3D GEOMETRIC AUDIT', 14, 14);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(clip(`${snap.title} · ${snap.dateStr}`, 84), 14, 21);
+  const startY = drawBrandedPdfBanner(
+    doc,
+    snap,
+    'EXTRACTION & 3D GEOMETRIC AUDIT',
+    [snap.title, snap.projectNumber || '', snap.client ? `Client: ${snap.client}` : '', snap.revision, snap.dateStr].filter(Boolean).join(' · '),
+  );
 
   const t = snap.takeoff;
   const san = t.sanitaryCounts;
@@ -1464,19 +1802,40 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
   const tagged = plan ? plan.items.filter((i) => i.ref).length : 0;
   const pictureCount = (kind: Picture['kind']) => [...pics.values()].filter((p) => p.kind === kind).length;
   autoTable(doc, {
-    startY: 36,
+    startY,
     theme: 'grid',
     margin: { left: 14, right: 14 },
     styles: { fontSize: 8.6, cellPadding: 2.2, lineColor: rgb(LINE), lineWidth: 0.12, textColor: rgb(INK), overflow: 'linebreak', valign: 'middle' },
     headStyles: { fillColor: rgb(NAVY), textColor: 255 },
     head: [['Measured in the 3D model', 'Value', 'How it is measured']],
     body: [
-      ['Floor area', `${t.netFloorAreaM2.toFixed(2)} m²`, 'Area of the floor slab outline (85% of the walls\' extent when the model has no slab)'],
-      ['Ceiling area', `${t.ceilingAreaM2.toFixed(2)} m²`, 'Taken as the floor area'],
-      ['Solid walls', `${t.solidWallLengthLm.toFixed(2)} lm · ${t.solidWallGrossAreaM2.toFixed(2)} m²`, `${t.wallsTotalCount} walls; curved walls along the arc. Area: both faces of internal walls, 1.5 × the face of perimeter walls`],
-      ['Wall paint', `${t.solidWallNetPaintAreaM2.toFixed(2)} m²`, 'Solid wall area less door and window openings'],
+      [
+        'Floor area (Net Internal)',
+        `${t.netFloorAreaM2.toFixed(2)} m²`,
+        t.measurementMethod === 'enclosed-rooms' && t.grossEnclosedAreaM2
+          ? `Measured across ${t.roomCount ?? 1} enclosed spaces via 2D wall-enclosure flood-fill (Gross enclosed ${t.grossEnclosedAreaM2.toFixed(2)} m² minus ${t.wallFootprintAreaM2?.toFixed(2) ?? '0.00'} m² solid wall & column footprint; exterior courtyards/notches excluded${t.slabBoxAreaM2 ? `; raw ROI slab box was ${t.slabBoxAreaM2.toFixed(2)} m²` : ''})`
+          : 'Area of the floor slab outline (85% of the walls\' extent when the model has no slab)',
+      ],
+      ...(t.wetFloorAreaM2 && t.wetFloorAreaM2 > 0
+        ? [['Wet / dry floor split', `Wet ${t.wetFloorAreaM2.toFixed(2)} m² · Dry ${(t.dryFloorAreaM2 ?? 0).toFixed(2)} m²`, 'Wet areas identified from enclosed rooms containing WC, basin, shower, bath or kitchen fittings']]
+        : []),
+      ['Ceiling area', `${t.ceilingAreaM2.toFixed(2)} m²`, 'Matches Net Internal Floor Area across enclosed spaces'],
+      [
+        'Solid walls',
+        `${t.solidWallLengthLm.toFixed(2)} lm · ${t.solidWallGrossAreaM2.toFixed(2)} m²`,
+        t.measurementMethod === 'enclosed-rooms'
+          ? `${t.wallsTotalCount} walls (curved along arc); each side probed against enclosed interior (1× exterior perimeter face, 2× internal partition faces)`
+          : `${t.wallsTotalCount} walls; curved walls along the arc. Area: both faces of internal walls, 1.5 × the face of perimeter walls`,
+      ],
+      ['Wall paint', `${t.solidWallNetPaintAreaM2.toFixed(2)} m²`, 'Interior solid wall face area less door (1×/2× per host wall) and window openings'],
       ['Glass partitions', `${t.glassPartitionLengthLm.toFixed(2)} lm · ${t.glassPartitionAreaM2.toFixed(2)} m²`, 'Length along the arc for curved glass; one face'],
-      ['Skirting', `${t.skirtingLengthLm.toFixed(2)} lm`, '1.4 × the solid wall length, less both sides of each door opening'],
+      [
+        'Skirting',
+        `${t.skirtingLengthLm.toFixed(2)} lm`,
+        t.measurementMethod === 'enclosed-rooms'
+          ? 'Exact sum of interior-facing solid wall lengths (1× perimeter, 2× internal partitions), less door opening widths'
+          : '1.4 × the solid wall length, less both sides of each door opening',
+      ],
       ['Doors · windows', `${t.doors.total} · ${t.windows.total}`, t.doors.podGlass ? `${t.doors.podGlass} of the doors are glass or pod doors` : 'Counted in the model'],
       ['Sanitary fittings', `${san.wc} WC · ${san.basin} basin · ${san.shower ?? 0} shower · ${san.bathtub ?? 0} bath · ${san.urinal ?? 0} urinal`, 'Counted in the model; each kind on its own BOQ line'],
       ['Furniture and joinery', `${t.furnitureTotalCount - fittings} pieces · ${pieceLines} BOQ lines`, 'Pieces of one kind within 10% in size share a line'],
@@ -1491,11 +1850,53 @@ async function makeExtractionAuditPdfBlob(snap: ReturnType<typeof resolveSnapsho
 
 // ------------------------------------------------------------------ Public Dispatcher
 
+/** Re-encode any browser-decodable logo (SVG, WebP, or quirky-CRC PNG from BOQ v2) to a valid PNG data URL. */
+async function normalizeBrowserLogo(dataUrl?: string): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  if (!dataUrl || typeof document === 'undefined') return null;
+  try {
+    const img = await loadImg(dataUrl);
+    const natW = Math.max(1, img.naturalWidth || img.width);
+    const natH = Math.max(1, img.naturalHeight || img.height);
+    const scale = Math.min(1, 720 / Math.max(natW, natH));
+    const w = Math.max(1, Math.round(natW * scale));
+    const h = Math.max(1, Math.round(natH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const g = canvas.getContext('2d');
+    if (!g) return null;
+    g.clearRect(0, 0, w, h);
+    g.drawImage(img, 0, 0, w, h);
+    return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
+  } catch {
+    return null;
+  }
+}
+
 export async function runStandaloneExport(kind: StandaloneExportKind, ctx: StandaloneExportContext): Promise<{ fileCount: number; filename: string }> {
   const progress = ctx.onProgress || (() => {});
   progress(`Preparing ${kind}…`, 0.08);
 
-  const snap = resolveSnapshotData(ctx);
+  // Normalize browser logos once so SVG / WebP / quirky-CRC PNGs from BOQ v2 always embed cleanly in jsPDF & ExcelJS
+  let effectiveCtx = ctx;
+  if (typeof document !== 'undefined' && (ctx.projectMeta.companyLogo || ctx.projectMeta.companyLogoWhite || ctx.projectMeta.clientLogo)) {
+    const [normComp, normWhite, normClient] = await Promise.all([
+      normalizeBrowserLogo(ctx.projectMeta.companyLogo),
+      normalizeBrowserLogo(ctx.projectMeta.companyLogoWhite),
+      normalizeBrowserLogo(ctx.projectMeta.clientLogo),
+    ]);
+    effectiveCtx = {
+      ...ctx,
+      projectMeta: {
+        ...ctx.projectMeta,
+        ...(normComp ? { companyLogo: normComp.dataUrl, companyLogoWidth: normComp.width, companyLogoHeight: normComp.height } : {}),
+        ...(normWhite ? { companyLogoWhite: normWhite.dataUrl } : {}),
+        ...(normClient ? { clientLogo: normClient.dataUrl, clientLogoWidth: normClient.width, clientLogoHeight: normClient.height } : {}),
+      },
+    };
+  }
+
+  const snap = resolveSnapshotData(effectiveCtx);
   if (kind !== 'Drawing Package' && kind !== 'Scene JSON' && kind !== 'Photorealistic Renders') {
     progress('Finding products in the brand catalogue…', 0.1);
     await applyBrandCatalogue(snap);
@@ -1504,9 +1905,26 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   const renders = ctx.renders || [];
   if (kind === 'Design & Build Presentation' || kind === 'Drawing Package' || kind === 'Full Design & Build Package') {
     try {
-      views.annotated = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, { title: snap.title, date: snap.dateStr });
+      const [compImg, cliImg] = await Promise.all([
+        snap.companyLogoOnDark?.dataUrl ? loadImg(snap.companyLogoOnDark.dataUrl).catch(() => null) : Promise.resolve(null),
+        snap.clientLogo?.dataUrl ? loadImg(snap.clientLogo.dataUrl).catch(() => null) : Promise.resolve(null),
+      ]);
+      const planMeta = {
+        title: snap.title,
+        date: snap.dateStr,
+        company: snap.company,
+        client: snap.client,
+        projectNumber: snap.projectNumber,
+        locationZone: snap.locationZone,
+        revision: snap.revision,
+        accentColor: `#${snap.accentHex}`,
+        companyLogoImg: compImg,
+        companyLogoIsLight: snap.companyLogoIsLight || Boolean(snap.companyLogoOnDark && snap.companyLogoOnDark !== snap.companyLogo),
+        clientLogoImg: cliImg,
+      };
+      views.annotated = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, planMeta);
       if (kind !== 'Drawing Package') {
-        views.annotatedSlide = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, { title: snap.title, date: snap.dateStr }, { forSlide: true });
+        views.annotatedSlide = renderAnnotatedPlanPng(snap.safeNodes, snap.boqRows, planMeta, { forSlide: true });
       }
     } catch (e) {
       console.warn('[export] annotated plan', e);
@@ -1514,7 +1932,7 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   }
 
   const getPlanData = () =>
-    buildStandaloneProjectPlan(snap.boqRows, snap.takeoff, ctx.projectMeta);
+    buildStandaloneProjectPlan(snap.boqRows, snap.takeoff, effectiveCtx.projectMeta);
 
   // Pictures for the documents that show them, loaded once.
   let picturesJob: Promise<Map<string, Picture>> | null = null;
@@ -1646,13 +2064,84 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     }));
     const cadProjectMeta = {
       projectName: snap.title,
-      clientName: ctx.projectMeta.clientName,
-      company: ctx.projectMeta.company,
-      consultant: ctx.projectMeta.consultant,
-      revision: ctx.projectMeta.revision,
+      projectNumber: snap.projectNumber || undefined,
+      clientName: snap.client || ctx.projectMeta.clientName,
+      company: snap.company,
+      companyWebsite: snap.companyWebsite || undefined,
+      contractor: snap.contractor || undefined,
+      includeContractor: snap.includeContractor,
+      consultant: snap.consultant || undefined,
+      includeConsultant: snap.includeConsultant,
+      locationZone: snap.locationZone || undefined,
+      projectManager: snap.projectManager || undefined,
+      siteEngineer: snap.siteEngineer || undefined,
+      originatorName: snap.originatorName || undefined,
+      originatorDesignation: snap.originatorDesignation || undefined,
+      clientRepName: snap.clientRepName || undefined,
+      clientRepDesignation: snap.clientRepDesignation || undefined,
+      issueStatus: snap.issueStatus || undefined,
+      revision: snap.revision,
       date: snap.dateStr,
+      companyLogo: snap.companyLogo?.dataUrl,
+      companyLogoWhite: snap.companyLogoOnDark?.dataUrl,
+      companyLogoIsLight: snap.companyLogoIsLight,
+      companyLogoWidth: snap.companyLogo?.width,
+      companyLogoHeight: snap.companyLogo?.height,
+      clientLogo: snap.clientLogo?.dataUrl,
+      clientLogoWidth: snap.clientLogo?.width,
+      clientLogoHeight: snap.clientLogo?.height,
+      accentColor: `#${snap.accentHex}`,
     };
-    const shopDoc = buildShopDrawingDocument(snap.safeNodes, { projectMeta: cadProjectMeta, boqTags });
+    const activeArch = getActiveArchitecturalFeatures();
+    const architecturalFeatures: ArchitecturalFeatureSnapshot = {
+      ceilings: activeArch.ceilings.map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        shape: c.shape,
+        style: c.style,
+        centerM: c.centerM,
+        widthM: c.widthM,
+        depthM: c.depthM,
+        radiusM: c.radiusM,
+        wallTopM: c.wallTopM,
+        dropM: c.dropM,
+        label: c.label,
+        code: c.code,
+        colourName: c.colourName,
+      })),
+      wallCladdings: activeArch.wallCladdings.map((w) => ({
+        productId: w.productId,
+        wallIds: w.wallIds,
+        curved: w.curved,
+        style: w.style,
+        label: w.label,
+        code: w.code,
+        colourName: w.colourName,
+      })),
+      wallArtworks: activeArch.wallArtworks.map((a) => ({
+        productId: a.productId,
+        wallIds: a.wallIds,
+        style: a.style,
+        label: a.label,
+        code: a.code,
+        widthM: a.widthM,
+        heightM: a.heightM,
+        frameName: a.frameName,
+      })),
+      glazingExecutions: activeArch.glazingExecutions.map((g) => ({
+        productId: g.productId,
+        wallIds: g.wallIds,
+        curved: g.curved,
+        style: g.style,
+        label: g.label,
+        frameName: g.frameName,
+      })),
+    };
+    const shopDoc = buildShopDrawingDocument(snap.safeNodes, {
+      projectMeta: cadProjectMeta,
+      boqTags,
+      architecturalFeatures,
+    });
     let dxfText = writeShopDrawingsDxf(shopDoc);
     let pdfBlob: Blob = renderShopDrawingsVectorPdfBlob(shopDoc);
     let dwgBlob: Blob | null = null;
@@ -1662,7 +2151,12 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
         const res = await fetch('/api/export/shop-drawings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ nodes: snap.safeNodes, projectMeta: cadProjectMeta, boqTags }),
+          body: JSON.stringify({
+            nodes: snap.safeNodes,
+            projectMeta: cadProjectMeta,
+            boqTags,
+            architecturalFeatures,
+          }),
         });
         if (res.ok) {
           const data = (await res.json()) as { dxfText?: string; dwgBase64?: string | null; pdfBase64?: string | null };
@@ -1678,6 +2172,37 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     addFile('Drawings/Shop_Drawings_Model.dxf', new Blob([dxfText], { type: 'application/dxf' }));
     addFile('Drawings/Shop_Drawings_Package.pdf', pdfBlob);
     if (dwgBlob) addFile('Drawings/Shop_Drawings_Model.dwg', dwgBlob);
+
+    if (shopDoc.cuttingList && shopDoc.cuttingList.assemblies.length > 0) {
+      progress('Generating Working Cutting List & Nesting (.xlsx)…', 0.84);
+      const cutListBlob = await makeCuttingListExcelBlob(shopDoc.cuttingList, cadProjectMeta);
+      addFile('Drawings/Cutting_List_&_Nesting.xlsx', cutListBlob);
+    }
+
+    // Bundle ISO 10303-21 STEP AP214 CNC solid files + 3-axis CNC Relief Heightmap PNGs for every compiled Sculta assembly
+    let stepIdx = 0;
+    let reliefIdx = 0;
+    for (const [nodeId, rawNode] of Object.entries(snap.safeNodes)) {
+      const node = rawNode as Record<string, unknown> | undefined;
+      if (!node || node.type !== 'item') continue;
+      const meta = (node.metadata ?? {}) as Record<string, unknown>;
+      const sculta = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
+      const asmSlug = safeSlug(sculta?.manifest?.name || String(node.name || nodeId));
+      if (sculta?.stepBase64) {
+        stepIdx++;
+        addFile(
+          `Drawings/CNC/${String(stepIdx).padStart(2, '0')}_${asmSlug}.step`,
+          dataUrlToBlob(`data:application/step;base64,${sculta.stepBase64}`),
+        );
+      }
+      if (sculta?.cncHeightmapPngBase64) {
+        reliefIdx++;
+        addFile(
+          `Drawings/CNC/${String(reliefIdx).padStart(2, '0')}_${asmSlug}_Relief_Heightmap.png`,
+          dataUrlToBlob(`data:image/png;base64,${sculta.cncHeightmapPngBase64}`),
+        );
+      }
+    }
   }
 
   if (wantAll || kind === 'Photorealistic Renders') {

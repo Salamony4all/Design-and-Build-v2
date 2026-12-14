@@ -31,7 +31,10 @@ const MAX_PLAN_BYTES = 60 * 1024 * 1024;
 const MAX_PRODUCTS = 500;
 /** A product picture sent inline (BOQ Flow sends small JPEG thumbnails). */
 const MAX_PICTURE_CHARS = 600_000;
+/** A company or client logo sent inline from BOQ Flow's Project/Company settings. */
+const MAX_LOGO_CHARS = 1_600_000;
 const INLINE_PICTURE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const INLINE_LOGO = /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
 
 /** BOQ Flow origins allowed to drive this page (more can be added with NEXT_PUBLIC_DB_EMBED_ORIGINS). */
 export function embedOriginAllowed(origin: string, extra: string = process.env.NEXT_PUBLIC_DB_EMBED_ORIGINS ?? ''): boolean {
@@ -90,6 +93,21 @@ export interface EmbedAuthAiSync {
   };
 }
 
+export interface EmbedProjectSettingsSync {
+  project?: Record<string, unknown>;
+  brand?: {
+    company?: string;
+    website?: string;
+    logo?: string | null;
+    logoWhite?: string | null;
+    logoIsLight?: boolean;
+    logoWidth?: number;
+    logoHeight?: number;
+    accentColor?: string;
+    secondaryColor?: string;
+  };
+}
+
 let ephemeralEmbedSync: EmbedAuthAiSync | null = null;
 export const getEphemeralEmbedSync = (): EmbedAuthAiSync | null => ephemeralEmbedSync;
 export function setEphemeralEmbedSync(next: EmbedAuthAiSync | null): void {
@@ -102,6 +120,8 @@ export type ParentMessage =
   | { type: 'artifacts'; requestId: string }
   /** Ephemeral auth token + AI provider forwarded by parent BOQ Flow into memory only. */
   | ({ type: 'auth-ai-sync' } & EmbedAuthAiSync)
+  /** Live Project Settings & Company Branding (including Company + Client logos) from BOQ Flow. */
+  | ({ type: 'project-settings-sync' } & EmbedProjectSettingsSync)
   /** Open the photoreal render panel. */
   | { type: 'render' }
   /** Show where one product stands in the model (null: the whole model again). */
@@ -122,6 +142,73 @@ function productPicture(v: unknown): string | undefined {
   if (/^https?:\/\//i.test(s)) return s.length <= 2000 ? s : undefined;
   if (s.startsWith('data:image/')) return s.length <= MAX_PICTURE_CHARS && INLINE_PICTURE.test(s) ? s : undefined;
   return undefined;
+}
+
+/** A company/client logo data URL forwarded from BOQ Flow; anything else is dropped. */
+function safeLogoDataUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (!s || s.length > MAX_LOGO_CHARS) return undefined;
+  return INLINE_LOGO.test(s) ? s : undefined;
+}
+
+const safeHexColor = (v: unknown): string | undefined =>
+  typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim() : undefined;
+
+const PROJECT_STR_FIELDS = [
+  'projectName', 'projectNumber', 'clientName', 'locationZone', 'projectLocation',
+  'issueDate', 'revision', 'vatPercent', 'contractor', 'consultant',
+  'projectManager', 'siteEngineer', 'originatorName', 'originatorDesignation',
+  'clientRepName', 'clientRepDesignation', 'masReference', 'mirReference',
+  'wirReference', 'dnReference', 'contractDurationDays', 'brand',
+  'brandOrigin', 'unitOfMeasure', 'currency', 'issueStatus',
+] as const;
+
+function parseProjectSettingsSync(m: Record<string, unknown>): EmbedProjectSettingsSync | null {
+  let project: Record<string, unknown> | undefined;
+  if (m.project && typeof m.project === 'object') {
+    const raw = m.project as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const k of PROJECT_STR_FIELDS) {
+      if (typeof raw[k] === 'string' || typeof raw[k] === 'number') {
+        clean[k] = String(raw[k]).trim().slice(0, 240);
+      }
+    }
+    if (typeof raw.includeContractor === 'boolean') clean.includeContractor = raw.includeContractor;
+    if (typeof raw.includeConsultant === 'boolean') clean.includeConsultant = raw.includeConsultant;
+    const cLogo = safeLogoDataUrl(raw.clientLogo);
+    if (cLogo) clean.clientLogo = cLogo;
+    else if (raw.clientLogo === '') clean.clientLogo = '';
+    if (Object.keys(clean).length > 0) project = clean;
+  }
+
+  let brand: EmbedProjectSettingsSync['brand'];
+  if (m.brand && typeof m.brand === 'object') {
+    const raw = m.brand as Record<string, unknown>;
+    const clean: NonNullable<EmbedProjectSettingsSync['brand']> = {};
+    const company = str(raw.company ?? raw.companyName, 160);
+    if (company) clean.company = company;
+    const website = str(raw.website, 200);
+    if (website) clean.website = website;
+    const logo = safeLogoDataUrl(raw.logo);
+    if (logo) clean.logo = logo;
+    const logoWhite = safeLogoDataUrl(raw.logoWhite);
+    if (logoWhite) clean.logoWhite = logoWhite;
+    if (typeof raw.logoIsLight === 'boolean') clean.logoIsLight = raw.logoIsLight;
+    if (typeof raw.logoWidth === 'number' && Number.isFinite(raw.logoWidth) && raw.logoWidth > 0 && raw.logoWidth <= 4096) {
+      clean.logoWidth = Math.round(raw.logoWidth);
+    }
+    if (typeof raw.logoHeight === 'number' && Number.isFinite(raw.logoHeight) && raw.logoHeight > 0 && raw.logoHeight <= 4096) {
+      clean.logoHeight = Math.round(raw.logoHeight);
+    }
+    const accent = safeHexColor(raw.accentColor);
+    if (accent) clean.accentColor = accent;
+    const secondary = safeHexColor(raw.secondaryColor);
+    if (secondary) clean.secondaryColor = secondary;
+    if (Object.keys(clean).length > 0) brand = clean;
+  }
+
+  return project || brand ? { ...(project ? { project } : {}), ...(brand ? { brand } : {}) } : null;
 }
 
 const metres = (v: unknown): number | undefined =>
@@ -228,6 +315,10 @@ export function parseParentMessage(data: unknown): ParentMessage | null {
       }
       return token || provider ? { type: 'auth-ai-sync', ...(token ? { token } : {}), ...(provider ? { provider } : {}) } : null;
     }
+    case 'project-settings-sync': {
+      const parsed = parseProjectSettingsSync(m);
+      return parsed ? { type: 'project-settings-sync', ...parsed } : null;
+    }
     case 'render':
       return { type: 'render' };
     case 'focus-product':
@@ -283,6 +374,8 @@ export interface EmbedHandlers {
   focusType?: (typeId: string | null) => void;
   /** Parent BOQ Flow forwarded an ephemeral session token and active AI provider into memory. */
   authAiSync?: (sync: EmbedAuthAiSync) => void;
+  /** Parent BOQ Flow forwarded Project Settings & Company/Client logos. */
+  projectSettingsSync?: (sync: EmbedProjectSettingsSync) => void;
   /** The parent asks again whether we are there (for example after it re-opened its modal). */
   ping?: () => void;
 }
@@ -327,6 +420,12 @@ export function useEmbedBridge(enabled: boolean, handlers: EmbedHandlers) {
         };
         setEphemeralEmbedSync(next);
         h.authAiSync?.(next);
+      }
+      else if (msg.type === 'project-settings-sync') {
+        h.projectSettingsSync?.({
+          ...(msg.project ? { project: msg.project } : {}),
+          ...(msg.brand ? { brand: msg.brand } : {}),
+        });
       }
       else if (msg.type === 'render') h.render?.();
       else if (msg.type === 'focus-product') h.focusProduct?.(msg.productId);

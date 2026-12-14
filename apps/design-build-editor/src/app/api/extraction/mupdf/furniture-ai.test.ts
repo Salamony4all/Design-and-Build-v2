@@ -10,7 +10,7 @@ import {
   pickCheckCandidates,
 } from 'design-build-extraction-mupdf';
 import type { AiModelRuntime, ModelRequest } from 'design-build-extraction-ai';
-import { checkFurnitureWithAi, refusalOf, renderCheckImage } from './furniture-ai';
+import { checkFurnitureWithAi, enhanceBlueprintContrast, MIN_CROP_INK, refusalOf, renderCheckImage } from './furniture-ai';
 
 const lib = { pickCheckCandidates, checkCropRect, furnitureCheckPrompt, parseFurnitureCheck, applyFurnitureCheck, combineCheckVerdicts };
 
@@ -196,5 +196,47 @@ describe('AI furniture check in the extraction route', () => {
     const out = await checkFurnitureWithAi({ lib, mupdf, page: samplePage(), found: { pieces: [], types: [] }, dropped: [], mPerPt: M_PER_PT, runtime, modelId: 'm' });
     expect(runtime.requests).toHaveLength(0);
     expect(out.check.skipped).toBe('nothing to ask');
+  });
+
+  it('normalizes pink/cyan zone fills to clean white while boosting faint CAD furniture hairlines to high-contrast ink', () => {
+    const w = 64;
+    const h = 64;
+    const stride = w * 3;
+    const px = new Uint8ClampedArray(w * h * 3);
+    // Fill entire crop with Saipem-style pink contractor zone tint RGB(255, 205, 255)
+    for (let i = 0; i < w * h; i++) {
+      px[i * 3] = 255;
+      px[i * 3 + 1] = 205;
+      px[i * 3 + 2] = 255;
+    }
+    // Draw a faint gray CAD furniture outline (RGB 135, 120, 135) at y=30
+    for (let x = 10; x <= 54; x++) {
+      const o = 30 * stride + x * 3;
+      px[o] = 135;
+      px[o + 1] = 120;
+      px[o + 2] = 135;
+    }
+    const ink = enhanceBlueprintContrast(px, stride, 3, w, h);
+    // Background pink pixel (5, 5) lifted to crisp near-white (NOT dark muddy purple!)
+    const bgO = 5 * stride + 5 * 3;
+    expect(px[bgO]).toBeGreaterThanOrEqual(248);
+    expect(px[bgO + 1]).toBeGreaterThanOrEqual(248);
+    expect(px[bgO + 2]).toBeGreaterThanOrEqual(248);
+    // Faint CAD stroke pixel (32, 30) stretched to crisp high-contrast dark ink
+    const fgO = 30 * stride + 32 * 3;
+    expect(px[fgO]).toBeLessThan(95);
+    expect(px[fgO + 1]).toBeLessThan(95);
+    // True ink ratio reflects only the drawn line (~1%), NOT 100% pink background
+    expect(ink).toBeGreaterThan(MIN_CROP_INK);
+    expect(ink).toBeLessThan(0.15);
+
+    // Pure blank pink crop reports zero ink (below MIN_CROP_INK)
+    const blankPink = new Uint8ClampedArray(w * h * 3);
+    for (let i = 0; i < w * h; i++) {
+      blankPink[i * 3] = 255;
+      blankPink[i * 3 + 1] = 205;
+      blankPink[i * 3 + 2] = 255;
+    }
+    expect(enhanceBlueprintContrast(blankPink, stride, 3, w, h)).toBeLessThan(MIN_CROP_INK);
   });
 });

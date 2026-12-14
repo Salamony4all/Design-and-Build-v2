@@ -31,6 +31,43 @@ const edgeMaterial = new LineBasicNodeMaterial({
   depthWrite: false,
 })
 
+function isGlassPartitionWall(wall: unknown): boolean {
+  if (!wall || typeof wall !== 'object') return false
+  const w = wall as Record<string, unknown>
+  if (w.glass === true || w.materialPreset === 'glass') return true
+  const mat = w.material as { preset?: unknown; type?: unknown } | undefined
+  if (mat?.preset === 'glass' || mat?.type === 'glass') return true
+  const meta = w.metadata as Record<string, unknown> | undefined
+  if (!meta) return false
+  if (meta.glass === true) return true
+  const cls = String(meta.wallClassification ?? '').toUpperCase()
+  if (cls === 'GLASS_PARTITION' || cls === 'POD_GLAZING') return true
+  const manual = meta.manualWallTreatment as { surfaceMode?: unknown } | undefined
+  return manual?.surfaceMode === 'clear-glass' || manual?.surfaceMode === 'fluted-glass'
+}
+
+const GLASS_PARTITION_DOOR_PROPS = {
+  frameThickness: 0.028,
+  frameDepth: 0.055,
+  contentPadding: [0.022, 0.022] as [number, number],
+  threshold: false,
+  segments: [
+    {
+      type: 'glass' as const,
+      heightRatio: 1,
+      columnRatios: [1],
+      dividerThickness: 0.03,
+      panelDepth: 0.01,
+      panelInset: 0.04,
+    },
+  ],
+  slots: {
+    frame: 'library:preset-nearblack',
+    panel: 'library:preset-nearblack',
+    hardware: 'library:metal-chrome',
+  },
+}
+
 export const MoveDoorTool: React.FC<{ node: DoorNode }> = ({ node: movingDoorNode }) => {
   const cursorGroupRef = useRef<Group>(null!)
 
@@ -248,6 +285,7 @@ export const MoveDoorTool: React.FC<{ node: DoorNode }> = ({ node: movingDoorNod
 
       let placedId: string
 
+      const hostIsGlass = isGlassPartitionWall(event.node)
       if (isNew) {
         useScene.getState().deleteNode(movingDoorNode.id)
         useScene.temporal.getState().resume()
@@ -256,12 +294,16 @@ export const MoveDoorTool: React.FC<{ node: DoorNode }> = ({ node: movingDoorNod
         delete cloned.id
         const node = DoorNode.parse({
           ...cloned,
+          ...(hostIsGlass ? GLASS_PARTITION_DOOR_PROPS : {}),
           position: [clampedX, clampedY, 0],
           rotation: [0, itemRotation, 0],
           side,
           wallId: event.node.id,
           parentId: event.node.id,
-        })
+          metadata: hostIsGlass
+            ? { ...(cloned.metadata ?? {}), glazed: true, hostedOnGlassPartition: true, doorMaterial: 'glass' }
+            : cloned.metadata,
+        } as never)
         useScene.getState().createNode(node, event.node.id as AnyNodeId)
         placedId = node.id
       } else {
@@ -276,13 +318,16 @@ export const MoveDoorTool: React.FC<{ node: DoorNode }> = ({ node: movingDoorNod
         useScene.temporal.getState().resume()
 
         useScene.getState().updateNode(movingDoorNode.id, {
+          ...(hostIsGlass ? GLASS_PARTITION_DOOR_PROPS : {}),
           position: [clampedX, clampedY, 0],
           rotation: [0, itemRotation, 0],
           side,
           parentId: event.node.id,
           wallId: event.node.id,
-          metadata: {},
-        })
+          metadata: hostIsGlass
+            ? { glazed: true, hostedOnGlassPartition: true, doorMaterial: 'glass' }
+            : {},
+        } as never)
 
         if (original.parentId && original.parentId !== event.node.id) {
           markWallDirty(original.parentId)

@@ -20,6 +20,7 @@ import {
   type LineageStore,
 } from './vector-device';
 import type { MuPdfPureResult, PurePhysicalWall } from './mupdf-pure';
+import { filterVectorsForStructuralExtraction } from './cad-layer-filter';
 
 export type WindowVerdict = 'accepted' | 'review' | 'rejected';
 export type HostStatus =
@@ -583,7 +584,8 @@ export function runWindowPipeline(
   captureLineage = false,
 ): MuPdfPureWindowResult | MuPdfWindowLineageAuditResult {
   const t0 = Date.now();
-  const { vectors, wallResult, pageBoundsMupdf } = input;
+  const { wallResult, pageBoundsMupdf } = input;
+  const vectors = filterVectorsForStructuralExtraction(input.vectors).vectors;
   const tCollect0 = Date.now();
   const sourceSegments = collectWindowSourceSegments(vectors, wallResult.roi);
   const vectorCollection = Date.now() - tCollect0;

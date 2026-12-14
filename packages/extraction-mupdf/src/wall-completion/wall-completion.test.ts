@@ -131,3 +131,34 @@ test('de-duplicates collinear overlapping completion candidates at the same gap 
   assert.equal(finalized.finalizedWallCount, 71); // 8 duplicates collapsed to 1
   assert.equal(finalized.completionWalls.length, 1);
 });
+
+test('closes short T-junction gaps (<= 0.68 m) to transverse/angled walls and collinear micro-gaps (<= 0.45 m) while protecting doorways', () => {
+  const walls: AcceptedWall[] = [
+    // Continuous vertical staircase wall at x=12 from y=0.55 to y=8
+    { physicalWallId: 'w_stair', startM: { x: 12, y: 0.55 }, endM: { x: 12, y: 8 }, thicknessM: 0.25 },
+    // Top exterior wall running x=0..12.2 at y=0 (stair wall ends 0.55 m below its body!)
+    { physicalWallId: 'w_top', startM: { x: 0, y: 0 }, endM: { x: 12.2, y: 0 }, thicknessM: 0.25 },
+    // Horizontal corridor wall stopping 0.47 m short of the stair wall body
+    { physicalWallId: 'w_corr', startM: { x: 0, y: 3.85 }, endM: { x: 11.53, y: 3.85 }, thicknessM: 0.20 },
+    // Two facade segments split by a 0.35 m column/pilaster micro-gap at y=10
+    { physicalWallId: 'w_fac_a', startM: { x: 0, y: 10 }, endM: { x: 4.8, y: 10 }, thicknessM: 0.25 },
+    { physicalWallId: 'w_fac_b', startM: { x: 5.15, y: 10 }, endM: { x: 10, y: 10 }, thicknessM: 0.25 },
+    // An open 0.90 m doorway gap on a partition (must NEVER be closed!)
+    { physicalWallId: 'w_door_a', startM: { x: 2, y: 6 }, endM: { x: 5, y: 6 }, thicknessM: 0.15 },
+    { physicalWallId: 'w_door_b', startM: { x: 5.9, y: 6 }, endM: { x: 9, y: 6 }, thicknessM: 0.15 },
+  ];
+  const { completionWalls } = completeWalls({
+    acceptedPhysicalWalls: walls,
+    capturedLines: [],
+    claimedSourceIds: [],
+    acceptedWindows: [],
+    acceptedDoors: [],
+    scaleMmPerPt: 17.5,
+    sourceHash: 't-junc-test',
+  });
+  const extWalls = completionWalls.filter((w) => w.classification === 'SOURCE_PROVEN_ENDPOINT_EXTENSION');
+  // Expect 3 clean bridges: w_stair->w_top (0.55m), w_corr->w_stair (0.47m), w_fac_a->w_fac_b (0.35m)
+  // and ZERO bridge across the 0.90 m doorway between w_door_a & w_door_b!
+  assert.equal(extWalls.length, 3);
+  assert.ok(!extWalls.some((w) => w.connectedWallIds.includes('w_door_a') && w.connectedWallIds.includes('w_door_b')));
+});

@@ -29,6 +29,14 @@ import { Check, ListTree, PanelLeftClose, Trash2, X } from 'lucide-react';
 import { performSafeDelete } from './safeDelete';
 import { SafeInspector, ProPanelErrorBoundary } from './SafeInspector';
 import { ViewerToolbar } from '@/features/viewer-interaction/ViewerToolbar';
+import {
+  WORKSPACE_LIBRARY_CATEGORIES,
+  WORKSPACE_MODEL_LIBRARY,
+  getWorkspaceLibraryThumbnail,
+  installWorkspaceLibraryModel,
+  resolveWorkspaceLibraryAsset,
+  type WorkspaceLibraryCategory,
+} from '@/features/furniture/workspace-library';
 
 export type BuildToolId =
   | 'wall'
@@ -478,9 +486,183 @@ function HierarchyTab({
 }
 
 function CatalogTab() {
+  const [sourceTab, setSourceTab] = useState<'workspace' | 'pascal'>('workspace');
+  const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
+  const [wsQuery, setWsQuery] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = wsQuery.trim().toLowerCase();
+    return WORKSPACE_MODEL_LIBRARY.filter((item) => {
+      if (wsCategory !== 'all' && item.category !== wsCategory) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.shortLabel.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [wsCategory, wsQuery]);
+
+  const handleArmOrPlace = async (itemId: string) => {
+    const item = WORKSPACE_MODEL_LIBRARY.find((m) => m.id === itemId);
+    if (!item) return;
+    setBusyId(itemId);
+    try {
+      const { asset } = await resolveWorkspaceLibraryAsset(item);
+      const ed = useEditor.getState() as unknown as {
+        setPhase?: (p: string) => void;
+        setMode?: (m: string) => void;
+        setTool?: (t: string | null) => void;
+        setSelectedItem?: (a: unknown) => void;
+      };
+      if (typeof ed.setSelectedItem === 'function') {
+        ensureLevelSelected();
+        ed.setPhase?.('furnish');
+        ed.setMode?.('build');
+        ed.setTool?.('item');
+        ed.setSelectedItem(asset);
+      } else {
+        await installWorkspaceLibraryModel(itemId);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="pro-catalog-wrapper no-scrollbar max-h-[calc(100vh-200px)] overflow-y-auto">
-      <ItemsPanel showSourceFilter={false} showTagFilters={false} />
+      <div style={{ display: 'flex', gap: 4, padding: '8px 10px 6px', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+        <button
+          type="button"
+          onClick={() => setSourceTab('workspace')}
+          style={{
+            flex: 1,
+            padding: '5px 8px',
+            borderRadius: 6,
+            border: 'none',
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+            background: sourceTab === 'workspace' ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.05)',
+            color: sourceTab === 'workspace' ? '#93c5fd' : '#cbd5e1',
+          }}
+        >
+          Workspace ({WORKSPACE_MODEL_LIBRARY.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSourceTab('pascal')}
+          style={{
+            flex: 1,
+            padding: '5px 8px',
+            borderRadius: 6,
+            border: 'none',
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+            background: sourceTab === 'pascal' ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.05)',
+            color: sourceTab === 'pascal' ? '#93c5fd' : '#cbd5e1',
+          }}
+        >
+          General Catalog
+        </button>
+      </div>
+
+      {sourceTab === 'workspace' ? (
+        <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            value={wsQuery}
+            onChange={(e) => setWsQuery(e.target.value)}
+            placeholder="Filter meeting, workstation, cubicle, pod..."
+            className="pro-search-input"
+            style={{ width: '100%' }}
+          />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            <button
+              type="button"
+              onClick={() => setWsCategory('all')}
+              style={{
+                padding: '3px 7px',
+                borderRadius: 5,
+                border: 'none',
+                fontSize: 10,
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: wsCategory === 'all' ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                color: wsCategory === 'all' ? '#ffffff' : '#cbd5e1',
+              }}
+            >
+              All
+            </button>
+            {WORKSPACE_LIBRARY_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setWsCategory(cat.id)}
+                style={{
+                  padding: '3px 7px',
+                  borderRadius: 5,
+                  border: 'none',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  background: wsCategory === cat.id ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                  color: wsCategory === cat.id ? '#ffffff' : '#cbd5e1',
+                }}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            {filtered.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                disabled={busyId === item.id}
+                title={`${item.name} — ${item.summary}. Click to place on floor plan.`}
+                onClick={() => handleArmOrPlace(item.id)}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: 6,
+                  borderRadius: 7,
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  background: 'rgba(255,255,255,0.04)',
+                  color: '#f1f5f9',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <img
+                  src={getWorkspaceLibraryThumbnail(item)}
+                  alt=""
+                  width={44}
+                  height={44}
+                  style={{
+                    width: '100%',
+                    height: 54,
+                    objectFit: 'contain',
+                    borderRadius: 5,
+                    background: 'rgba(255,255,255,0.06)',
+                  }}
+                />
+                <div style={{ fontSize: 10.5, fontWeight: 600, lineHeight: 1.2 }}>{item.shortLabel}</div>
+                <div style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                  {item.dimensionsM[0].toFixed(1)}×{item.dimensionsM[2].toFixed(1)}m
+                  {item.seats ? ` · ${item.seats}p` : ''}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <ItemsPanel showSourceFilter={false} showTagFilters={false} />
+      )}
     </div>
   );
 }

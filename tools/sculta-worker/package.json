@@ -1,0 +1,18 @@
+{
+  "name": "design-build-sculta-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "description": "Isolated Sculta v0.4.6 parametric CAD compilation sidecar worker (GPL-3.0-or-later boundary via HTTP).",
+  "scripts": {
+    "start": "node server.mjs",
+    "health": "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 8788) + '/health').then(r => r.text()).then(console.log)\""
+  },
+  "dependencies": {
+    "sculta-3d": "^0.4.6"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 30,
+      "includeFiles": "node_modules/sculta-3d/**"
+    }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/index.mjs?__route=/" },
+    { "source": "/health", "destination": "/api/index.mjs?__route=/health" },
+    { "source": "/spec", "destination": "/api/index.mjs?__route=/spec" },
+    { "source": "/v1/compile-assembly", "destination": "/api/index.mjs?__route=/v1/compile-assembly" }
+  ]
+}

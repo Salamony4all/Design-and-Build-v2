@@ -1160,15 +1160,6 @@ function visibleArchitectural(v: LiveViewer): ArchitecturalOnScreen | null {
   try {
     const state = getActiveArchitecturalFeatures();
     const stateSlabs = state.slabFinishes ?? [];
-    if (
-      !state.ceilings.length &&
-      !state.wallCladdings.length &&
-      !state.glazingExecutions.length &&
-      !state.wallArtworks.length &&
-      !stateSlabs.length
-    ) {
-      return null;
-    }
     const cam = v.camera;
     cam.updateMatrixWorld();
     (cam as THREE.PerspectiveCamera).updateProjectionMatrix?.();
@@ -1251,6 +1242,78 @@ function visibleArchitectural(v: LiveViewer): ArchitecturalOnScreen | null {
         ...(a.finishes?.length ? { finishes: a.finishes } : {}),
         ...(a.imageUrl ? { imageUrl: a.imageUrl } : {}),
       });
+    }
+    // Forward Sculta parametric assemblies (gypsum wall reliefs, booths, kiosks, sculptural features)
+    // carrying user-uploaded reference photos into the photoreal render pipeline so the renderer
+    // matches both the live 3D Sculta silhouette and the uploaded reference photo's look & materials.
+    try {
+      const { useScene, sceneRegistry } = getPascalStores() as unknown as {
+        useScene: { getState: () => { nodes: Record<string, Record<string, unknown> | undefined> } };
+        sceneRegistry: { nodes: Map<string, THREE.Object3D> };
+      };
+      const box = new THREE.Box3();
+      for (const [id, node] of Object.entries(useScene.getState().nodes ?? {})) {
+        if (!node || node.type !== 'item' || node.visible === false) continue;
+        const meta = (node.metadata ?? {}) as Record<string, unknown>;
+        const sculta = meta.scultaAssembly as
+          | {
+              referenceImageDataUrl?: string;
+              referenceImageTitle?: string;
+              curvedWallRadiusMm?: number;
+              hostWallContext?: { wallId?: string };
+              manifest?: { name?: string; overallMm?: [number, number, number]; category?: string };
+            }
+          | undefined;
+        if (!sculta?.referenceImageDataUrl) continue;
+        const obj = sceneRegistry.nodes.get(id);
+        let spots: { x: number; y: number; distM: number }[] = [];
+        if (obj?.visible) {
+          box.setFromObject(obj);
+          if (!box.isEmpty()) {
+            const cx = (box.min.x + box.max.x) / 2;
+            const cy = (box.min.y + box.max.y) / 2;
+            const cz = (box.min.z + box.max.z) / 2;
+            const anchors: [number, number, number][] = [
+              [cx, cy, cz],
+              [cx, box.min.y + (box.max.y - box.min.y) * 0.78, cz],
+              [box.min.x + (box.max.x - box.min.x) * 0.25, cy, cz],
+              [box.min.x + (box.max.x - box.min.x) * 0.75, cy, cz],
+            ];
+            spots = anchors
+              .map(([ax, ay, az]) => projectPt(ax, ay, az))
+              .filter((s): s is { x: number; y: number; distM: number } => !!s);
+          }
+        } else if (Array.isArray(node.position) && node.position.length >= 3) {
+          const pt = projectPt(Number(node.position[0]) || 0, (Number(node.position[1]) || 0) + 1.2, Number(node.position[2]) || 0);
+          if (pt) spots = [pt];
+        }
+        if (!spots.length) continue;
+        const overall = sculta.manifest?.overallMm ?? [1800, 300, 2600];
+        const wM = Math.max(0.2, Number((overall[0] / 1000).toFixed(2)));
+        const hM = Math.max(0.2, Number((overall[2] / 1000).toFixed(2)));
+        const isWall = Boolean(sculta.hostWallContext?.wallId || (node.asset as Record<string, unknown> | undefined)?.attachTo === 'wall-side');
+        const curveDesc = sculta.curvedWallRadiusMm ? `, curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(1)}m` : '';
+        const baseName =
+          (typeof node.name === 'string' && node.name.trim()) ||
+          sculta.manifest?.name ||
+          sculta.referenceImageTitle ||
+          'Custom Architectural Feature';
+        wallArtworks.push({
+          label: `${baseName} (${isWall ? 'custom elevation wall feature' : 'bespoke architectural unit'}${curveDesc}) — match reference photo design & finishes seamlessly to the space`,
+          style: sculta.curvedWallRadiusMm
+            ? 'curved-sculptural-relief'
+            : isWall
+              ? 'sculptural-relief'
+              : 'bespoke-installation',
+          widthM: wM,
+          heightM: hM,
+          frameName: isWall ? 'integrated architectural finish' : 'bespoke fabricated finish',
+          spots,
+          imageUrl: sculta.referenceImageDataUrl,
+        });
+      }
+    } catch {
+      // Scene store unavailable during headless capture
     }
     const slabFinishes: ArchitecturalSlabFinishOnScreen[] = stateSlabs.map((s) => ({
       slabId: s.slabId,

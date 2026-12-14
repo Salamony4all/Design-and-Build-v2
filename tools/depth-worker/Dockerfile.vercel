@@ -1,0 +1,23 @@
+FROM node:26-bookworm-slim
+
+WORKDIR /app
+
+COPY package.json ./
+RUN npm install --omit=dev
+
+COPY server.mjs ./
+
+# Pre-warm Depth Anything V2 Small (vits, Apache-2.0, q8 ~25MB) into the image so Vercel
+# container instances start cleanly with read-only model weights and zero runtime downloads.
+ENV DEPTH_CACHE_DIR=/app/.cache
+ENV DEPTH_MODEL_DTYPE=q8
+RUN node -e "import('@huggingface/transformers').then(async ({ env, pipeline }) => { env.cacheDir = '/app/.cache'; await pipeline('depth-estimation', 'onnx-community/depth-anything-v2-small', { dtype: 'q8' }); console.log('Depth Anything V2 Small pre-warmed.'); })"
+
+ENV NODE_ENV=production
+ENV DEPTH_OFFLINE_ONLY=1
+ENV PORT=80
+ENV HOST=0.0.0.0
+
+EXPOSE 80
+
+CMD ["node", "server.mjs"]

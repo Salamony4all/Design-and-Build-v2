@@ -54,8 +54,8 @@ export function refusalOf(message: string): CheckRefusal | null {
   return null;
 }
 
-/** Side of one crop, pixels: small enough to cost the least a model charges for an image. */
-export const CROP_PX = 300;
+/** Side of one crop, pixels: fits inside one 512px VLM tile with 2.2x more detail than 300px. */
+export const CROP_PX = 448;
 /** The check's time limit: past it the readers' furniture goes out as it was. */
 export const FURNITURE_CHECK_TIMEOUT_MS = Math.max(5000, Number(process.env.FURNITURE_CHECK_TIMEOUT_MS) || 45000);
 /** Questions per request: larger sheets are asked in parallel requests of this many. */
@@ -63,40 +63,187 @@ export const QUESTIONS_PER_REQUEST = 20;
 /** A crop with less drawing than this (share of its pixels) shows nothing to judge, and is not asked about. */
 export const MIN_CROP_INK = 0.002;
 
-/** Faint grey linework made darker, so thin CAD lines survive at crop size. */
-function darken(px: Uint8ClampedArray, stride: number, n: number, w: number, h: number) {
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const o = y * stride + x * n;
-      if (Math.min(px[o], px[o + 1], px[o + 2]) >= 250) continue;
-      px[o] *= 0.55;
-      px[o + 1] *= 0.55;
-      px[o + 2] *= 0.55;
+/**
+ * Adaptive high-contrast blueprint enhancer for CAD floor-plan crops:
+ *  1. Estimates the dominant bright background color (handles white paper AND colored
+ *     CAD zone fills like pink/cyan/yellow office hatching that previously turned dark
+ *     muddy purple under naive multiplication).
+ *  2. Normalizes colored background fills cleanly to crisp near-white (253,253,253).
+ *  3. Stretches genuine CAD ink contrast via a steep gamma curve (preserving colored
+ *     accent lines while pulling faint gray hairlines to deep jet-black).
+ *  4. Applies a subtle 3x3 cross anti-fade reinforcement so 1px CAD symbols (WCs, chairs,
+ *     monitors, showers) stay crisp under Vision-model patch downsampling.
+ * Returns the true ink pixel ratio (after background normalization).
+ */
+export function enhanceBlueprintContrast(
+  px: Uint8ClampedArray,
+  stride: number,
+  n: number,
+  w: number,
+  h: number,
+): number {
+  const totalPx = Math.max(1, w * h);
+  // 1. Estimate dominant bright background color using 5-bit quantized RGB buckets
+  const step = totalPx > 60_000 ? 2 : 1;
+  const hist = new Map<number, { cnt: number; sumR: number; sumG: number; sumB: number }>();
+  let bestCnt = 0;
+  let bestBucket = -1;
+  for (let y = 0; y < h; y += step) {
+    const rowOff = y * stride;
+    for (let x = 0; x < w; x += step) {
+      const o = rowOff + x * n;
+      const r = px[o]!;
+      const g = px[o + 1]!;
+      const b = px[o + 2]!;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 150) continue;
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      let entry = hist.get(key);
+      if (!entry) {
+        entry = { cnt: 0, sumR: 0, sumG: 0, sumB: 0 };
+        hist.set(key, entry);
+      }
+      entry.cnt++;
+      entry.sumR += r;
+      entry.sumG += g;
+      entry.sumB += b;
+      if (entry.cnt > bestCnt) {
+        bestCnt = entry.cnt;
+        bestBucket = key;
+      }
     }
   }
+  let bgR = 255;
+  let bgG = 255;
+  let bgB = 255;
+  if (bestBucket >= 0 && bestCnt >= (totalPx / (step * step)) * 0.12) {
+    const b = hist.get(bestBucket)!;
+    bgR = b.sumR / b.cnt;
+    bgG = b.sumG / b.cnt;
+    bgB = b.sumB / b.cnt;
+  }
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+  // 2. Normalize background fills to crisp white & gamma-boost genuine CAD ink
+  const lumaGrid = new Uint8Array(w * h);
+  let inked = 0;
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * stride;
+    const lOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const o = rowOff + x * n;
+      const r = px[o]!;
+      const g = px[o + 1]!;
+      const b = px[o + 2]!;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const bgDist = Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB));
+      const lumDrop = Math.max(0, bgLum - lum);
+      const signal = Math.max(lumDrop, bgDist * 0.72);
+
+      // Erase uniform paper or colored zone background fill -> clean white
+      if (bgDist < 22 && lum >= 145) {
+        px[o] = 253;
+        px[o + 1] = 253;
+        px[o + 2] = 253;
+        lumaGrid[lOff + x] = 253;
+        continue;
+      }
+      // Subtle near-background anti-aliasing fringe
+      if (signal < 16 && lum >= 195) {
+        px[o] = 250;
+        px[o + 1] = 250;
+        px[o + 2] = 250;
+        lumaGrid[lOff + x] = 250;
+        continue;
+      }
+
+      // True ink pixel: steep contrast stretch toward deep black while preserving chroma on colored lines
+      const t = Math.min(1, Math.max(0, (signal - 14) / 105));
+      const boosted = Math.pow(t, 0.52); // lifts faint 0.25-contrast gray hairlines to ~0.49 dark ink
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      let nr: number;
+      let ng: number;
+      let nb: number;
+      if (chroma < 26) {
+        // Neutral gray/black CAD line -> crisp high-contrast ink
+        const v = Math.round(252 * (1 - boosted * 0.94));
+        nr = v;
+        ng = v;
+        nb = v;
+      } else {
+        // Colored CAD line (e.g., blue glazing, green door, cyan fixture) -> deepen & saturate cleanly
+        const scale = 1 - boosted * 0.62;
+        nr = Math.max(0, Math.min(255, Math.round(r * scale)));
+        ng = Math.max(0, Math.min(255, Math.round(g * scale)));
+        nb = Math.max(0, Math.min(255, Math.round(b * scale)));
+      }
+      px[o] = nr;
+      px[o + 1] = ng;
+      px[o + 2] = nb;
+      const nLum = Math.round(0.299 * nr + 0.587 * ng + 0.114 * nb);
+      lumaGrid[lOff + x] = nLum;
+      if (nLum < 205) inked++;
+    }
+  }
+
+  // 3. Gentle 3x3 cross anti-fade reinforcement for ultra-thin CAD hairlines
+  for (let y = 1; y < h - 1; y++) {
+    const rowOff = y * stride;
+    const lOff = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const curL = lumaGrid[lOff + x]!;
+      if (curL < 160) continue; // already bold dark ink
+      const nbMin = Math.min(
+        lumaGrid[lOff + x - 1]!,
+        lumaGrid[lOff + x + 1]!,
+        lumaGrid[lOff - w + x]!,
+        lumaGrid[lOff + w + x]!,
+      );
+      if (nbMin < 155) {
+        // Pull white/faint neighbor 36% toward the adjacent dark hairline so thin CAD strokes never fade out
+        const factor = 0.64 + 0.36 * (nbMin / 255);
+        const o = rowOff + x * n;
+        px[o] = Math.round(px[o]! * factor);
+        px[o + 1] = Math.round(px[o + 1]! * factor);
+        px[o + 2] = Math.round(px[o + 2]! * factor);
+      }
+    }
+  }
+
+  return inked / totalPx;
 }
 
-/** A closed outline drawn into RGB pixels, two pixels wide. */
+/** A closed target outline drawn into RGB pixels: crisp crimson core with 1px white halo for visibility over dark walls. */
 function strokeOutline(px: Uint8ClampedArray, stride: number, n: number, w: number, h: number, pts: Pt[]) {
-  const plot = (x: number, y: number) => {
-    for (let dy = -1; dy < 1; dy++) {
-      for (let dx = -1; dx < 1; dx++) {
-        const X = Math.round(x) + dx;
-        const Y = Math.round(y) + dy;
-        if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
-        const o = Y * stride + X * n;
-        px[o] = 230;
-        px[o + 1] = 20;
-        px[o + 2] = 20;
+  const drawSegments = (radius: number, r: number, g: number, b: number) => {
+    const plot = (x: number, y: number) => {
+      const cx = Math.round(x);
+      const cy = Math.round(y);
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (radius > 1 && dx * dx + dy * dy > radius * radius + 1) continue;
+          const X = cx + dx;
+          const Y = cy + dy;
+          if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+          const o = Y * stride + X * n;
+          px[o] = r;
+          px[o + 1] = g;
+          px[o + 2] = b;
+        }
+      }
+    };
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]!;
+      const bPt = pts[(i + 1) % pts.length]!;
+      const steps = Math.max(1, Math.ceil(Math.hypot(bPt.x - a.x, bPt.y - a.y)));
+      for (let s = 0; s <= steps; s++) {
+        plot(a.x + ((bPt.x - a.x) * s) / steps, a.y + ((bPt.y - a.y) * s) / steps);
       }
     }
   };
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y)));
-    for (let s = 0; s <= steps; s++) plot(a.x + ((b.x - a.x) * s) / steps, a.y + ((b.y - a.y) * s) / steps);
-  }
+  // White outer halo first, then crisp vivid crimson core
+  drawSegments(2, 255, 255, 255);
+  drawSegments(1, 225, 20, 28);
 }
 
 /**
@@ -131,16 +278,8 @@ export function renderCheckImage(mupdf: Mupdf, list: any, views: { rect: [number
   const stride = out.getStride();
   const n = out.getNumberOfComponents();
   const px = out.getPixels();
-  // How much drawing the crop holds (before the outline is drawn): some drawings hide their
-  // furniture linework, and a blank crop would only invite a guess.
-  let inked = 0;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const o = y * stride + x * n;
-      if (Math.min(px[o], px[o + 1], px[o + 2]) < 200) inked++;
-    }
-  }
-  darken(px, stride, n, W, H);
+  // Adaptive high-contrast blueprint enhancement + true background-normalized ink ratio
+  const ink = enhanceBlueprintContrast(px, stride, n, W, H);
   if (gap) {
     for (let y = 0; y < H; y++) {
       for (let x = sidePx; x < sidePx + gap; x++) {
@@ -159,14 +298,52 @@ export function renderCheckImage(mupdf: Mupdf, list: any, views: { rect: [number
   const png = new Uint8Array(out.asPNG());
   dev.destroy?.();
   out.destroy?.();
-  return { png, ink: inked / (W * H) };
+  return { png, ink };
 }
 
 /**
- * Renders one room crop (aspect-preserving, max side `maxPx`) with darkened CAD linework
- * and no red overlay, used by empty-space AI Vision recovery.
+ * Draws subtle emerald-green outlines over already-extracted furniture pieces on room recovery crops
+ * so the Vision AI sees what is already placed and focuses strictly on MISSING pieces.
  */
-function renderRoomCrop(mupdf: Mupdf, list: any, rect: [number, number, number, number], maxPx = 512): { png: Uint8Array; ink: number } {
+function strokeExistingOutline(px: Uint8ClampedArray, stride: number, n: number, w: number, h: number, pts: Pt[]): void {
+  if (pts.length < 2) return;
+  const dot = (x: number, y: number, r: number, g: number, b: number, alpha = 0.85) => {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 1) continue;
+        const xx = x + dx;
+        const yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const o = yy * stride + xx * n;
+        px[o] = Math.round(px[o]! * (1 - alpha) + r * alpha);
+        px[o + 1] = Math.round(px[o + 1]! * (1 - alpha) + g * alpha);
+        px[o + 2] = Math.round(px[o + 2]! * (1 - alpha) + b * alpha);
+      }
+    }
+  };
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % pts.length]!;
+    const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y)));
+    for (let s = 0; s <= steps; s++) {
+      if ((s >> 2) % 2 === 1) continue; // clean dashed green outline so underlying CAD ink stays legible
+      dot(Math.round(a.x + ((b.x - a.x) * s) / steps), Math.round(a.y + ((b.y - a.y) * s) / steps), 16, 185, 129, 0.9);
+    }
+  }
+}
+
+/**
+ * Renders one room crop (aspect-preserving, max side `maxPx`) with adaptive high-contrast
+ * blueprint enhancement and optional dashed emerald-green outlines around already-detected pieces,
+ * used by empty/under-populated room AI Vision recovery.
+ */
+export function renderRoomCrop(
+  mupdf: Mupdf,
+  list: any,
+  rect: [number, number, number, number],
+  maxPx = 832,
+  existingOutlines?: readonly Pt[][],
+): { png: Uint8Array; ink: number } {
   const rw = Math.max(1e-3, rect[2] - rect[0]);
   const rh = Math.max(1e-3, rect[3] - rect[1]);
   const zoom = maxPx / Math.max(rw, rh);
@@ -181,18 +358,23 @@ function renderRoomCrop(mupdf: Mupdf, list: any, rect: [number, number, number, 
   const stride = out.getStride();
   const n = out.getNumberOfComponents();
   const px = out.getPixels();
-  let inked = 0;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const o = y * stride + x * n;
-      if (Math.min(px[o], px[o + 1], px[o + 2]) < 200) inked++;
+  const ink = enhanceBlueprintContrast(px, stride, n, W, H);
+  if (existingOutlines?.length) {
+    for (const ol of existingOutlines) {
+      strokeExistingOutline(
+        px,
+        stride,
+        n,
+        W,
+        H,
+        ol.map((q) => ({ x: (q.x - rect[0]) * zoom, y: (q.y - rect[1]) * zoom })),
+      );
     }
   }
-  darken(px, stride, n, W, H);
   const png = new Uint8Array(out.asPNG());
   dev.destroy?.();
   out.destroy?.();
-  return { png, ink: inked / (W * H) };
+  return { png, ink };
 }
 
 /**
@@ -244,7 +426,7 @@ export async function checkFurnitureWithAi(args: {
         return { pieces: currentPieces, types: currentTypes, changes: currentChanges, recoveredCount: 0 };
       }
       const list = page.toDisplayList(false);
-      const crops = emptySpaces.map((sp) => ({ sp, ...renderRoomCrop(mupdf, list, sp.cropRect) }));
+      const crops = emptySpaces.map((sp) => ({ sp, ...renderRoomCrop(mupdf, list, sp.cropRect, 832, sp.existingOutlines) }));
       list.destroy?.();
       const visible = crops.filter((c) => c.ink >= MIN_CROP_INK);
       if (!visible.length) {

@@ -55,7 +55,7 @@ import { validateStructuralScene, type StructuralValidationResult } from '@/harn
 import { projectLabelFromFiles } from '@/components/dynamic-project-label';
 import { validateEvent } from 'design-build-extraction-ai';
 import type { BuildStage, ProgressiveBuildEvent, FurnitureCandidate } from 'design-build-extraction-ai';
-import { ExportRail, filterCommercialNodes, type BoqFlowMatchState } from '@/features/project-export/ExportRail';
+import { ExportRail, filterCommercialNodes, type BoqFlowMatchState, type ExportProjectMeta } from '@/features/project-export/ExportRail';
 import {
   applyMatch as applyBoqFlowMatch,
   batchRows as boqFlowBatchRows,
@@ -72,7 +72,16 @@ import {
 } from '@/features/boqflow/boqflow-match';
 import { runStandaloneExport, type StandaloneExportKind, type StandaloneRenderEntry } from '@/features/project-export/standalone-export-suite';
 import { computeSceneGeometricTakeoff, synthesizeStandaloneBoqFromTakeoff, type GeometricTakeoff, type StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
-import type { ProjectPlanMetaInput } from '@/features/project-export/dynamic-project-planner';
+import {
+  computeProjectSettingsMeta,
+  createDefaultProjectSettings,
+  loadProjectSettings,
+  mergeBoqFlowSettings,
+  normalizeProjectSettings,
+  saveProjectSettings,
+  type ProjectSettingsState,
+} from '@/features/project-settings/project-settings-store';
+import { ProjectSettingsDrawer, type ProjectSettingsTabId } from '@/features/project-settings/ProjectSettingsDrawer';
 import { isEmbedded, useEmbedBridge, countSceneNodes, type EmbedProduct } from '@/features/embed/embed-bridge';
 import { selectDoorInstallerInput, type RuntimeWallMap } from '@/features/door-pilot/door-boundary';
 import { getPascalStores, ensureBuiltinPluginLoaded, type ViewerHandle } from 'design-build-simplified-viewer-shell';
@@ -2189,11 +2198,19 @@ export default function Home() {
     bytes: Uint8Array,
     options: { autoSuggested?: boolean; pipeline?: 'geometric' | 'ai' } = {},
   ): Promise<number | null> => {
-    if (roughPdfPageCount(bytes) === 1) return 0;
+    const isCad = /\.(dwg|dxf)$/i.test(fileName);
+    if (!isCad && roughPdfPageCount(bytes) === 1) return 0;
     let sheets: SheetList | null = null;
-    setExtractionProgress({ isExtracting: true, pipeline: options.pipeline ?? 'geometric', stageText: 'Looking at the sheets…', progressPercent: 5, fileName });
+    setExtractionProgress({ isExtracting: true, pipeline: options.pipeline ?? 'geometric', stageText: isCad ? 'Inspecting CAD layouts & layers…' : 'Looking at the sheets…', progressPercent: 5, fileName });
     try {
-      const r = await fetch('/api/extraction/pages', { method: 'POST', headers: { 'content-type': 'application/pdf' }, body: bytes as unknown as BodyInit });
+      const r = await fetch('/api/extraction/pages', {
+        method: 'POST',
+        headers: {
+          'content-type': isCad ? 'application/octet-stream' : 'application/pdf',
+          'x-file-name': encodeURIComponent(fileName),
+        },
+        body: bytes as unknown as BodyInit,
+      });
       sheets = r.ok ? await r.json() : null;
     } catch { sheets = null; }
     setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
@@ -2222,13 +2239,14 @@ export default function Home() {
       push({ type: 'error', message: `Attachment file for ${source.name} not found in memory.` });
       return;
     }
-    if (file.type && !file.type.includes('pdf') && !source.name.toLowerCase().endsWith('.pdf')) {
+    const isCadUpload = /\.(dwg|dxf)$/i.test(source.name) || /acad|dwg|dxf/i.test(file.type || '');
+    if (file.type && !file.type.includes('pdf') && !source.name.toLowerCase().endsWith('.pdf') && !isCadUpload) {
       extractionStartRef.current = false;
       push({
         type: 'message',
         role: 'assistant',
         id: nid(),
-        text: 'Pure MuPDF accepts vector PDF only. For raster images (PNG/JPEG) or scanned drawings, use the AI (Gemini) extraction method.',
+        text: 'Precise geometric extraction accepts vector PDF, DWG, or DXF files. For raster images (PNG/JPEG) or scanned drawings, use the AI (Gemini) extraction method.',
       });
       return;
     }
@@ -2315,7 +2333,12 @@ export default function Home() {
         // each footprint to the drawing; the optional AI check only verifies its name.
         request: (signal) => fetch(`/api/extraction/mupdf?stream=true&furniture=on${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}`, {
           method: 'POST',
-          headers: { ...providerHeaders, 'content-type': 'application/pdf', 'accept': 'application/x-ndjson' },
+          headers: {
+            ...providerHeaders,
+            'content-type': isCadUpload ? 'application/octet-stream' : 'application/pdf',
+            'x-file-name': encodeURIComponent(source.name),
+            'accept': 'application/x-ndjson',
+          },
           body: bytes as unknown as BodyInit,
           signal,
         }),
@@ -3762,12 +3785,25 @@ export default function Home() {
   const [standaloneRenders, setStandaloneRenders] = useState<StandaloneRenderEntry[]>([]);
   const [standaloneTakeoff, setStandaloneTakeoff] = useState<GeometricTakeoff | null>(null);
   const [standaloneBoq, setStandaloneBoq] = useState<StandaloneBoqRow[]>([]);
-  const projectMetaRef = useRef<ProjectPlanMetaInput & { company?: string }>({});
-  const [projectMeta, setProjectMeta] = useState<ProjectPlanMetaInput & { company?: string }>({
-    company: 'Design & Build Studio',
-    currency: 'OMR',
-    vatPercent: 5,
-  });
+  const projectMetaRef = useRef<ProjectSettingsState>(createDefaultProjectSettings());
+  const [projectMeta, setProjectMetaState] = useState<ProjectSettingsState>(() => createDefaultProjectSettings());
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  const [projectSettingsTab, setProjectSettingsTab] = useState<ProjectSettingsTabId>('branding');
+  // Hydrate persisted project details & logos on client mount (and same-origin BOQ v2 fallback)
+  useEffect(() => {
+    setProjectMetaState(loadProjectSettings());
+  }, []);
+  const setProjectMeta = useCallback((next: ExportProjectMeta | Partial<ProjectSettingsState> | ((prev: ProjectSettingsState) => ProjectSettingsState)) => {
+    setProjectMetaState((prev) => {
+      const merged = typeof next === 'function' ? next(prev) : normalizeProjectSettings({ ...prev, ...next });
+      return saveProjectSettings(merged);
+    });
+  }, []);
+  const openProjectSettings = useCallback((tab: ProjectSettingsTabId = 'branding') => {
+    setProjectSettingsTab(tab);
+    setProjectSettingsOpen(true);
+  }, []);
+  const projectSettingsSummary = useMemo(() => computeProjectSettingsMeta(projectMeta), [projectMeta]);
   projectMetaRef.current = projectMeta;
   // BOQ Flow's matches for this plan's BOQ lines (by line id) for each option (the three budgets and
   // Value Engineered), and the option that furnishes the model and goes into the exports.
@@ -4036,6 +4072,9 @@ export default function Home() {
     focusProduct: (productId) =>
       focusFurniture(productId ? (meta) => (meta.product as { id?: unknown } | undefined)?.id === productId : null),
     focusType: (typeId) => focusFurniture(typeId ? (meta) => meta.typeId === typeId : null),
+    projectSettingsSync: (sync) => {
+      setProjectMeta((prev) => mergeBoqFlowSettings(prev, sync));
+    },
     ping: () => embedPostRef.current('ready', { hasModel: embedBuildCompleteRef.current }),
   });
   embedPostRef.current = embedPost;
@@ -4925,6 +4964,45 @@ export default function Home() {
             </button>
           )}
           {!embedded && <AuthControls />}
+          {!embedded && (
+            <button
+              type="button"
+              className="db-header-settings-btn"
+              onClick={() => openProjectSettings(projectSettingsSummary.hasCompanyLogo || projectSettingsSummary.hasClientLogo ? 'core' : 'branding')}
+              title="Project Details, Company Logo & Client Logo (stamped on Shop Drawings & all exports)"
+              style={{
+                color: '#1e293b',
+                borderColor: projectSettingsSummary.hasBasics && projectSettingsSummary.hasCompanyLogo ? 'rgba(16, 185, 129, 0.4)' : 'rgba(59, 130, 246, 0.3)',
+              }}
+            >
+              {projectMeta.companyLogo ? (
+                <img
+                  src={projectMeta.companyLogo}
+                  alt=""
+                  style={{
+                    height: 16,
+                    maxWidth: 42,
+                    objectFit: 'contain',
+                    borderRadius: 3,
+                    background: projectMeta.companyLogoIsLight ? '#0f172a' : 'transparent',
+                    padding: projectMeta.companyLogoIsLight ? '1px 3px' : 0,
+                  }}
+                />
+              ) : (
+                <span
+                  aria-hidden
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: projectSettingsSummary.hasBasics ? '#10b981' : '#f59e0b',
+                    display: 'inline-block',
+                  }}
+                />
+              )}
+              <span>{projectSettingsSummary.displayLabel ? projectSettingsSummary.displayLabel.slice(0, 22) : 'Project & Logos'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="db-header-settings-btn"
@@ -4962,7 +5040,7 @@ export default function Home() {
           <div style={{ position: 'absolute', top: 12, left: 12, zIndex: 30 }}>
             {!proMode && !proMounting && (
               <>
-                {process.env.NODE_ENV !== 'production' || (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('diag') === '1') ? (
+                {(docked && process.env.NODE_ENV !== 'production') || (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('diag') === '1') ? (
                   <DiagnosticPanel gitCommit={BUILD_GIT_COMMIT} buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? null} />
                 ) : null}
               </>
@@ -5221,6 +5299,7 @@ export default function Home() {
         onClose={() => setRightRail('progress')}
         projectMeta={projectMeta}
         onProjectMetaChange={setProjectMeta}
+        onOpenProjectSettings={openProjectSettings}
         takeoff={standaloneTakeoff}
         boqRows={standaloneBoq}
         onBoqRowChange={(id, patch) => {
@@ -5268,11 +5347,34 @@ export default function Home() {
           extractionProgress={extractionProgress}
           onOpenRenders={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
           onDrawerChange={setActivityOpen}
+          projectBranding={
+            !embedded
+              ? {
+                  projectName: projectMeta.projectName,
+                  companyName: projectMeta.company,
+                  companyLogo: projectMeta.companyLogo,
+                  companyLogoIsLight: projectMeta.companyLogoIsLight,
+                  clientLogo: projectMeta.clientLogo,
+                  hasBasics: projectSettingsSummary.hasBasics,
+                  onOpenBranding: () => {
+                    setProjectSettingsTab('branding');
+                    setProjectSettingsOpen(true);
+                  },
+                }
+              : undefined
+          }
         />
       </div>
       )}
 
       {settingsOpen && <ProviderSettingsPanel onClose={() => setSettingsOpen(false)} />}
+      <ProjectSettingsDrawer
+        isOpen={projectSettingsOpen}
+        initialTab={projectSettingsTab}
+        settings={projectMeta}
+        onSave={(next) => setProjectMeta(next)}
+        onClose={() => setProjectSettingsOpen(false)}
+      />
       {pageChoice && (
         <PageChooser
           fileName={pageChoice.fileName}

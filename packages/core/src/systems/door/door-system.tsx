@@ -7,6 +7,12 @@ import useScene from '../../store/use-scene'
 
 // Invisible material for root mesh — used as selection hitbox only
 const hitboxMaterial = new THREE.MeshBasicMaterial({ visible: false })
+// Sleek anodized dark aluminum material for full-height glass partition doors
+const glassDoorFrameMaterial = new THREE.MeshStandardMaterial({
+  color: '#2b2f36',
+  roughness: 0.35,
+  metalness: 0.65,
+})
 
 export const DoorSystem = () => {
   const dirtyNodes = useScene((state) => state.dirtyNodes)
@@ -87,10 +93,13 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
     hingesSide,
   } = node
 
+  const isAllGlassDoor = segments.length > 0 && segments.every((s) => s.type === 'glass')
+  const frameMat = isAllGlassDoor ? glassDoorFrameMaterial : baseMaterial
+
   // Leaf occupies the full opening (no bottom frame bar — door opens to floor)
   const leafW = width - 2 * frameThickness
   const leafH = height - frameThickness // only top frame
-  const leafDepth = 0.04
+  const leafDepth = isAllGlassDoor ? 0.024 : 0.04
   // Leaf center is shifted down from door center by half the top frame
   const leafCenterY = -frameThickness / 2
 
@@ -98,7 +107,7 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
   // Left post — full height
   addBox(
     mesh,
-    baseMaterial,
+    frameMat,
     frameThickness,
     height,
     frameDepth,
@@ -109,7 +118,7 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
   // Right post — full height
   addBox(
     mesh,
-    baseMaterial,
+    frameMat,
     frameThickness,
     height,
     frameDepth,
@@ -120,7 +129,7 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
   // Head (top bar) — full width
   addBox(
     mesh,
-    baseMaterial,
+    frameMat,
     width,
     frameThickness,
     frameDepth,
@@ -133,7 +142,7 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
   if (threshold) {
     addBox(
       mesh,
-      baseMaterial,
+      frameMat,
       leafW,
       thresholdHeight,
       frameDepth,
@@ -148,16 +157,16 @@ function updateDoorMesh(node: DoorNode, mesh: THREE.Mesh) {
   const cpY = contentPadding[1]
   if (cpY > 0) {
     // Top strip
-    addBox(mesh, baseMaterial, leafW, cpY, leafDepth, 0, leafCenterY + leafH / 2 - cpY / 2, 0)
+    addBox(mesh, frameMat, leafW, cpY, leafDepth, 0, leafCenterY + leafH / 2 - cpY / 2, 0)
     // Bottom strip
-    addBox(mesh, baseMaterial, leafW, cpY, leafDepth, 0, leafCenterY - leafH / 2 + cpY / 2, 0)
+    addBox(mesh, frameMat, leafW, cpY, leafDepth, 0, leafCenterY - leafH / 2 + cpY / 2, 0)
   }
   if (cpX > 0) {
     const innerH = leafH - 2 * cpY
     // Left strip
-    addBox(mesh, baseMaterial, cpX, innerH, leafDepth, -leafW / 2 + cpX / 2, leafCenterY, 0)
+    addBox(mesh, frameMat, cpX, innerH, leafDepth, -leafW / 2 + cpX / 2, leafCenterY, 0)
     // Right strip
-    addBox(mesh, baseMaterial, cpX, innerH, leafDepth, leafW / 2 - cpX / 2, leafCenterY, 0)
+    addBox(mesh, frameMat, cpX, innerH, leafDepth, leafW / 2 - cpX / 2, leafCenterY, 0)
   }
 
   // Content area inside padding

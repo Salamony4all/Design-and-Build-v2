@@ -103,14 +103,15 @@ type AiPlanFurnitureInput = {
 function aiPieceKind(text: string, category = ''): string {
   const t = `${text} ${category}`.toLowerCase();
   const c = category.toLowerCase();
+  if (/\b(phone[- ]?booth|focus[- ]?pod|meeting[- ]?pod)\b/.test(t)) return 'joinery';
   if (/\b(sofas?|settees?|couches?|loveseats?|benches|bench|banquettes?|booths?|chaises?)\b/.test(t)) return 'sofa';
   if (/\b(chairs?|seats?|stools?|armchairs?|poufs?|ottomans?|recliners?)\b/.test(t)) return 'seat';
   if (/\b(side[- ]?table|coffee table|occasional table)\b/.test(t)) return 'side-table';
-  if (/\b(tables?|desks?|workstations?|counters?|reception)\b/.test(t)) return /\b(desks?|workstations?|counters?|reception)\b/.test(t) ? 'desk' : 'table';
+  if (/\b(tables?|desks?|workstations?|cubicles?|counters?|reception)\b/.test(t)) return /\b(desks?|workstations?|cubicles?|counters?|reception)\b/.test(t) ? 'desk' : 'table';
   if (/\b(beds?|bunks?|headboards?)\b/.test(t)) return 'bed';
-  if (/\b(cabinet|credenza|sideboard|shelf|shelving|wardrobe|locker|cupboard|drawer|storage)\b/.test(t)) return 'storage';
+  if (/\b(cabinet|credenza|sideboard|shelf|shelving|rack|wardrobe|locker|cupboard|drawer|filing|archive|storage)\b/.test(t)) return 'storage';
   if (/\b(plant|planter|tree|greenery)\b/.test(t)) return 'plant';
-  if (/\b(screen|display|monitor|television|wall art|artwork)\b/.test(t)) return 'screen';
+  if (/\b(screen|display|monitor|television|whiteboard|wall art|artwork)\b/.test(t)) return 'screen';
   if (/\b(wc|toilets?|basins?|urinals?|showers?|baths?|vanities|sanitary)\b/.test(t)) return 'sanitary';
   if (/\b(equipment|appliance|fridge|refrigerator|oven|printer|copier)\b/.test(t)) return 'equipment';
   if (/\b(joinery|millwork|kiosk|island|built[- ]in)\b/.test(t)) return 'joinery';
@@ -125,9 +126,14 @@ function aiPieceKind(text: string, category = ''): string {
 function aiPieceSubtype(text: string): string | undefined {
   const t = text.toLowerCase().replace(/[_-]+/g, ' ');
   if (/\bretail kiosk\b/.test(t)) return 'retail-kiosk';
+  if (/\bphone booth|focus pod\b/.test(t)) return 'phone-booth';
+  if (/\bmeeting pod|huddle pod\b/.test(t)) return 'meeting-pod';
   if (/\breception (counter|desk)\b/.test(t)) return 'reception-counter';
-  if (/\bbar counter\b/.test(t)) return 'bar-counter';
+  if (/\b(pantry|refreshment|bar) counter\b/.test(t)) return 'bar-counter';
   if (/\bkitchen counter\b/.test(t)) return 'kitchen-counter';
+  if (/\b(l desk|corner desk|corner cubicle)\b/.test(t)) return 'l-desk';
+  if (/\b(workstation|cubicle|desk cluster|bench desk)\b/.test(t)) return 'workstation';
+  if (/\b(executive desk|office desk|desk)\b/.test(t)) return 'desk';
   if (/\b(island|kitchen island)\b/.test(t)) return 'island';
   if (/\bslat screen\b/.test(t)) return 'slat-screen';
   if (/\bbooth\b/.test(t)) return 'booth';
@@ -138,9 +144,9 @@ function aiPieceSubtype(text: string): string | undefined {
   if (/\bshowers?\b/.test(t)) return 'shower';
   if (/\bbathtub|bath tub\b/.test(t)) return 'bathtub';
   if (/\burinal\b/.test(t)) return 'urinal';
-  if (/\b(task|office|operator|staff) chair\b/.test(t)) return 'task-chair';
+  if (/\b(task|office|operator|staff|conference) chair\b/.test(t)) return 'task-chair';
   if (/\b(visitor|guest|cantilever) chair\b/.test(t)) return 'visitor-chair';
-  if (/\b(dining|meeting|conference|cafe) chair\b/.test(t)) return 'dining-chair';
+  if (/\b(dining|meeting|cafe) chair\b/.test(t)) return 'dining-chair';
   if (/\barmchair|lounge chair|recliner\b/.test(t)) return 'armchair';
   if (/\b(bar )?stool\b/.test(t)) return 'stool';
   if (/\bcoffee table\b/.test(t)) return 'coffee-table';
@@ -149,6 +155,7 @@ function aiPieceSubtype(text: string): string | undefined {
   if (/\bside table\b/.test(t)) return 'side-table';
   if (/\b(wardrobe|closet|armoire)\b/.test(t)) return 'wardrobe';
   if (/\bcredenza|sideboard\b/.test(t)) return 'credenza';
+  if (/\bfiling cabinet|pedestal\b/.test(t)) return 'pedestal';
   if (/\b(server|lan) (rack|cabinet)\b|\bserver rack\b/.test(t)) return 'server-rack';
   if (/\b(archive|store|storage) rack\b/.test(t)) return 'storage-rack';
   if (/\b(shelf|shelving|bookcase|rack)\b/.test(t)) return 'shelving';
@@ -330,6 +337,11 @@ const SUBTYPE_LABEL: Record<string, string> = {
   'bedside-table': 'Bedside table',
   pedestal: 'Desk pedestal',
   workstation: 'Workstation bench',
+  'cubicle-pod': 'Acoustic cubicle pod',
+  'cubicle-single': 'Acoustic privacy cubicle',
+  'phone-booth': 'Acoustic phone booth',
+  'meeting-pod': 'Acoustic huddle pod',
+  'boardroom-table': 'Executive boardroom table',
   'ss-worktop': 'Stainless steel worktop',
   'prep-table': 'Stainless steel prep table',
   'cooking-range': 'Cooking range',
@@ -426,6 +438,7 @@ const ownBlobUrls = new Set<string>();
  * made here (and only those), fetch the blob itself.
  */
 function ensureBlobFetch(): void {
+  if (typeof window === 'undefined') return;
   const w = window as unknown as { fetch: typeof fetch; __dbPlanBlobFetch?: boolean };
   if (w.__dbPlanBlobFetch) return;
   w.__dbPlanBlobFetch = true;
@@ -436,6 +449,23 @@ function ensureBlobFetch(): void {
     if (m && ownBlobUrls.has(m[1])) return original(m[1], init);
     return original(input as RequestInfo, init);
   }) as typeof fetch;
+}
+
+/** Registers raw binary GLB bytes as a Pascal-safe managed `blob:` URL. */
+export function registerManagedGlbBlob(bytes: Uint8Array | ArrayBuffer): string {
+  ensureBlobFetch();
+  const part: BlobPart =
+    bytes instanceof Uint8Array
+      ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+      : bytes;
+  const blobUrl = URL.createObjectURL(new Blob([part], { type: 'model/gltf-binary' }));
+  ownBlobUrls.add(blobUrl);
+  return blobUrl;
+}
+
+/** True when `url` is a live managed GLB `blob:` URL from this session. */
+export function isManagedGlbBlob(url: string): boolean {
+  return Boolean(url) && ownBlobUrls.has(url);
 }
 
 function recipeModelUrl(recipe: CustomModelRecipe): Promise<string> {
@@ -755,7 +785,7 @@ async function fillWithFreeModels(f: PlanFurniture): Promise<void> {
   }
 }
 
-/** Rebuild ephemeral blob: GLBs for any ItemNode carrying a saved `geometrySpec` (e.g. after Scene JSON reload). */
+/** Rebuild ephemeral blob: GLBs for any ItemNode carrying a saved `geometrySpec` or `scultaAssembly` (e.g. after Scene JSON reload). */
 export async function rehydratePlanFurnitureModels(): Promise<number> {
   let rebuilt = 0;
   for (const [, hit] of planFurnitureNodes()) {
@@ -772,6 +802,23 @@ export async function rehydratePlanFurnitureModels(): Promise<number> {
       rebuilt++;
     } catch {
       /* skip unrebuildable spec */
+    }
+  }
+  // Also rehydrate any persisted Sculta parametric assemblies (floor items or wall addons)
+  for (const [id, node] of Object.entries(scene().nodes ?? {})) {
+    if (node?.type !== 'item') continue;
+    const asset = (node.asset ?? {}) as Record<string, unknown>;
+    const meta = (node.metadata ?? {}) as Record<string, unknown>;
+    const sculta = meta.scultaAssembly as Record<string, unknown> | undefined;
+    if (!sculta || (typeof sculta.sourceScript !== 'string' && typeof sculta.templateId !== 'string')) continue;
+    const src = typeof asset.src === 'string' ? asset.src : '';
+    if (src.startsWith('blob:') && ownBlobUrls.has(src)) continue;
+    try {
+      const { rehydrateScultaItemNode } = await import('../sculta/compile-sculta-client');
+      const ok = await rehydrateScultaItemNode(id, node);
+      if (ok) rebuilt++;
+    } catch {
+      /* skip unrebuildable sculta node */
     }
   }
   return rebuilt;

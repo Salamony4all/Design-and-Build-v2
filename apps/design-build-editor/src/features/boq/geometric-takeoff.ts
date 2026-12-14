@@ -5,10 +5,34 @@
 
 import { isPilotCommercialExcluded } from '../window-pilot/install-pilot-windows';
 import type { PlanFurniture } from '../furniture/plan-furniture';
+import {
+  analyzeEnclosedFloorGeometry,
+  type DetectedRoom,
+  type EnclosedColumnInput,
+  type EnclosedDoorInput,
+  type EnclosedItemInput,
+  type EnclosedWallInput,
+} from 'design-build-export-services';
 
 export interface GeometricTakeoff {
   netFloorAreaM2: number;
   ceilingAreaM2: number;
+  /** Gross enclosed building footprint (net internal + solid wall footprints), when walls form closed spaces. */
+  grossEnclosedAreaM2?: number;
+  /** Deducted solid wall & column footprint area (m²). */
+  wallFootprintAreaM2?: number;
+  /** Wet-room (WC/washroom/pantry) net internal floor area (m²). */
+  wetFloorAreaM2?: number;
+  /** Dry-room net internal floor area (m²). */
+  dryFloorAreaM2?: number;
+  /** Raw slab polygon / bounding ROI area before net deductions (m²). */
+  slabBoxAreaM2?: number;
+  /** Count of enclosed rooms detected by 2D wall-enclosure analysis. */
+  roomCount?: number;
+  /** How floor/ceiling areas were measured. */
+  measurementMethod?: 'enclosed-rooms' | 'slab-polygon' | 'envelope-fallback';
+  /** Detected enclosed rooms (for audit & shop-drawing room tags). */
+  rooms?: DetectedRoom[];
   solidWallLengthLm: number;
   solidWallGrossAreaM2: number;
   solidWallNetPaintAreaM2: number;
@@ -139,7 +163,29 @@ export function computeSceneGeometricTakeoff(
   let bathtubCount = 0;
   let urinalCount = 0;
 
+  const nodeMap = new Map<string, Record<string, unknown>>();
+  for (const nd of nodes) {
+    if (typeof nd.id === 'string' && nd.id) nodeMap.set(nd.id, nd as unknown as Record<string, unknown>);
+  }
   const wallTypes = new Map<string, { glass: boolean }>();
+  const wallRecords: Array<
+    EnclosedWallInput & {
+      len: number;
+      h: number;
+      isCurved: boolean;
+      isInternalHint: boolean;
+    }
+  > = [];
+  const wallMap = new Map<string, { ax: number; az: number; bx: number; bz: number }>();
+  const rawDoorNodes: Array<{
+    parentId?: string;
+    t?: number;
+    position?: number[];
+    width: number;
+    height: number;
+  }> = [];
+  const columnInputs: EnclosedColumnInput[] = [];
+  const itemInputs: EnclosedItemInput[] = [];
 
   for (const n of nodes) {
     if (n.type === 'slab' && Array.isArray(n.polygon)) {
@@ -168,28 +214,38 @@ export function computeSceneGeometricTakeoff(
       const sagitta = nVal(n.curveOffset, 0);
       const len = arcWallLengthM(chord, sagitta);
       const h = Math.max(2.0, nVal(n.height, 3.0));
+      const thickness = Math.max(0.04, Math.min(1.2, nVal(n.thickness, 0.2)));
       const mat = (n.material && typeof n.material === 'object' ? (n.material as Record<string, unknown>) : null);
       const meta = (n.metadata && typeof n.metadata === 'object' ? (n.metadata as Record<string, unknown>) : {});
       const isGlass = mat?.preset === 'glass' || String(meta.wallClassification || '') === 'GLASS_PARTITION';
       const isCurved = Math.abs(sagitta) > 1e-4;
       const isInternal = /internal|partition|completion/i.test(String(meta.wallClassification || n.name || ''));
+      const wid = String(n.id || `w_${wallsTotalCount + 1}`);
 
       wallsTotalCount++;
-      wallTypes.set(String(n.id || ''), { glass: isGlass });
+      wallTypes.set(wid, { glass: isGlass });
+      wallMap.set(wid, { ax, az, bx, bz });
+      wallRecords.push({
+        id: wid,
+        ax,
+        az,
+        bx,
+        bz,
+        thickness,
+        sagitta,
+        glass: isGlass,
+        len,
+        h,
+        isCurved,
+        isInternalHint: isInternal,
+      });
 
       if (isGlass) {
         glassPartitionLengthLm += len;
         glassPartitionAreaM2 += len * h;
       } else {
         solidWallLengthLm += len;
-        // Internal partitions expose both faces; perimeter walls expose interior face (~1.65x average)
-        const faceMult = isInternal ? 2 : 1.5;
-        const area = len * h * faceMult;
-        solidWallGrossAreaM2 += area;
-        if (isCurved) {
-          curvedSolidWallLengthLm += len;
-          curvedSolidWallAreaM2 += area;
-        }
+        if (isCurved) curvedSolidWallLengthLm += len;
       }
       continue;
     }
@@ -199,12 +255,26 @@ export function computeSceneGeometricTakeoff(
       const w = Math.max(0.6, nVal(n.width ?? (Array.isArray(n.size) ? n.size[0] : undefined) ?? meta.widthM, 0.9));
       const h = Math.max(1.8, nVal(n.height ?? (Array.isArray(n.size) ? n.size[1] : undefined), 2.1));
       const dType = String(n.doorType ?? meta.doorType ?? '');
+      const segs = Array.isArray(n.segments) ? (n.segments as { type?: unknown }[]) : [];
+      const allGlassSegs = segs.length > 0 && segs.every((s) => s?.type === 'glass');
+      const hostId = typeof n.parentId === 'string' ? n.parentId : typeof n.wallId === 'string' ? n.wallId : undefined;
+      const hostWallNode = hostId ? nodeMap.get(hostId) : undefined;
+      const hostMat = hostWallNode?.material && typeof hostWallNode.material === 'object' ? (hostWallNode.material as Record<string, unknown>) : null;
+      const hostMeta = hostWallNode?.metadata && typeof hostWallNode.metadata === 'object' ? (hostWallNode.metadata as Record<string, unknown>) : {};
+      const hostIsGlass = hostMat?.preset === 'glass' || String(hostMeta.wallClassification || '') === 'GLASS_PARTITION' || hostMeta.glass === true;
       doorsTotal++;
       doorsWidthLm += w;
       doorsAreaM2 += w * h;
-      if (/pod|glass/i.test(dType) || meta.glazed === true) doorsPodGlass++;
+      if (/pod|glass/i.test(dType) || meta.glazed === true || meta.hostedOnGlassPartition === true || allGlassSegs || hostIsGlass) doorsPodGlass++;
       else if (w >= 1.35 || /double/i.test(dType)) doorsDouble++;
       else doorsSingle++;
+      rawDoorNodes.push({
+        parentId: typeof n.parentId === 'string' ? n.parentId : undefined,
+        t: typeof n.t === 'number' ? n.t : undefined,
+        position: Array.isArray(n.position) ? (n.position as number[]) : undefined,
+        width: w,
+        height: h,
+      });
       continue;
     }
 
@@ -220,21 +290,119 @@ export function computeSceneGeometricTakeoff(
 
     if (n.type === 'column') {
       columnsCount++;
+      const pos = Array.isArray(n.position) ? n.position : null;
+      const sz = Array.isArray(n.size) ? n.size : null;
+      if (pos && pos.length >= 3) {
+        columnInputs.push({
+          cx: nVal(pos[0]),
+          cz: nVal(pos[2]),
+          w: Math.max(0.15, nVal(sz?.[0], 0.4)),
+          d: Math.max(0.15, nVal(sz?.[2] ?? sz?.[0], 0.4)),
+        });
+      }
     }
   }
 
-  // Fallback floor area from wall bounding envelope if no explicit SlabNode exists
-  let netFloorAreaM2 = slabAreaM2;
-  if (!(netFloorAreaM2 > 1) && Number.isFinite(minX) && maxX > minX && maxZ > minZ) {
-    netFloorAreaM2 = (maxX - minX) * (maxZ - minZ) * 0.85;
+  // Resolve door world coordinates so exterior flood-fill bridges doorways even on split walls
+  const doorInputs: EnclosedDoorInput[] = [];
+  for (const d of rawDoorNodes) {
+    const host = d.parentId ? wallMap.get(d.parentId) : undefined;
+    if (host) {
+      const dx = host.bx - host.ax;
+      const dz = host.bz - host.az;
+      const wLen = Math.hypot(dx, dz);
+      if (wLen > 0.05) {
+        let frac = 0.5;
+        if (typeof d.t === 'number' && Number.isFinite(d.t)) {
+          frac = Math.max(0, Math.min(1, d.t));
+        } else if (d.position && Number.isFinite(Number(d.position[0]))) {
+          frac = Math.max(0, Math.min(1, Number(d.position[0]) / wLen));
+        }
+        doorInputs.push({
+          cx: host.ax + dx * frac,
+          cz: host.az + dz * frac,
+          angleRad: Math.atan2(dz, dx),
+          width: d.width,
+        });
+      }
+    }
   }
 
-  // Deduct door and window areas from paintable solid wall area
-  const solidWallNetPaintAreaM2 = Math.max(0, solidWallGrossAreaM2 - doorsAreaM2 * 1.5 - windowsAreaM2);
-  const skirtingLengthLm = Math.max(0, solidWallLengthLm * 1.4 - doorsWidthLm * 2);
+  // Collect item positions for wet/dry room classification
+  const itemNodes = nodes.filter((n) => n.type === 'item' && (n.metadata as Record<string, unknown> | undefined)?.source === 'plan-furniture');
+  for (const item of itemNodes) {
+    const pos = Array.isArray(item.position) ? item.position : null;
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+    if (pos && pos.length >= 3 && Number.isFinite(Number(pos[0])) && Number.isFinite(Number(pos[2]))) {
+      itemInputs.push({
+        x: Number(pos[0]),
+        z: Number(pos[2]),
+        kind: String(meta.kind || 'unknown'),
+        subtype: typeof meta.subtype === 'string' ? meta.subtype : undefined,
+      });
+    }
+  }
+
+  // Run true 2D enclosed-room analysis over the finalized 3D wall graph
+  const enclosed = analyzeEnclosedFloorGeometry({
+    walls: wallRecords,
+    doors: doorInputs,
+    columns: columnInputs,
+    items: itemInputs,
+  });
+
+  // Floor & ceiling area: prefer true enclosed net internal area (excluding exterior
+  // courtyards/H-shape recesses AND solid wall/column footprints) whenever walls form
+  // valid closed spaces. Fall back cleanly to explicit slab polygon or wall envelope for
+  // open/partial test scenes without enclosed walls.
+  let netFloorAreaM2 = slabAreaM2;
+  let measurementMethod: GeometricTakeoff['measurementMethod'] = slabAreaM2 > 1 ? 'slab-polygon' : 'envelope-fallback';
+  if (enclosed.hasEnclosedSpace) {
+    netFloorAreaM2 = enclosed.netInternalFloorAreaM2;
+    measurementMethod = 'enclosed-rooms';
+  } else if (!(netFloorAreaM2 > 1) && Number.isFinite(minX) && maxX > minX && maxZ > minZ) {
+    netFloorAreaM2 = (maxX - minX) * (maxZ - minZ) * 0.85;
+    measurementMethod = 'envelope-fallback';
+  }
+
+  // Compute exact interior-face wall paint & skirting when enclosed room geometry is known
+  let rawSkirtingLm = 0;
+  for (const w of wallRecords) {
+    if (w.glass) continue;
+    let faceMult: number;
+    if (enclosed.hasEnclosedSpace) {
+      const detectedFaces = enclosed.wallInteriorFaces.get(w.id);
+      faceMult = detectedFaces !== undefined ? detectedFaces : w.isInternalHint ? 2 : 1;
+    } else {
+      faceMult = w.isInternalHint ? 2 : 1.5;
+    }
+    const area = w.len * w.h * faceMult;
+    solidWallGrossAreaM2 += area;
+    if (w.isCurved) curvedSolidWallAreaM2 += area;
+    rawSkirtingLm += w.len * faceMult;
+  }
+
+  // Deduct door and window areas accurately per host wall face count
+  let doorPaintDeduction = 0;
+  let doorSkirtDeduction = 0;
+  if (enclosed.hasEnclosedSpace) {
+    for (const d of rawDoorNodes) {
+      const faces = d.parentId ? (enclosed.wallInteriorFaces.get(d.parentId) ?? 2) : 2;
+      const mult = faces === 0 ? 1 : faces;
+      doorPaintDeduction += d.width * d.height * mult;
+      doorSkirtDeduction += d.width * mult;
+    }
+  } else {
+    doorPaintDeduction = doorsAreaM2 * 1.5;
+    doorSkirtDeduction = doorsWidthLm * 2;
+  }
+
+  const solidWallNetPaintAreaM2 = Math.max(0, solidWallGrossAreaM2 - doorPaintDeduction - windowsAreaM2);
+  const skirtingLengthLm = enclosed.hasEnclosedSpace
+    ? Math.max(0, rawSkirtingLm - doorSkirtDeduction)
+    : Math.max(0, solidWallLengthLm * 1.4 - doorsWidthLm * 2);
 
   // Furniture groups from installed items or extracted PlanFurniture
-  const itemNodes = nodes.filter((n) => n.type === 'item' && (n.metadata as Record<string, unknown> | undefined)?.source === 'plan-furniture');
   const groups = new Map<string, GeometricTakeoff['furnitureGroups'][number]>();
 
   const registerPiece = (
@@ -299,6 +467,18 @@ export function computeSceneGeometricTakeoff(
   return {
     netFloorAreaM2: r2(netFloorAreaM2),
     ceilingAreaM2: r2(netFloorAreaM2),
+    ...(enclosed.hasEnclosedSpace
+      ? {
+          grossEnclosedAreaM2: r2(enclosed.grossEnclosedAreaM2),
+          wallFootprintAreaM2: r2(enclosed.wallFootprintAreaM2),
+          wetFloorAreaM2: r2(enclosed.wetFloorAreaM2),
+          dryFloorAreaM2: r2(enclosed.dryFloorAreaM2),
+          roomCount: enclosed.rooms.length,
+          rooms: enclosed.rooms,
+        }
+      : {}),
+    ...(slabAreaM2 > 0 ? { slabBoxAreaM2: r2(slabAreaM2) } : {}),
+    measurementMethod,
     solidWallLengthLm: r2(solidWallLengthLm),
     solidWallGrossAreaM2: r2(solidWallGrossAreaM2),
     solidWallNetPaintAreaM2: r2(solidWallNetPaintAreaM2),
@@ -726,15 +906,19 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     [{ role: 'HSE / Sign-Off', code: 'CAR + HSE', name: 'Approved Compliance Pack', hex: '#475569' }],
     'GCC Contract Standard',
   );
+  const floorBasis =
+    takeoff.measurementMethod === 'enclosed-rooms' && takeoff.grossEnclosedAreaM2
+      ? `Net internal ${takeoff.netFloorAreaM2} m² across ${takeoff.roomCount ?? 1} enclosed spaces (gross ${takeoff.grossEnclosedAreaM2} m² less ${takeoff.wallFootprintAreaM2 ?? 0} m² wall footprint; excl. exterior recesses)`
+      : `3D slab area ${takeoff.netFloorAreaM2} m²`;
   addFitout(
     'FL-POR-01',
     'Commercial Porcelain / Carpet Floor Finish',
     'Floor Finishes',
-    'Supply and installation of RAK Ceramics 600x600mm porcelain / Interface carpet tile floor finish over Mapei cementitious self-leveling screed across measured 3D slab area.',
+    'Supply and installation of RAK Ceramics 600x600mm porcelain / Interface carpet tile floor finish over Mapei cementitious self-leveling screed across measured net internal floor area.',
     takeoff.netFloorAreaM2,
     'Sqm',
     18,
-    `3D slab area ${takeoff.netFloorAreaM2} m²`,
+    floorBasis,
     [
       { role: 'Field Tile / Carpet', code: 'RAK Atlas Warm', name: 'Warm Limestone Matt', hex: '#D8CFC2' },
       { role: 'Grout / Trim', code: 'RAL 7035', name: 'Light Grey Epox', hex: '#CBD0D3' },
@@ -749,7 +933,9 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.ceilingAreaM2,
     'Sqm',
     14,
-    `Reflected ceiling ${takeoff.ceilingAreaM2} m²`,
+    takeoff.measurementMethod === 'enclosed-rooms'
+      ? `Net reflected ceiling ${takeoff.ceilingAreaM2} m² across ${takeoff.roomCount ?? 1} enclosed spaces`
+      : `Reflected ceiling ${takeoff.ceilingAreaM2} m²`,
     [{ role: 'Ceiling Board', code: 'Knauf GKB 12.5', name: 'Matte Pure White', hex: '#F5F5F3' }],
     'Knauf',
   );
@@ -761,7 +947,9 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     takeoff.solidWallNetPaintAreaM2,
     'Sqm',
     5.5,
-    `${takeoff.solidWallLengthLm} lm of solid walls, less openings`,
+    takeoff.measurementMethod === 'enclosed-rooms'
+      ? `${takeoff.solidWallLengthLm} lm solid walls measured per interior face (1× perimeter, 2× partitions), less openings`
+      : `${takeoff.solidWallLengthLm} lm of solid walls, less openings`,
     [{ role: 'Wall Paint', code: 'Jotun 9918', name: 'Classic White Matt', hex: '#F2F1EC' }],
     'Jotun',
   );

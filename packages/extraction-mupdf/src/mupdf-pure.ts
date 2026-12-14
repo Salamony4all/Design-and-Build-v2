@@ -22,6 +22,11 @@ import { estimateScale, textsFromStructuredTextJson } from './scale-detection';
 import { detectWallsGeneral, type WallRaster } from './wall-general';
 import { detectGlassPartitions, type GlassSource } from './glass-partitions';
 import {
+  extractOcgGlazingSegments,
+  filterVectorsForStructuralExtraction,
+  tagWallsFromOcgGlazing,
+} from './cad-layer-filter';
+import {
   collectPageVectors,
   type Bounds,
   type MuVector,
@@ -198,6 +203,13 @@ export interface MuPdfPureResult {
   wallEngineNote?: string;
   /** glass partitions: walls marked glass, glass walls added, and the key styles used */
   glass?: { marked: number; added: number; styles: string[]; note?: string };
+  /** PDF OCG layer filtering summary (layered AutoCAD/Revit PDFs) */
+  ocgLayerFilter?: {
+    filteredLayers: string[];
+    glazingLayers: string[];
+    filteredVectorCount: number;
+    ocgGlazingMarked: number;
+  };
   review: PurePhysicalWall[];
   rejected: PurePhysicalWall[];
   floatingAccepted: PurePhysicalWall[];
@@ -1443,7 +1455,7 @@ function derivePureScaleMmPerPt(
   return { mmPerPt: 1, source: 'fallback' };
 }
 
-export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block' | 'ai-assisted';
+export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block' | 'ai-assisted' | 'cad-exact';
 
 /**
  * Final scale. The legacy rule above (largest number on the sheet / building width)
@@ -1459,7 +1471,13 @@ function resolveScale(
   pageBounds: Bounds,
   legacy: { mmPerPt: number; source: 'dim-text' | 'fallback' },
   aiScaleHintMmPerPt?: number,
+  exactCadScaleMmPerPt?: number,
 ): { mmPerPt: number; source: PureScaleSource } {
+  // Authoritative CAD viewport/model plot scale from native DWG/DXF import (exact math,
+  // unaffected when CAD plotters stroke SHX fonts without a PDF text layer).
+  if (Number.isFinite(exactCadScaleMmPerPt) && exactCadScaleMmPerPt! >= 0.2 && exactCadScaleMmPerPt! <= 5000) {
+    return { mmPerPt: exactCadScaleMmPerPt!, source: 'cad-exact' };
+  }
   try {
     const json = (page.toStructuredText('preserve-whitespace') as unknown as { asJSON: () => string }).asJSON();
     const est = estimateScale(
@@ -1493,6 +1511,7 @@ export function extractPureWallResult(
   cfg?: PureWallConfig,
   captureLineage?: false,
   aiScaleHintMmPerPt?: number,
+  exactCadScaleMmPerPt?: number,
 ): MuPdfPureResult;
 
 export function extractPureWallResult(
@@ -1502,6 +1521,7 @@ export function extractPureWallResult(
   cfg: PureWallConfig | undefined,
   captureLineage: true,
   aiScaleHintMmPerPt?: number,
+  exactCadScaleMmPerPt?: number,
 ): MuPdfLineageAuditResult;
 
 export function extractPureWallResult(
@@ -1511,6 +1531,7 @@ export function extractPureWallResult(
   cfg: PureWallConfig = PURE_DEFAULTS,
   captureLineage = false,
   aiScaleHintMmPerPt?: number,
+  exactCadScaleMmPerPt?: number,
 ): MuPdfPureResult | MuPdfLineageAuditResult {
   const t0 = Date.now();
   const doc = mupdf.Document.openDocument(data as any, 'application/pdf');
@@ -1520,7 +1541,8 @@ export function extractPureWallResult(
   const pageBoundsMupdf: Bounds = [pbRaw[0] ?? 0, pbRaw[1] ?? 0, pbRaw[2] ?? 0, pbRaw[3] ?? 0];
   const tVc0 = Date.now();
   const collected = collectPageVectors(page, captureLineage, pageNumber);
-  const vectors = collected.vectors;
+  const layerFilter = filterVectorsForStructuralExtraction(collected.vectors);
+  const vectors = layerFilter.vectors;
   const tVc = Date.now() - tVc0;
   const tSub = 0; // subpath normalization is done inside collectPageVectors
   const tRoi0 = Date.now();
@@ -1923,6 +1945,7 @@ export function extractPureWallResult(
     pageBoundsMupdf,
     derivePureScaleMmPerPt(page, roiMupdf),
     aiScaleHintMmPerPt,
+    exactCadScaleMmPerPt,
   );
   const pureResult: MuPdfPureResult = {
     pageBoundsMupdf,
@@ -1966,6 +1989,30 @@ export function extractPureWallResult(
   };
   applyGeneralWallsIfNeeded(pureResult, page, vectors);
   applyGlassPartitions(pureResult, page, vectors);
+  const ocgGlazingMarked =
+    layerFilter.glazingLayers.length > 0
+      ? tagWallsFromOcgGlazing(
+          pureResult.accepted,
+          extractOcgGlazingSegments(vectors, layerFilter.glazingLayers),
+          pureResult.scaleMmPerPt,
+        )
+      : 0;
+  if (layerFilter.filteredLayers.length > 0 || layerFilter.glazingLayers.length > 0) {
+    pureResult.ocgLayerFilter = {
+      filteredLayers: layerFilter.filteredLayers,
+      glazingLayers: layerFilter.glazingLayers,
+      filteredVectorCount: layerFilter.filteredVectorCount,
+      ocgGlazingMarked,
+    };
+    if (ocgGlazingMarked > 0) {
+      pureResult.glass = {
+        marked: (pureResult.glass?.marked ?? 0) + ocgGlazingMarked,
+        added: pureResult.glass?.added ?? 0,
+        styles: pureResult.glass?.styles ?? [],
+        ...(pureResult.glass?.note ? { note: pureResult.glass.note } : {}),
+      };
+    }
+  }
 
   if (captureLineage) {
     return {

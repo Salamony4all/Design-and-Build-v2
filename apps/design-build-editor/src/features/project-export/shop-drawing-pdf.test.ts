@@ -5,6 +5,12 @@ import {
   hatchSegmentsForLoop,
   renderShopDrawingsVectorPdfBlob,
 } from './shop-drawing-pdf';
+import {
+  buildSettingsExportPayload,
+  createDefaultProjectSettings,
+  importSettingsFromJson,
+  mergeBoqFlowSettings,
+} from '../project-settings/project-settings-store';
 
 const WALL = (id: string, x1: number, y1: number, x2: number, y2: number) => ({
   id,
@@ -127,6 +133,93 @@ describe('built-in PDF plotter', () => {
     const text = await pdfText(FOUR_WALLS);
     expect(text).toContain('%PDF-1.3');
     expect((text.match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('stamps right-hand architectural side title block with Company Logo, Client Logo & BOQ v2 metadata', async () => {
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNQTX6tmvyaQVDJQlDJAgAfkAO9WxezRQAAAABJRU5ErkJggg==';
+    const doc = buildShopDrawingDocument(FOUR_WALLS, {
+      projectMeta: {
+        projectName: 'Muscat VIP FBO Lounge',
+        projectNumber: 'PRJ-2026-FBO-01',
+        clientName: 'Oman Airports Management',
+        company: 'Alshaya Enterprises LLC',
+        companyWebsite: 'www.alshayaenterprises.com',
+        contractor: 'Alshaya Contracting LLC',
+        consultant: 'AECOM Middle East',
+        locationZone: 'Muscat Intl Airport — Level 2',
+        projectManager: 'Eng. Mohamed Zain',
+        siteEngineer: 'Eng. Ahmed Al-Rashid',
+        originatorName: 'Sarah Mansour',
+        clientRepName: 'Khalid Al-Harthy',
+        issueStatus: 'FOR CONSTRUCTION',
+        revision: 'Rev 02',
+        date: '2026-12-14',
+        companyLogo: tinyPng,
+        clientLogo: tinyPng,
+        accentColor: '#1D4ED8',
+      },
+    });
+    const blob = renderShopDrawingsVectorPdfBlob(doc);
+    const text = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+    for (const needle of [
+      'DESIGN & BUILD / PREPARED BY',
+      'CLIENT / EMPLOYER',
+      'PRJ-2026-FBO-01',
+      'Alshaya Enterprises LLC',
+      'Oman Airports Management',
+      'Eng. Mohamed Zain',
+      'FOR CONSTRUCTION',
+      'REVISION DESCRIPTION',
+      'DRAWING NUMBER',
+      'Rev 02',
+    ]) {
+      expect(text).toContain(needle);
+    }
+    // Embedded raster XObjects for Company Logo + Client Logo
+    expect(text).toContain('/Subtype /Image');
+  });
+});
+
+describe('Project Settings store BOQ v2 import/export parity', () => {
+  it('merges BOQ v2 project + brand payloads and round-trips JSON export/import cleanly', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const merged = mergeBoqFlowSettings(createDefaultProjectSettings(), {
+      brand: {
+        company: 'Alshaya Enterprises LLC',
+        website: 'www.alshayaenterprises.com',
+        logo: png,
+        logoWhite: png,
+        logoIsLight: false,
+        accentColor: '#1E40AF',
+      },
+      project: {
+        projectName: 'VIP Airport Lounge',
+        projectNumber: 'PRJ-99',
+        clientName: 'Oman Airports',
+        clientLogo: png,
+        locationZone: 'Muscat Terminal 1',
+        contractor: 'Alshaya Contracting',
+        consultant: 'AECOM',
+        includeConsultant: false,
+        masReference: 'MAS-009',
+        revision: 'Rev 03',
+      },
+    });
+    expect(merged.company).toBe('Alshaya Enterprises LLC');
+    expect(merged.companyLogo).toBe(png);
+    expect(merged.clientLogo).toBe(png);
+    expect(merged.includeConsultant).toBe(false);
+    expect(merged.masReference).toBe('MAS-009');
+    expect(merged.syncedFromBoqFlowAt).toBeTruthy();
+
+    const json = buildSettingsExportPayload(merged);
+    const reimported = importSettingsFromJson(json, createDefaultProjectSettings());
+    expect(reimported.projectName).toBe('VIP Airport Lounge');
+    expect(reimported.projectNumber).toBe('PRJ-99');
+    expect(reimported.companyLogo).toBe(png);
+    expect(reimported.clientLogo).toBe(png);
+    expect(reimported.includeConsultant).toBe(false);
+    expect(reimported.revision).toBe('Rev 03');
   });
 });
 

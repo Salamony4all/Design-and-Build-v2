@@ -34,6 +34,24 @@ export function DoorPanel() {
   const node = useScene((s) =>
     selectedId ? (s.nodes[selectedId as AnyNode['id']] as DoorNode | undefined) : undefined,
   )
+  const hostWall = useScene((s) => {
+    const d = selectedId ? (s.nodes[selectedId as AnyNode['id']] as DoorNode | undefined) : undefined
+    const wid = d?.parentId ?? d?.wallId
+    return wid ? (s.nodes[wid as AnyNode['id']] as Record<string, unknown> | undefined) : undefined
+  })
+  const hostIsGlass = (() => {
+    if (!hostWall) return false
+    if (hostWall.glass === true || hostWall.materialPreset === 'glass') return true
+    const mat = hostWall.material as { preset?: unknown; type?: unknown } | undefined
+    if (mat?.preset === 'glass' || mat?.type === 'glass') return true
+    const meta = hostWall.metadata as Record<string, unknown> | undefined
+    if (!meta) return false
+    if (meta.glass === true) return true
+    const cls = String(meta.wallClassification ?? '').toUpperCase()
+    if (cls === 'GLASS_PARTITION' || cls === 'POD_GLAZING') return true
+    const manual = meta.manualWallTreatment as { surfaceMode?: unknown } | undefined
+    return manual?.surfaceMode === 'clear-glass' || manual?.surfaceMode === 'fluted-glass'
+  })()
 
   const handleUpdate = useCallback(
     (updates: Partial<DoorNode>) => {
@@ -169,9 +187,22 @@ export function DoorPanel() {
 
   const handleApplyPreset = useCallback(
     (data: Record<string, unknown>) => {
+      if (hostIsGlass) {
+        const rawSegs = Array.isArray(data.segments) ? (data.segments as DoorNode['segments']) : []
+        const glassSegs = (rawSegs.length ? rawSegs : [{ type: 'glass' as const, heightRatio: 1, columnRatios: [1], dividerThickness: 0.03, panelDepth: 0.01, panelInset: 0.04 }]).map((s) => ({
+          ...s,
+          type: 'glass' as const,
+        }))
+        handleUpdate({
+          ...(data as Partial<DoorNode>),
+          segments: glassSegs,
+          threshold: false,
+        })
+        return
+      }
       handleUpdate(data as Partial<DoorNode>)
     },
-    [handleUpdate],
+    [handleUpdate, hostIsGlass],
   )
 
   if (!(node && node.type === 'door' && selectedId)) return null
@@ -419,6 +450,11 @@ export function DoorPanel() {
       </PanelSection>
 
       <PanelSection title="Segments">
+        {hostIsGlass && (
+          <div className="mb-2 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-300">
+            Hosted on glass partition — solid/wooden panels disabled; full glass leaf enforced.
+          </div>
+        )}
         {node.segments.map((seg, i) => {
           const numCols = seg.columnRatios.length
           const colSum = seg.columnRatios.reduce((a, b) => a + b, 0)
@@ -431,15 +467,20 @@ export function DoorPanel() {
 
               <SegmentedControl
                 onChange={(t) => {
-                  const updated = node.segments.map((s, idx) => (idx === i ? { ...s, type: t } : s))
+                  const safeType = hostIsGlass ? 'glass' : t
+                  const updated = node.segments.map((s, idx) => (idx === i ? { ...s, type: safeType } : s))
                   handleUpdate({ segments: updated })
                 }}
-                options={[
-                  { label: 'Panel', value: 'panel' },
-                  { label: 'Glass', value: 'glass' },
-                  { label: 'Empty', value: 'empty' },
-                ]}
-                value={seg.type}
+                options={
+                  hostIsGlass
+                    ? [{ label: 'Glass', value: 'glass' }]
+                    : [
+                        { label: 'Panel', value: 'panel' },
+                        { label: 'Glass', value: 'glass' },
+                        { label: 'Empty', value: 'empty' },
+                      ]
+                }
+                value={hostIsGlass ? 'glass' : seg.type}
               />
 
               <SliderControl
@@ -547,7 +588,7 @@ export function DoorPanel() {
               const updated = [
                 ...node.segments,
                 {
-                  type: 'panel' as const,
+                  type: (hostIsGlass ? 'glass' : 'panel') as 'glass' | 'panel',
                   heightRatio: 1,
                   columnRatios: [1],
                   dividerThickness: 0.03,

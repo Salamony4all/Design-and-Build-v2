@@ -123,6 +123,47 @@ describe('parent messages', () => {
     expect(getEphemeralEmbedSync()?.token).toBe('jwt-abc');
     setEphemeralEmbedSync(null);
   });
+  it('parses project-settings-sync with company/client logos and drops malicious logo URIs', () => {
+    const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const synced = parseParentMessage(msg('project-settings-sync', {
+      brand: {
+        company: 'Alshaya Enterprises LLC',
+        website: 'www.alshayaenterprises.com',
+        logo: validPng,
+        logoWhite: validPng,
+        logoIsLight: false,
+        accentColor: '#1D4ED8',
+      },
+      project: {
+        projectName: 'Muscat VIP FBO Lounge',
+        projectNumber: 'PRJ-2026-FBO-01',
+        clientName: 'Oman Airports',
+        clientLogo: validPng,
+        locationZone: 'Muscat Intl Airport — VIP Terminal',
+        contractor: 'Alshaya Contracting',
+        consultant: 'AECOM Middle East',
+        includeContractor: true,
+        includeConsultant: false,
+        revision: 'Rev 02',
+      },
+    }));
+    expect(synced?.type).toBe('project-settings-sync');
+    if (synced?.type !== 'project-settings-sync') return;
+    expect(synced.brand?.company).toBe('Alshaya Enterprises LLC');
+    expect(synced.brand?.logo).toBe(validPng);
+    expect(synced.brand?.accentColor).toBe('#1D4ED8');
+    expect(synced.project?.projectName).toBe('Muscat VIP FBO Lounge');
+    expect(synced.project?.projectNumber).toBe('PRJ-2026-FBO-01');
+    expect(synced.project?.clientLogo).toBe(validPng);
+    expect(synced.project?.includeConsultant).toBe(false);
+
+    // Malicious script URI and invalid hex color are rejected/stripped
+    const bad = parseParentMessage(msg('project-settings-sync', {
+      brand: { logo: 'javascript:alert(1)', accentColor: 'red' },
+      project: { clientLogo: 'data:text/html;base64,PHNjcmlwdD4=' },
+    }));
+    expect(bad).toBeNull();
+  });
 });
 
 describe('scene counts', () => {

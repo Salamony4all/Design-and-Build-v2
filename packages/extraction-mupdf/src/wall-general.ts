@@ -493,13 +493,13 @@ export function detectWallsGeneral(
   // tightly cropped plan has its outer walls at the sheet edges too, but they are joined
   // to walls that carry doors; a frame never is.
   const excluded = new Set<number>();
+  let sheetX0 = Infinity, sheetY0 = Infinity, sheetX1 = -Infinity, sheetY1 = -Infinity;
   {
-    let X0 = Infinity, Y0 = Infinity, X1 = -Infinity, Y1 = -Infinity;
     for (const sg of segs) {
-      X0 = Math.min(X0, sg.a.x, sg.b.x); X1 = Math.max(X1, sg.a.x, sg.b.x);
-      Y0 = Math.min(Y0, sg.a.y, sg.b.y); Y1 = Math.max(Y1, sg.a.y, sg.b.y);
+      sheetX0 = Math.min(sheetX0, sg.a.x, sg.b.x); sheetX1 = Math.max(sheetX1, sg.a.x, sg.b.x);
+      sheetY0 = Math.min(sheetY0, sg.a.y, sg.b.y); sheetY1 = Math.max(sheetY1, sg.a.y, sg.b.y);
     }
-    const W = X1 - X0, H = Y1 - Y0;
+    const W = sheetX1 - sheetX0, H = sheetY1 - sheetY0;
     const sides = new Map<number, string>();
     cand.forEach((st, i) => {
       const horiz = Math.min(st.dir, 180 - st.dir) <= 2, vert = Math.abs(st.dir - 90) <= 2;
@@ -507,7 +507,7 @@ export function detectWallsGeneral(
       if (len(st) < 0.75 * (horiz ? W : H)) return;
       const mid = horiz ? (st.a.y + st.b.y) / 2 : (st.a.x + st.b.x) / 2;
       const m = 0.03 * (horiz ? H : W);
-      const side = horiz ? (mid - Y0 <= m ? 'top' : Y1 - mid <= m ? 'bottom' : '') : (mid - X0 <= m ? 'left' : X1 - mid <= m ? 'right' : '');
+      const side = horiz ? (mid - sheetY0 <= m ? 'top' : sheetY1 - mid <= m ? 'bottom' : '') : (mid - sheetX0 <= m ? 'left' : sheetX1 - mid <= m ? 'right' : '');
       if (side) sides.set(i, side);
     });
     if (new Set(sides.values()).size >= 3) {
@@ -638,12 +638,48 @@ export function detectWallsGeneral(
     biggest = Math.max(biggest, L);
   }
   const keep: Strip[] = [];
+  const sheetW = Math.max(1, sheetX1 - sheetX0);
+  const sheetH = Math.max(1, sheetY1 - sheetY0);
+  let detachedTitleBlockComps = 0;
   for (const [r, ids] of comps) {
     const L = compLen.get(r)!;
     if (!(L >= 0.12 * biggest || L * S >= 15000)) continue;
     if (ids.length < 3 || new Set(ids.map((i) => cand[i]!.dir)).size < 2) continue;
+    // Detached title-block / right-hand notes-rail / legend-box filter:
+    // A secondary strictly orthogonal frame (< 65% of main building length) confined to a
+    // narrow peripheral edge strip (right rail, bottom title block, or edge legend) that
+    // carries zero doors is a detached sheet block, never part of the building walls.
+    if (L < 0.65 * biggest && Number.isFinite(sheetX0) && sheetW > 10 && sheetH > 10) {
+      const allOrtho = ids.every((i) => {
+        const d = cand[i]!.dir;
+        return Math.min(d, 180 - d) <= 2 || Math.abs(d - 90) <= 2;
+      });
+      if (allOrtho) {
+        let cx0 = Infinity, cy0 = Infinity, cx1 = -Infinity, cy1 = -Infinity;
+        for (const i of ids) {
+          const st = cand[i]!;
+          cx0 = Math.min(cx0, st.a.x, st.b.x); cx1 = Math.max(cx1, st.a.x, st.b.x);
+          cy0 = Math.min(cy0, st.a.y, st.b.y); cy1 = Math.max(cy1, st.a.y, st.b.y);
+        }
+        const inEdgeBand =
+          cx1 <= sheetX0 + 0.18 * sheetW ||
+          cx0 >= sheetX1 - 0.18 * sheetW ||
+          cy1 <= sheetY0 + 0.16 * sheetH ||
+          cy0 >= sheetY1 - 0.16 * sheetH;
+        if (inEdgeBand) {
+          const hasDoor = ids.some((i) =>
+            doorOpenings.some((op) => endNear(op.a, cand[i]!, jambPad(cand[i]!)) || endNear(op.b, cand[i]!, jambPad(cand[i]!))),
+          );
+          if (!hasDoor) {
+            detachedTitleBlockComps++;
+            continue;
+          }
+        }
+      }
+    }
     for (const i of ids) keep.push(cand[i]!);
   }
+  if (diag && detachedTitleBlockComps > 0) diag.detachedTitleBlockComps = detachedTitleBlockComps;
 
   if (diag && diag.wantStrips) {
     const keptSet = new Set(keep);

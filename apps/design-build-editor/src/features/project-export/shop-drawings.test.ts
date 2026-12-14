@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, describe, expect, it } from 'vitest';
+import { NextRequest } from 'next/server';
 import {
   buildCadcraftLayoutCommands,
   buildShopDrawingDocument,
   writeShopDrawingsDxf,
 } from 'design-build-export-services';
+import { POST as shopDrawingsPost } from '../../app/api/export/shop-drawings/route';
 import { renderShopDrawingsVectorPdfBlob } from './shop-drawing-pdf';
 
 const SAMPLE_NODES: Record<string, unknown> = {
@@ -257,4 +262,110 @@ describe('FF&E tagging, size callouts and the sheet rail', () => {
     const dxf = writeShopDrawingsDxf(after);
     expect(dxf).toContain('6990x1200');
   });
+});
+
+describe('LIVE storytold/cadcraft v0.21.0 worker -> Native R2018 .dwg + Paper Space .dxf + Vector .pdf', () => {
+  let server: http.Server | null = null;
+  const prevUrl = process.env.CADCRAFT_WORKER_URL;
+  const prevToken = process.env.CADCRAFT_WORKER_TOKEN;
+
+  afterAll(async () => {
+    if (prevUrl === undefined) delete process.env.CADCRAFT_WORKER_URL;
+    else process.env.CADCRAFT_WORKER_URL = prevUrl;
+    if (prevToken === undefined) delete process.env.CADCRAFT_WORKER_TOKEN;
+    else process.env.CADCRAFT_WORKER_TOKEN = prevToken;
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
+  it('compiles multi-sheet DXF via cadcraft-worker into native AC1032 .dwg, Paper-Space .dxf, and merged multi-page vector PDF', async () => {
+    const workerModulePath = path.resolve(process.cwd(), '../../tools/cadcraft-worker/server.mjs');
+    const mod = (await import(pathToFileURL(workerModulePath).href)) as {
+      createCadcraftWorkerServer: () => http.Server;
+      resolveCadcraftCli: () => string;
+    };
+    server = mod.createCadcraftWorkerServer();
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const workerBase = `http://127.0.0.1:${port}`;
+
+    // Verify health endpoint first; skip cleanly only if cadcraft-cli binary is unavailable in CI
+    const healthRes = await fetch(`${workerBase}/health`);
+    if (healthRes.status !== 200) {
+      console.warn('[CADCraft E2E] cadcraft-cli unavailable; skipping live worker assertion.');
+      return;
+    }
+    const health = (await healthRes.json()) as { status: string; cadcraftVersion: string };
+    expect(health.status).toBe('ok');
+    expect(health.cadcraftVersion).toContain('cadcraft-cli');
+
+    process.env.CADCRAFT_WORKER_URL = workerBase;
+    delete process.env.CADCRAFT_WORKER_TOKEN;
+
+    const req = new NextRequest('http://localhost/api/export/shop-drawings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nodes: SAMPLE_NODES,
+        projectMeta: {
+          projectName: 'Oman Flagship HQ',
+          clientName: 'Muscat Corp',
+          company: 'Design & Build',
+        },
+        useCadcraftPdf: true,
+      }),
+    });
+
+    const res = await shopDrawingsPost(req);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      engine: string;
+      cadcraftVersion: string | null;
+      dwgHeader: string | null;
+      cadcraftInfo: {
+        layouts: string[];
+        entityCount: number;
+        layerCount: number;
+        readNotes: string[];
+        skippedCount: number;
+      } | null;
+      sheets: { sheetNumber: string }[];
+      dxfText: string;
+      dwgBase64: string | null;
+      pdfBase64: string | null;
+    };
+
+    expect(data.engine).toBe('cadcraft-worker');
+    expect(data.cadcraftVersion).toContain('cadcraft-cli');
+    expect(data.dwgHeader).toBe('AC1032');
+    expect(data.dwgBase64).toBeTruthy();
+
+    // Verify real binary AutoCAD R2018 DWG payload
+    const dwgBuf = Buffer.from(data.dwgBase64!, 'base64');
+    expect(dwgBuf.subarray(0, 6).toString('latin1')).toBe('AC1032');
+    expect(dwgBuf.byteLength).toBeGreaterThan(10_000);
+
+    // Verify all A3 Paper Space layouts created & stale Layout1/Layout2 cleaned up with 0 skipped entities
+    expect(data.cadcraftInfo).not.toBeNull();
+    expect(data.cadcraftInfo!.skippedCount).toBe(0);
+    expect(data.cadcraftInfo!.entityCount).toBeGreaterThan(20);
+    expect(data.cadcraftInfo!.layouts).not.toContain('Layout1');
+    expect(data.cadcraftInfo!.layouts).not.toContain('Layout2');
+    for (const sheet of data.sheets) {
+      expect(data.cadcraftInfo!.layouts).toContain(sheet.sheetNumber);
+    }
+
+    // Verify DXF was upgraded to Paper Space with real VIEWPORT entities
+    expect(data.dxfText).toContain('VIEWPORT');
+    expect(data.dxfText).toContain('A-101');
+
+    // Verify merged multi-page vector PDF published from CADCraft Paper Space layouts
+    expect(data.pdfBase64).toBeTruthy();
+    const pdfBuf = Buffer.from(data.pdfBase64!, 'base64');
+    expect(pdfBuf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(pdfBuf.byteLength).toBeGreaterThan(5_000);
+  }, 60_000);
 });

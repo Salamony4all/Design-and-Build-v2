@@ -13,8 +13,10 @@ import {
   buildCadcraftLayoutCommands,
   buildShopDrawingDocument,
   writeShopDrawingsDxf,
+  type ArchitecturalFeatureSnapshot,
   type ShopDrawingBoqTag,
   type ShopDrawingProjectMeta,
+  type WorkshopStandards,
 } from 'design-build-export-services';
 
 export const runtime = 'nodejs';
@@ -50,6 +52,9 @@ export async function POST(req: NextRequest) {
       nodes?: Record<string, unknown>;
       projectMeta?: ShopDrawingProjectMeta;
       boqTags?: ShopDrawingBoqTag[];
+      architecturalFeatures?: ArchitecturalFeatureSnapshot;
+      workshopStandards?: Partial<WorkshopStandards>;
+      useCadcraftPdf?: boolean;
     };
     const nodes = body?.nodes;
     if (!nodes || typeof nodes !== 'object') {
@@ -59,10 +64,12 @@ export async function POST(req: NextRequest) {
     const doc = buildShopDrawingDocument(nodes, {
       projectMeta: body.projectMeta,
       boqTags: Array.isArray(body.boqTags) ? body.boqTags : [],
+      architecturalFeatures: body.architecturalFeatures,
+      workshopStandards: body.workshopStandards,
     });
     const dxfText = writeShopDrawingsDxf(doc);
 
-    // 1. Remote CADCraft worker (Cloud Run / Docker microservice in production)
+    // 1. Remote CADCraft worker (Docker / Railway / Cloud Run microservice in production)
     const workerUrl = process.env.CADCRAFT_WORKER_URL?.trim();
     if (workerUrl) {
       try {
@@ -70,25 +77,53 @@ export async function POST(req: NextRequest) {
           dwgPath: 'Shop_Drawings.dwg',
           pdfPath: 'Shop_Drawings.pdf',
         });
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const token = process.env.CADCRAFT_WORKER_TOKEN?.trim();
+        if (token) headers.Authorization = `Bearer ${token}`;
+
         const upstream = await fetch(`${workerUrl.replace(/\/+$/, '')}/compile`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dxfText, commands: layout.commands, scriptText: layout.scriptText }),
-          signal: AbortSignal.timeout(45000),
+          headers,
+          body: JSON.stringify({
+            dxfText,
+            commands: layout.commands,
+            scriptText: layout.scriptText,
+            layouts: doc.sheets.map((s) => s.sheetNumber),
+            includeDxf: true,
+            includePdf: body.useCadcraftPdf === true,
+            version: 2018,
+          }),
+          signal: AbortSignal.timeout(60_000),
         });
         if (upstream.ok) {
-          const data = (await upstream.json()) as { dwgBase64?: string; pdfBase64?: string };
+          const data = (await upstream.json()) as {
+            ok?: boolean;
+            cadcraftVersion?: string;
+            dwgHeader?: string;
+            dwgBase64?: string | null;
+            dxfText?: string | null;
+            pdfBase64?: string | null;
+            info?: Record<string, unknown> | null;
+          };
           if (data.dwgBase64 || data.pdfBase64) {
             return NextResponse.json({
               engine: 'cadcraft-worker',
+              cadcraftVersion: data.cadcraftVersion ?? null,
+              dwgHeader: data.dwgHeader ?? null,
+              cadcraftInfo: data.info ?? null,
               summary: doc.summary,
               sheets: doc.sheets,
-              dxfText,
+              cuttingList: doc.cuttingList ?? null,
+              fabricationAssemblies: doc.fabricationAssemblies ?? [],
+              dxfText: data.dxfText || dxfText,
               dwgBase64: data.dwgBase64 ?? null,
               pdfBase64: data.pdfBase64 ?? null,
             });
           }
           console.warn('[ShopDrawings] CADCraft worker returned no DWG or PDF; using built-in vector output');
+        } else {
+          const errText = await upstream.text().catch(() => '');
+          console.warn(`[ShopDrawings] CADCraft worker HTTP ${upstream.status}: ${errText.slice(0, 240)}`);
         }
       } catch (err) {
         console.warn('[ShopDrawings] CADCraft worker fallback:', err instanceof Error ? err.message : String(err));
@@ -120,13 +155,53 @@ export async function POST(req: NextRequest) {
         const dwgPath = path.join(cliDir, 'Shop_Drawings.dwg');
         await writeFile(dxfPath, dxfText, 'utf8');
 
-        // Apply the A3 layouts, locked viewports and title blocks as commands, then
-        // save the DWG. The PDF stays with the built-in multi-page vector plotter
-        // (the CLI's --export is a single model-space view, not the sheet set).
+        // Apply the A3 layouts, locked viewports and title blocks in safe <=16KB command
+        // batches (split strictly on layout.new / saveas boundaries) so Windows 32KB
+        // CreateProcess limits (ENAMETOOLONG) are never hit on multi-sheet packages.
         const layout = buildCadcraftLayoutCommands(doc, { dwgPath });
-        const args: string[] = ['run', dxfPath, ...layout.cliArgsTemplate];
+        const groups: typeof layout.commands[] = [];
+        let curGroup: typeof layout.commands = [];
+        for (const step of layout.commands) {
+          if (curGroup.length > 0 && (step.command === 'layout.new' || step.command === 'saveas')) {
+            groups.push(curGroup);
+            curGroup = [];
+          }
+          curGroup.push(step);
+        }
+        if (curGroup.length > 0) groups.push(curGroup);
 
-        await execFileAsync(localCli, args, { cwd: cliDir, timeout: 45000, maxBuffer: 16 * 1024 * 1024 });
+        const batches: typeof layout.commands[] = [];
+        let curBatch: typeof layout.commands = [];
+        let curChars = 0;
+        const MAX_BATCH_CHARS = 16_000;
+        for (const grp of groups) {
+          const gChars = grp.reduce((s, c) => s + c.command.length + JSON.stringify(c.params).length + 12, 0);
+          if (curBatch.length > 0 && curChars + gChars > MAX_BATCH_CHARS) {
+            batches.push(curBatch);
+            curBatch = [];
+            curChars = 0;
+          }
+          curBatch.push(...grp);
+          curChars += gChars;
+        }
+        if (curBatch.length > 0) batches.push(curBatch);
+
+        const workDxfPath = path.join(cliDir, 'working.dxf');
+        let curInputPath = dxfPath;
+        for (let b = 0; b < batches.length; b++) {
+          const batchCmds = [...batches[b]!];
+          const isLast = b === batches.length - 1;
+          if (!isLast) {
+            batchCmds.push({ command: 'saveas', params: { path: workDxfPath, version: 2018 } });
+          }
+          const batchArgs = batchCmds.flatMap((c) => ['--cmd', `${c.command} ${JSON.stringify(c.params)}`]);
+          await execFileAsync(localCli, ['run', curInputPath, ...batchArgs], {
+            cwd: cliDir,
+            timeout: 45000,
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          if (!isLast && existsSync(workDxfPath)) curInputPath = workDxfPath;
+        }
 
         const dwgBuf = existsSync(dwgPath) ? await readFile(dwgPath) : null;
         const head = dwgBuf ? dwgBuf.subarray(0, 6).toString('latin1') : '';
@@ -135,6 +210,8 @@ export async function POST(req: NextRequest) {
             engine: 'cadcraft-cli',
             summary: doc.summary,
             sheets: doc.sheets,
+            cuttingList: doc.cuttingList ?? null,
+            fabricationAssemblies: doc.fabricationAssemblies ?? [],
             dxfText,
             dwgBase64: dwgBuf.toString('base64'),
             pdfBase64: null,
@@ -156,6 +233,8 @@ export async function POST(req: NextRequest) {
       engine: 'builtin-vector',
       summary: doc.summary,
       sheets: doc.sheets,
+      cuttingList: doc.cuttingList ?? null,
+      fabricationAssemblies: doc.fabricationAssemblies ?? [],
       dxfText,
       dwgBase64: null,
       pdfBase64: null,

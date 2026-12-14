@@ -472,19 +472,21 @@ function extendOpenEndpoints(
   walls: AcceptedWall[],
   protectedOpenings: ProtectedOpening[],
   cfg: WallCompletionConfig,
+  unclaimed: RawSegment[] = [],
 ): { a: Vec2; b: Vec2; lenM: number; thicknessM: number; connectedWallIds: string[] }[] {
   const joinTol = cfg.joinTolM; // geometry and tolerances are both in meters
   const eps: { p: Vec2; outward: Vec2; dir: Vec2; wallId: string; thicknessM: number }[] = [];
   for (const w of walls) {
     const a = w.startM, b = w.endM;
     const dir = norm(sub(b, a));
-    if (a && b) {
+    if (a && b && dist(a, b) > 1e-4) {
       eps.push({ p: a, outward: scale(dir, -1), dir, wallId: w.physicalWallId, thicknessM: w.thicknessM });
       eps.push({ p: b, outward: dir, dir, wallId: w.physicalWallId, thicknessM: w.thicknessM });
     }
   }
+  // An endpoint is genuinely open only when it does NOT already touch another wall's endpoint OR body
   const open = eps.filter((e) =>
-    !eps.some((o) => o !== e && o.wallId !== e.wallId && dist(e.p, o.p) < joinTol));
+    !walls.some((w) => w.physicalWallId !== e.wallId && ptSegDist(e.p, w.startM, w.endM) < joinTol));
   // Wall geometry and protected-opening coordinates are both in meters.
   const openings = protectedOpenings.map((o) => ({
     p: o.worldCentre,
@@ -492,8 +494,9 @@ function extendOpenEndpoints(
   }));
   const out: { a: Vec2; b: Vec2; lenM: number; thicknessM: number; connectedWallIds: string[] }[] = [];
   const seen = new Set<string>();
-  // Candidate corner: e and f are opposite-orientation (perpendicular) open ends,
-  // each other's NEAREST such end (no long diagonal across the plan).
+  const closedEndpoints = new Set<typeof open[number]>();
+
+  // Pass 1: Mutual-nearest L-corner bridging (two opposite-orientation open ends)
   const nearest: Map<typeof open[number], typeof open[number] | null> = new Map();
   for (const e of open) {
     let best: (typeof open)[number] | null = null;
@@ -525,11 +528,134 @@ function extendOpenEndpoints(
       .sort().join('|');
     if (seen.has(key)) continue;
     seen.add(key);
+    closedEndpoints.add(e);
+    closedEndpoints.add(f);
     const bridgeThicknessM = Math.max(0.08, Math.min(0.5, Math.min(e.thicknessM || 0.2, f.thicknessM || 0.2)));
     for (const [la, lb] of legs) {
       out.push({ a: la, b: lb, lenM: dist(la, lb), thicknessM: bridgeThicknessM, connectedWallIds: [e.wallId, f.wallId] });
     }
   }
+
+  // Helper: checks whether unclaimed CAD linework supports a proposed wall extension ray
+  const hasStrokeSupportAlong = (a: Vec2, b: Vec2, thicknessM: number): boolean => {
+    if (!unclaimed.length) return false;
+    const d = sub(b, a);
+    const L = len(d);
+    if (L < 0.05) return false;
+    const u = { x: d.x / L, y: d.y / L };
+    const band = Math.max(0.18, thicknessM * 0.85);
+    let covered = 0;
+    for (const s of unclaimed) {
+      const sl = segLength(s);
+      if (sl < 0.12) continue;
+      const sd = segDir(s);
+      if (Math.abs(dot(u, sd)) < 0.94) continue;
+      const sm = segMid(s);
+      if (ptSegDist(sm, a, b) > band) continue;
+      const t0 = Math.max(0, Math.min(L, dot(sub(s.a, a), u)));
+      const t1 = Math.max(0, Math.min(L, dot(sub(s.b, a), u)));
+      covered += Math.abs(t1 - t0);
+      if (covered >= L * 0.45) return true;
+    }
+    return false;
+  };
+
+  // Pass 2: T-Junction forward ray snap to transverse / angled wall bodies.
+  // Closes real-world 0.15-0.68 m pier/staircase/diagonal junction gaps (narrower than any door leaf)
+  // and vector-supported 0.68-1.15 m continuations without ever bridging an open doorway.
+  const SHORT_T_SNAP_M = Math.min(0.68, cfg.maxAutoExtensionM * 0.45);
+  const SUPPORTED_T_SNAP_M = Math.min(1.15, cfg.maxAutoExtensionM * 0.65);
+
+  for (const e of open) {
+    if (closedEndpoints.has(e)) continue;
+    let bestT = SUPPORTED_T_SNAP_M + 1e-6;
+    let bestHit: Vec2 | null = null;
+    let bestTarget: AcceptedWall | null = null;
+
+    for (const w of walls) {
+      if (w.physicalWallId === e.wallId) continue;
+      const wVec = sub(w.endM, w.startM);
+      const wLen = len(wVec);
+      if (wLen < 0.15) continue;
+      const wDir = { x: wVec.x / wLen, y: wVec.y / wLen };
+      // Transverse or angled facade meeting (supports 90° orthogonal AND 30°–60° diagonal walls!)
+      if (Math.abs(dot(e.dir, wDir)) >= 0.65) continue;
+      const denom = e.outward.x * wVec.y - e.outward.y * wVec.x;
+      if (Math.abs(denom) < 1e-5) continue;
+      const qpx = w.startM.x - e.p.x;
+      const qpy = w.startM.y - e.p.y;
+      const tRay = (qpx * wVec.y - qpy * wVec.x) / denom;
+      const uSeg = (qpx * e.outward.y - qpy * e.outward.x) / denom;
+      const endTolU = Math.min(0.22, (w.thicknessM || 0.2) * 0.8 + 0.12) / wLen;
+      if (tRay >= 0.04 && tRay < bestT && uSeg >= -endTolU && uSeg <= 1 + endTolU) {
+        bestT = tRay;
+        const clampedU = Math.max(0, Math.min(1, uSeg));
+        bestHit = { x: w.startM.x + wVec.x * clampedU, y: w.startM.y + wVec.y * clampedU };
+        bestTarget = w;
+      }
+    }
+
+    if (!bestHit || !bestTarget) continue;
+    const legLen = dist(e.p, bestHit);
+    if (legLen < 0.04) continue;
+    // Gaps > 0.68 m could be a doorway unless unclaimed CAD wall strokes run right across the gap
+    if (legLen > SHORT_T_SNAP_M && !hasStrokeSupportAlong(e.p, bestHit, e.thicknessM || 0.2)) continue;
+    if (openings.some((o) => ptSegDist(o.p, e.p, bestHit!) < o.halfW + 0.08)) continue;
+    if (walls.some((w) => w.physicalWallId !== e.wallId && w.physicalWallId !== bestTarget!.physicalWallId && segmentIntersects(e.p, bestHit!, w.startM, w.endM))) continue;
+
+    const key = `T|${e.wallId}|${bestTarget.physicalWallId}|${e.p.x.toFixed(2)},${e.p.y.toFixed(2)}|${bestHit.x.toFixed(2)},${bestHit.y.toFixed(2)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    closedEndpoints.add(e);
+    const bridgeThicknessM = Math.max(0.08, Math.min(0.5, e.thicknessM || bestTarget.thicknessM || 0.2));
+    out.push({
+      a: e.p,
+      b: bestHit,
+      lenM: legLen,
+      thicknessM: bridgeThicknessM,
+      connectedWallIds: [e.wallId, bestTarget.physicalWallId],
+    });
+  }
+
+  // Pass 3: Collinear micro-gap healing (<= 0.45 m, narrower than any window or door leaf).
+  // Heals facade/partition walls split by a CAD column, pilaster, or dimension tick.
+  const MAX_COLLINEAR_MICRO_GAP_M = 0.45;
+  for (let i = 0; i < open.length; i++) {
+    const e = open[i]!;
+    if (closedEndpoints.has(e)) continue;
+    let bestF: typeof open[number] | null = null;
+    let bestGap = MAX_COLLINEAR_MICRO_GAP_M + 1e-6;
+    for (let j = i + 1; j < open.length; j++) {
+      const f = open[j]!;
+      if (closedEndpoints.has(f) || f.wallId === e.wallId) continue;
+      // Opposite outward vectors on the same line
+      if (dot(e.outward, f.outward) > -0.97) continue;
+      const v = sub(f.p, e.p);
+      const along = dot(v, e.outward);
+      if (along < 0.04 || along >= bestGap) continue;
+      const lateral = Math.abs(v.x * -e.outward.y + v.y * e.outward.x);
+      if (lateral > Math.max(0.14, Math.min(e.thicknessM, f.thicknessM) * 0.7)) continue;
+      bestGap = along;
+      bestF = f;
+    }
+    if (!bestF) continue;
+    if (openings.some((o) => ptSegDist(o.p, e.p, bestF!.p) < o.halfW + 0.08)) continue;
+    if (walls.some((w) => w.physicalWallId !== e.wallId && w.physicalWallId !== bestF!.wallId && segmentIntersects(e.p, bestF!.p, w.startM, w.endM))) continue;
+    const key = ['C', e.wallId, bestF.wallId, e.p.x.toFixed(2), e.p.y.toFixed(2), bestF.p.x.toFixed(2), bestF.p.y.toFixed(2)].sort().join('|');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    closedEndpoints.add(e);
+    closedEndpoints.add(bestF);
+    const bridgeThicknessM = Math.max(0.08, Math.min(0.5, (e.thicknessM + bestF.thicknessM) * 0.5 || 0.2));
+    out.push({
+      a: e.p,
+      b: bestF.p,
+      lenM: dist(e.p, bestF.p),
+      thicknessM: bridgeThicknessM,
+      connectedWallIds: [e.wallId, bestF.wallId],
+    });
+  }
+
   return out;
 }
 
@@ -728,9 +854,9 @@ export function completeWalls(input: WallCompletionInput): {
 
   const partitionCompletions = completionWalls.filter((w) => w.classification === 'MISSING_PARTITION');
 
-  // §8 — bridge open endpoints across gaps (single-line missing walls the paired
+  // §8 — bridge open endpoints across gaps (L-corners, T-junctions & micro-gaps the paired
   // face detector cannot see). Emitted as SOURCE_PROVEN_ENDPOINT_EXTENSION.
-  const bridges = extendOpenEndpoints(input.acceptedPhysicalWalls, protectedOpenings, cfg);
+  const bridges = extendOpenEndpoints(input.acceptedPhysicalWalls, protectedOpenings, cfg, unclaimed);
   const bridgeWalls: CompletionWall[] = bridges.map((br) => {
     const hashSrc = `bridge|${br.a.x.toFixed(3)}:${br.a.y.toFixed(3)}|${br.b.x.toFixed(3)}:${br.b.y.toFixed(3)}`;
     const completionWallId = `wc_${createHash('sha256').update(hashSrc).digest('hex').slice(0, 12)}`;

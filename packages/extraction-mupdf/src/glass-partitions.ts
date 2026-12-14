@@ -38,7 +38,7 @@ export interface GlassHostWall {
   /** read from a filled (poché) mass: solid construction, never a glazing frame */
   filled?: boolean;
 }
-export type GlassSource = 'legend' | 'double-line' | 'glazing-band';
+export type GlassSource = 'legend' | 'double-line' | 'glazing-band' | 'cad-layer';
 
 export interface GlassStyle {
   rgb: [number, number, number];
@@ -905,7 +905,13 @@ export function detectGlassPartitions(
   for (const id of bandWallIds) {
     const w = walls.find((x) => x.id === id)!;
     const span = bandSpan(w);
-    if (dist(span.a, span.b) * mPerPt < cfg.bandMinRunM) { reject('band-wall-short', { a: w.a, b: w.b, len: dist(w.a, w.b), sep: w.thickness }); continue; }
+    const spanM = dist(span.a, span.b) * mPerPt;
+    if (spanM < cfg.bandMinRunM) { reject('band-wall-short', { a: w.a, b: w.b, len: dist(w.a, w.b), sep: w.thickness }); continue; }
+    // Thick solid masonry walls (>= 190 mm) or short/medium exterior perimeter walls (e.g., staircase
+    // landing walls with riser/hatch ticks) must never be heuristically tagged as glass partitions;
+    // genuine exterior curtain walls are either long (>= 3.6 m) or explicitly marked by legend/CAD layer.
+    if (w.thickness * mPerPt >= 0.19) { reject('band-wall-thick', { a: w.a, b: w.b, len: dist(w.a, w.b), sep: w.thickness }); continue; }
+    if (w.perimeter && spanM < 3.6) { reject('band-perimeter-short', { a: w.a, b: w.b, len: dist(w.a, w.b), sep: w.thickness }); continue; }
     if (inWallLine(span.a, span.b, w.thickness)) { reject('band-wall-window', { a: w.a, b: w.b, len: dist(w.a, w.b), sep: w.thickness }); continue; }
     glassWallIds.set(w.id, 'glazing-band');
   }

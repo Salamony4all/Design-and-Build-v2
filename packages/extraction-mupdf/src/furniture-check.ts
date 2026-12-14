@@ -81,7 +81,7 @@ export const SUBTYPE_KIND: Record<FurnitureSubtype, FurnitureKind> = {
 };
 
 /** Changes when the questions or the rules for applying answers change (kept reads are told apart by it). */
-export const FURNITURE_CHECK_VERSION = 6;
+export const FURNITURE_CHECK_VERSION = 8;
 
 export type CheckLabel = FurnitureSubtype | 'not-furniture' | 'unsure';
 
@@ -661,6 +661,10 @@ export interface EmptyInkedSpace {
   cropRect: Bounds;
   areaM2: number;
   inkCount: number;
+  /** Short hint telling Vision AI which major anchor piece(s) appear missing in this room. */
+  missingHint?: string;
+  /** Already-extracted piece outlines inside this room (rendered in green on the crop so AI skips them). */
+  existingOutlines?: Vec2[][];
 }
 
 const RECOVERABLE_ROOMS: ReadonlySet<Exclude<RoomContext, null>> = new Set([
@@ -671,6 +675,9 @@ const RECOVERABLE_ROOMS: ReadonlySet<Exclude<RoomContext, null>> = new Set([
   'bedroom',
   'reception',
   'kitchen',
+  'commercial-kitchen',
+  'wc',
+  'storage',
 ]);
 
 const RECOVERY_KINDS: ReadonlySet<FurnitureKind> = new Set([
@@ -679,8 +686,9 @@ const RECOVERY_KINDS: ReadonlySet<FurnitureKind> = new Set([
 ]);
 
 /**
- * Finds labeled rooms that ended up with 0 extracted furniture pieces despite holding dense
- * unclaimed CAD vector ink (e.g. a dropped mega-block, exotic CAD block, or non-standard layer).
+ * Finds labeled rooms that ended up empty — or severely under-populated despite dense
+ * unclaimed CAD vector ink (e.g. a toilet block where vanity basins were extracted while
+ * WC stalls & showers were missed, or a pink-shaded diagonal office bay).
  */
 export function findEmptyInkedSpaces(
   spaces: readonly SpaceRegionLike[],
@@ -689,19 +697,20 @@ export function findEmptyInkedSpaces(
   mPerPt: number,
   opts: { claimed?: ReadonlySet<string>; maxSpaces?: number; minVectors?: number } = {},
 ): EmptyInkedSpace[] {
-  const maxSpaces = opts.maxSpaces ?? 3;
-  const minVectors = opts.minVectors ?? 20;
-  const padPt = 0.4 / mPerPt;
+  const maxSpaces = opts.maxSpaces ?? 8;
+  const minVectors = opts.minVectors ?? 18;
+  const padPt = 0.45 / mPerPt;
   const out: EmptyInkedSpace[] = [];
 
   for (const sp of spaces) {
     if (!sp.room || !RECOVERABLE_ROOMS.has(sp.room)) continue;
-    if (sp.areaM2 < 4.0 || sp.areaM2 > 140) continue;
+    const minArea = sp.room === 'wc' || sp.room === 'kitchen' || sp.room === 'storage' ? 2.2 : 4.0;
+    if (sp.areaM2 < minArea || sp.areaM2 > 180) continue;
     const [x0, y0, x1, y1] = sp.bounds;
-    const hasPiece = pieces.some(
+    const roomPieces = pieces.filter(
       (p) => p.center.x >= x0 && p.center.x <= x1 && p.center.y >= y0 && p.center.y <= y1,
     );
-    if (hasPiece) continue;
+    const coveredAreaM2 = roomPieces.reduce((s, p) => s + (p.areaM2 || p.widthM * p.depthM || 0), 0);
 
     let inkCount = 0;
     for (const v of vectors) {
@@ -715,7 +724,34 @@ export function findEmptyInkedSpaces(
         if (spanM >= 0.03 && spanM <= 9.5) inkCount++;
       }
     }
-    if (inkCount < minVectors) continue;
+
+    const seatCount = roomPieces.filter((p) => p.kind === 'seat').length;
+    const tableCount = roomPieces.filter((p) => p.kind === 'table' || p.kind === 'desk').length;
+    const deskCount = roomPieces.filter((p) => p.kind === 'desk' || p.subtype === 'workstation' || p.subtype === 'reception-counter').length;
+    const wcCount = roomPieces.filter((p) => p.subtype === 'wc').length;
+    const storageCount = roomPieces.filter((p) => p.kind === 'storage' || p.kind === 'equipment').length;
+
+    let missingHint: string | undefined;
+    if ((sp.room === 'meeting' || sp.room === 'dining') && seatCount >= 4 && tableCount === 0) {
+      missingHint = `${seatCount} chairs detected with NO central meeting/dining table — detect the missing table`;
+    } else if ((sp.room === 'office' || sp.room === 'reception') && seatCount >= 2 && deskCount === 0 && tableCount === 0) {
+      missingHint = `${seatCount} chairs detected with NO desks/workstations/counters — detect missing desks or counters`;
+    } else if (sp.room === 'wc' && wcCount === 0 && inkCount >= 14) {
+      missingHint = 'missing WC/toilet stalls or sanitary fixtures';
+    } else if (sp.room === 'storage' && storageCount === 0 && inkCount >= 16) {
+      missingHint = 'missing archive shelving, filing cabinets, or LAN server racks';
+    }
+
+    const isEmpty = roomPieces.length === 0 && inkCount >= minVectors;
+    // Partial recovery: a sizable room (>= 8 m²) with very sparse coverage (< 14% area)
+    // and heavy unclaimed CAD linework still remaining (e.g. WC stalls, showers, diagonal desks)
+    const isUnderPopulated =
+      roomPieces.length > 0 &&
+      sp.areaM2 >= 8.0 &&
+      coveredAreaM2 < sp.areaM2 * 0.14 &&
+      inkCount >= Math.max(40, roomPieces.length * 16);
+
+    if (!isEmpty && !isUnderPopulated && !missingHint) continue;
     out.push({
       id: '',
       spaceId: sp.id,
@@ -725,31 +761,38 @@ export function findEmptyInkedSpaces(
       cropRect: [x0 - padPt, y0 - padPt, x1 + padPt, y1 + padPt],
       areaM2: sp.areaM2,
       inkCount,
+      ...(missingHint ? { missingHint } : {}),
+      ...(roomPieces.length ? { existingOutlines: roomPieces.map((p) => p.outline) } : {}),
     });
   }
 
-  out.sort((a, b) => b.inkCount - a.inkCount);
+  // Prioritize structural-anchor misses first, then highest unclaimed ink density
+  out.sort((a, b) => (b.missingHint ? 1 : 0) - (a.missingHint ? 1 : 0) || b.inkCount - a.inkCount);
   return out.slice(0, maxSpaces).map((sp, i) => ({ ...sp, id: `s${i + 1}` }));
 }
 
 /**
- * Vision prompt asking the model to detect missed furniture symbols inside empty inked rooms,
- * returning normalized [x, y, w, h] boxes relative to each room's crop image.
+ * Vision prompt asking the model to detect missed furniture & sanitary symbols inside empty/under-populated rooms,
+ * returning normalized [x, y, w, h] boxes relative to each high-contrast room crop image.
  */
 export function emptySpaceRecoveryPrompt(spaces: readonly EmptyInkedSpace[], mPerPt: number): string {
   const lines = spaces.map((s) => {
     const wM = ((s.cropRect[2] - s.cropRect[0]) * mPerPt).toFixed(1);
     const hM = ((s.cropRect[3] - s.cropRect[1]) * mPerPt).toFixed(1);
     const cleanLbl = s.label.replace(/["\\\n]/g, ' ').slice(0, 48);
-    return `${s.id}: "${cleanLbl}" (${s.room}, crop spans ${wM} x ${hM} m).`;
+    const existingNote = s.existingOutlines?.length ? ` (${s.existingOutlines.length} pieces already outlined in GREEN)` : '';
+    const hintNote = s.missingHint ? ` — PRIORITY: ${s.missingHint}` : '';
+    return `${s.id}: "${cleanLbl}" (${s.room}, crop spans ${wM} x ${hM} m)${existingNote}${hintNote}.`;
   });
   return [
-    'You inspect cropped rooms from an architectural floor plan (CAD linework seen from above) where vector extraction missed furniture.',
-    'For each room image (s1, s2, ...), list every clearly drawn major furniture piece (tables, chairs, desks, workstations, sofas, beds, counters, printers).',
+    'You inspect high-contrast cropped rooms from an architectural floor plan (CAD linework seen from above) where vector extraction missed furniture, tables, workstations, shelving, or sanitary fixtures.',
+    'Shapes already outlined in GREEN are ALREADY extracted — do NOT repeat or overlap them. Report ONLY the MISSING clearly drawn furniture pieces or sanitary fixtures (meeting tables, dining tables, desks, workstations, L-desks, chairs, sofas, beds, counters, shelving/archive racks, server racks, printers, WCs/toilets, wash basins, showers, bathtubs, urinals).',
+    'For meeting/boardroom tables surrounded by chairs, measure the table top tightly INSIDE the chairs and report its exact long-axis rotation angleDeg.',
+    'In DOCUMENT ROOM / STORE / LAN ROOM spaces, report cabinets and racks as shelving (never sofa or bed).',
     'Never report walls, partitions, doors, door swings, windows, columns, dimensions, hatching, or room text.',
     'Use only these labels:',
     LABEL_GUIDE,
-    'Coordinates x, y, w, h are normalized 0..1 relative to that room image (top-left corner x,y and width/height w,h). Optional angleDeg is long-axis rotation in degrees (0 = horizontal).',
+    'Coordinates x, y, w, h are normalized 0..1 relative to that room image (top-left corner x,y and axis-aligned bounding width/height w,h; if rotated, w and h are the long and short dimensions in image fraction and angleDeg is the long-axis rotation in degrees, 0 = horizontal, 90 = vertical).',
     'Rooms:',
     ...lines,
     'Answer with JSON only: {"items":[{"spaceId":"s1","label":"meeting-table","x":0.15,"y":0.35,"w":0.70,"h":0.22,"angleDeg":0,"confidence":0.9}]}',
@@ -764,7 +807,7 @@ export function parseEmptySpaceRecovery(
   spaces: readonly EmptyInkedSpace[],
   mPerPt: number,
   existingPieces: readonly FurniturePiece[] = [],
-  minConfidence = 0.78,
+  minConfidence = 0.72,
 ): FurniturePiece[] {
   const t = String(text ?? '').replace(/```(?:json)?/gi, '').trim();
   const tries = [t, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1), t.slice(t.indexOf('['), t.lastIndexOf(']') + 1)];
@@ -823,9 +866,14 @@ export function parseEmptySpaceRecovery(
     const shortM = Math.min(rawWM, rawHM);
     if (longM < 0.30 || longM > 9.5 || shortM < 0.25 || shortM > 4.5) continue;
 
+    const dedupPt = 0.25 / Math.max(1e-5, mPerPt);
     const overlaps =
-      existingPieces.some((p) => pointInPolygon(center, p.outline)) ||
-      recovered.some((p) => pointInPolygon(center, p.outline));
+      existingPieces.some(
+        (p) => pointInPolygon(center, p.outline) || Math.hypot(center.x - p.center.x, center.y - p.center.y) < dedupPt,
+      ) ||
+      recovered.some(
+        (p) => pointInPolygon(center, p.outline) || Math.hypot(center.x - p.center.x, center.y - p.center.y) < dedupPt,
+      );
     if (overlaps) continue;
 
     const angleDeg = Number(o.angleDeg);
@@ -833,13 +881,16 @@ export function parseEmptySpaceRecovery(
     let angle = Number.isFinite(angleDeg) ? ((angleDeg * Math.PI) / 180) % Math.PI : defaultAngle;
     if (angle < 0) angle += Math.PI;
 
-    const hw = pwPt / 2;
-    const hh = phPt / 2;
+    // Build properly rotated 4-corner footprint so diagonal tables/desks align cleanly with angled rooms
+    const halfLongPt = (longM / mPerPt) / 2;
+    const halfShortPt = (shortM / mPerPt) / 2;
+    const ca = Math.cos(angle);
+    const sa = Math.sin(angle);
     const outline: Vec2[] = [
-      { x: center.x - hw, y: center.y - hh },
-      { x: center.x + hw, y: center.y - hh },
-      { x: center.x + hw, y: center.y + hh },
-      { x: center.x - hw, y: center.y + hh },
+      { x: center.x - halfLongPt * ca + halfShortPt * sa, y: center.y - halfLongPt * sa - halfShortPt * ca },
+      { x: center.x + halfLongPt * ca + halfShortPt * sa, y: center.y + halfLongPt * sa - halfShortPt * ca },
+      { x: center.x + halfLongPt * ca - halfShortPt * sa, y: center.y + halfLongPt * sa + halfShortPt * ca },
+      { x: center.x - halfLongPt * ca - halfShortPt * sa, y: center.y - halfLongPt * sa + halfShortPt * ca },
     ];
 
     recovered.push({

@@ -78,6 +78,17 @@ export interface ChatPanelProps {
   onOpenRenders?: () => void;
   /** The Activity drawer opened or closed. */
   onDrawerChange?: (open: boolean) => void;
+  /** Project branding & logos summary surfaced on the start screen. */
+  projectBranding?: {
+    projectName?: string;
+    companyName?: string;
+    companyLogo?: string | null;
+    companyLogoIsLight?: boolean;
+    clientLogo?: string | null;
+    clientLogoIsLight?: boolean;
+    hasBasics?: boolean;
+    onOpenBranding?: () => void;
+  };
 }
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -202,16 +213,20 @@ export function ChatPanel(props: ChatPanelProps) {
     );
   }
 
-  // ---- Centred landing ChatBox: Two Big Action Cards (Upload & PRO) ----
-  const cls = ['db-chat', 'glass', 'centered', props.working ? 'working' : ''].join(' ');
+  // ---- Studio Landing Canvas: Architectural Hero + Upload/PRO/Branding + Handover Suite ----
+  const cls = ['db-chat', 'db-studio-landing', 'centered', props.working ? 'working' : ''].join(' ');
   return (
     <div className={cls}>
-      <div className="db-chat-glow" aria-hidden />
-      <div className="db-chat-head">
-        <div>
-          <h1>What would you like to build?</h1>
-          <p>Turn a floor plan into a 3D model in seconds, then render it photoreal.</p>
+      <div className="db-studio-head">
+        <div className="db-studio-eyebrow">
+          <span className="db-studio-eyebrow__dot" aria-hidden />
+          <span>Design &amp; Build Studio · Native CAD &amp; PDF</span>
         </div>
+        <h1>From architectural plan to 3D model, BOQ &amp; ISO A3 drawings.</h1>
+        <p>
+          Drop a native DWG, DXF, or vector PDF — get a clean 3D model, photoreal renders,
+          enclosed-area BOQ, and branded shop drawings in minutes.
+        </p>
       </div>
       <div className="db-chat__body">
         <Composer
@@ -228,6 +243,7 @@ export function ChatPanel(props: ChatPanelProps) {
           furnitureCheck={props.furnitureCheck}
           onFurnitureCheck={props.onFurnitureCheckChange}
           onTakeSnapshot={props.onTakeSnapshot}
+          projectBranding={props.projectBranding}
         />
       </div>
     </div>

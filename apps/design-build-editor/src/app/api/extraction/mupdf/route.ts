@@ -13,6 +13,8 @@ import { createExtractionRunStore, extractionKey, streamRun, type ExtractionRunS
 import { checkFurnitureWithAi, type FurnitureCheckReport } from './furniture-ai';
 import { readRequestProvider } from '@/features/providers/request-provider';
 import { automaticModelRoutingEnabled, rankAutomaticModels, type AutoModelTask } from '@/features/providers/model-routing';
+import { convertCadFileToPdf, detectCadFileFormat, type CadGlazingSegment, type CadImportResult, type CadSemanticBlock } from '@/features/cad-import/cad-import';
+import { buildingBoundsFromPureWalls, fuseCadBlocksIntoColumns, fuseCadBlocksIntoFurniture } from '@/features/cad-import/cad-semantic-fusion';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,7 +23,14 @@ export const maxDuration = 300;
 const MAX_BYTES = 25 * 1024 * 1024; // 25 MB
 const ALLOWED_MIME = new Set([
   'application/pdf',
-  'application/octet-stream', // some clients send this for .pdf
+  'application/octet-stream', // some clients send this for .pdf / .dwg / .dxf
+  'application/acad',
+  'application/x-acad',
+  'application/dwg',
+  'image/vnd.dwg',
+  'application/dxf',
+  'image/vnd.dxf',
+  'text/plain',
 ]);
 
 /**
@@ -45,27 +54,28 @@ async function extractMultiPagePlanCandidate(
   doc: any,
   bytes: Uint8Array,
   collectPageVectors: (page: any, skipImages: boolean, pageIndex: number) => any,
-  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean, aiScaleHintMmPerPt?: number) => any,
+  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean, aiScaleHintMmPerPt?: number, exactCadScaleMmPerPt?: number) => any,
   step?: (message: string) => Promise<void>,
   /** 0-based page the user chose in the page chooser; skips the search for the plan. */
   chosenPage?: number,
   scaleHintForPage?: (page: any) => Promise<number | undefined>,
+  exactCadScaleMmPerPt?: number,
 ) {
   const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
   if (chosenPage !== undefined && chosenPage >= 0 && chosenPage < count && count > 1) {
     const page = doc.loadPage(chosenPage);
     const captured = collectPageVectors(page, false, chosenPage);
     await step?.(`Tracing the walls of page ${chosenPage + 1}`);
-    const scaleHint = await scaleHintForPage?.(page);
-    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true, scaleHint);
+    const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
+    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
     return { pageIndex: chosenPage, page, captured, wallRaw };
   }
   if (count <= 1) {
     const page = doc.loadPage(0);
     const captured = collectPageVectors(page, false, 0);
     await step?.('Tracing the walls');
-    const scaleHint = await scaleHintForPage?.(page);
-    const wallRaw = extractPureWallResult(bytes, 0, undefined, undefined, true, scaleHint);
+    const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
+    const wallRaw = extractPureWallResult(bytes, 0, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
     return { pageIndex: 0, page, captured, wallRaw };
   }
   const limit = Math.min(count, 25);
@@ -108,12 +118,12 @@ async function extractMultiPagePlanCandidate(
     }
   }
   const planIdx = choosePlanPage(candidates)?.pageIndex ?? scored[0]?.idx ?? 0;
-  const page = doc.loadPage(planIdx);
-  const captured = collectPageVectors(page, false, planIdx);
-  await step?.(`Tracing the walls of page ${planIdx + 1}`);
-  const scaleHint = await scaleHintForPage?.(page);
-  const wallRaw = extractPureWallResult(bytes, planIdx, undefined, undefined, true, scaleHint);
-  return { pageIndex: planIdx, page, captured, wallRaw };
+    const page = doc.loadPage(planIdx);
+    const captured = collectPageVectors(page, false, planIdx);
+    await step?.(`Tracing the walls of page ${planIdx + 1}`);
+    const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
+    const wallRaw = extractPureWallResult(bytes, planIdx, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
+    return { pageIndex: planIdx, page, captured, wallRaw };
 }
 
 type ApiError = { error: string; code: string; detail?: string };
@@ -525,6 +535,7 @@ async function furnitureFor(
   claimedVectorIds?: ReadonlySet<string>,
   ai?: FurnitureAi | null,
   onDetected?: (furniture: any) => Promise<void> | void,
+  cadBlocks?: readonly CadSemanticBlock[],
 ) {
   const none = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
   if (pureResult.scaleSource === 'fallback') return none;
@@ -556,7 +567,7 @@ async function furnitureFor(
     // Send geometry and deterministic furniture names immediately. The model check
     // can then improve labels while the browser places these plan-anchored pieces.
     try {
-      await onDetected?.(serializeFurniture(lib, createCoordinateFrame, pureResult, read));
+      await onDetected?.(serializeFurniture(lib, createCoordinateFrame, pureResult, read, undefined, cadBlocks));
     } catch {
       /* a disconnected stream must not stop the local furniture read */
     }
@@ -581,7 +592,7 @@ async function furnitureFor(
       check = checked.check;
       console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped}${check.refused ? `: ${check.refused}` : ''})` : ''}.`);
     }
-    const output = serializeFurniture(lib, createCoordinateFrame, pureResult, found, check);
+    const output = serializeFurniture(lib, createCoordinateFrame, pureResult, found, check, cadBlocks);
     const facing = output.pieces.filter((p: any) => typeof p.facing === 'number').length;
     const broadCount = output.pieces.filter((p: any) => p.sourceMode === 'broad').length;
     console.log(`[MuPdfRoute] Furniture: ${output.pieces.length} pieces (${broadCount} broad) in ${output.types.length} types, ${(output.zones ?? []).length} zones from ${output.layers.length} layers, ${facing} facing a known way (${read.diagnostics.ms} ms).`);
@@ -598,8 +609,12 @@ function serializeFurniture(
   pureResult: any,
   found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[] },
   check?: FurnitureCheckReport,
+  cadBlocks?: readonly CadSemanticBlock[],
 ) {
-  if (!found.pieces.length && !(found.zones?.length ?? 0)) return { ...NO_FURNITURE, layers: found.layers ?? [], ...(check ? { check } : {}) };
+  const hasCadBlocks = Array.isArray(cadBlocks) && cadBlocks.some((b) => b.category === 'sanitary' || b.category === 'furniture');
+  if (!found.pieces.length && !(found.zones?.length ?? 0) && !hasCadBlocks) {
+    return { ...NO_FURNITURE, layers: found.layers ?? [], ...(check ? { check } : {}) };
+  }
   const frameIn = lib.documentFrameFromPure(pureResult);
   const cf = createCoordinateFrame({
     pageBoundsPt: frameIn.pageBoundsPt,
@@ -616,7 +631,7 @@ function serializeFurniture(
     const [x1, y1] = cf.toPascal(c.x + Math.cos(a) * 10, c.y + Math.sin(a) * 10);
     return Math.round(Math.atan2(y1 - y0, x1 - x0) * 1000) / 1000;
   };
-  const pieces = found.pieces.map((p: any) => ({
+  let pieces = found.pieces.map((p: any) => ({
     id: p.id,
     typeId: p.typeId,
     layer: p.layer,
@@ -643,6 +658,27 @@ function serializeFurniture(
       : {}),
     ...(p.aiCheck ? { aiCheck: p.aiCheck } : {}),
   }));
+  let types = found.types;
+  let layers = found.layers;
+  if (hasCadBlocks && cadBlocks) {
+    const bounds = buildingBoundsFromPureWalls(pureResult.accepted ?? [], (x, y) => cf.toPascal(x, y));
+    const fused = fuseCadBlocksIntoFurniture({
+      pieces,
+      types,
+      layers,
+      cadBlocks,
+      toPascal: (x, y) => cf.toPascal(x, y),
+      buildingBounds: bounds,
+    });
+    pieces = fused.pieces;
+    types = fused.types;
+    layers = fused.layers;
+    if (fused.stats.relabelledCount > 0 || fused.stats.recoveredCount > 0) {
+      console.log(
+        `[MuPdfRoute] CAD-native blocks fused: ${fused.stats.relabelledCount} relabelled, ${fused.stats.recoveredCount} missed symbols recovered (out of ${cadBlocks.length} CAD blocks).`,
+      );
+    }
+  }
   const zones = (found.zones ?? []).map((z: any) => ({
     id: z.id,
     kind: z.kind,
@@ -657,7 +693,7 @@ function serializeFurniture(
     ...(z.roomContext ? { roomContext: z.roomContext } : {}),
     ...(z.layer ? { layer: z.layer } : {}),
   }));
-  return { pieces, types: found.types, ...(zones.length ? { zones } : {}), layers: found.layers, ...(check ? { check } : {}) };
+  return { pieces, types, ...(zones.length ? { zones } : {}), layers, ...(check ? { check } : {}) };
 }
 
 /**
@@ -776,7 +812,11 @@ export async function POST(req: NextRequest) {
         return fail('invalid-input', 'JSON body must carry attachment.bytes or pdfBase64.', 400);
       }
     } else {
-      // Raw PDF body.
+      // Raw PDF / DWG / DXF body.
+      const headerName = req.headers.get('x-file-name');
+      if (headerName) {
+        try { fileName = decodeURIComponent(headerName); } catch { fileName = headerName; }
+      }
       const buf = Buffer.from(await req.arrayBuffer());
       bytes = new Uint8Array(buf);
     }
@@ -787,27 +827,187 @@ export async function POST(req: NextRequest) {
   console.log(`[MuPdfRoute] Request body parsed, filename: ${fileName}, bytes length: ${bytes?.length ?? 0}`);
 
   // Validate MIME + size.
-  const declaredMime = req.headers.get('content-type') ?? '';
-  if (declaredMime.includes('multipart/form-data')) {
-    // multipart is fine; PDF magic-byte check below is authoritative.
-  } else if (!ALLOWED_MIME.has(declaredMime) && !declaredMime.includes('application/pdf')) {
+  const declaredMime = (req.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  if (declaredMime.includes('multipart/form-data') || declaredMime.includes('application/json')) {
+    // multipart/json is fine; magic-byte check below is authoritative.
+  } else if (declaredMime && !ALLOWED_MIME.has(declaredMime) && !declaredMime.includes('pdf') && !/acad|dwg|dxf/i.test(declaredMime)) {
     // PNG/JPEG must be routed to AI extraction, not Pure MuPDF.
-    return fail('unsupported-input', 'Pure MuPDF accepts PDF only. Use the AI (Gemini) method for PNG/JPEG.', 415);
+    return fail('unsupported-input', 'Pure MuPDF accepts vector PDF, DWG, or DXF. Use the AI (Gemini) method for PNG/JPEG.', 415);
   }
   if (!bytes || bytes.length === 0) {
     return fail('empty-document', 'Empty document.', 400);
   }
   if (bytes.length > MAX_BYTES) {
-    return fail('unsupported-input', `PDF exceeds ${MAX_BYTES} bytes.`, 413);
-  }
-  // PDF magic-byte check.
-  if (!(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) {
-    return fail('invalid-pdf', 'File is not a valid PDF (missing %PDF header).', 400);
+    return fail('unsupported-input', `File exceeds ${MAX_BYTES} bytes.`, 413);
   }
 
-  // ?page=N (1-based): the sheet the user picked in the page chooser
+  const inputFormat = detectCadFileFormat(bytes, fileName);
+  if (inputFormat === 'unknown') {
+    return fail('invalid-pdf', 'File is not a valid PDF, DWG, or DXF drawing.', 400);
+  }
+
+  // ?page=N (1-based): the sheet/layout the user picked in the page chooser
   const pageParam = Number(req.nextUrl.searchParams.get('page'));
   const chosenPage = Number.isInteger(pageParam) && pageParam >= 1 ? pageParam - 1 : undefined;
+  const reqLayout = req.nextUrl.searchParams.get('layout')?.trim() || undefined;
+
+  // Native AutoCAD .dwg / .dxf -> clean title-block-filtered exact-scale vector PDF
+  const originalBytesForHash = bytes;
+  let cadImportInfo: CadImportResult | null = null;
+  let effectiveChosenPage = chosenPage;
+  let exactCadScaleMmPerPt: number | undefined;
+  if (inputFormat === 'dwg' || inputFormat === 'dxf') {
+    try {
+      cadImportInfo = await convertCadFileToPdf(bytes, fileName, {
+        mode: 'extract',
+        chosenPage: chosenPage !== undefined ? chosenPage + 1 : undefined,
+        layout: reqLayout,
+        stripTitleBlocks: true,
+      });
+      bytes = cadImportInfo.pdfBytes;
+      effectiveChosenPage = 0; // single plotted sheet
+      exactCadScaleMmPerPt = cadImportInfo.selectedSheet?.scaleMmPerPt ?? undefined;
+      console.log(
+        `[MuPdfRoute] CAD ${cadImportInfo.sourceFormat.toUpperCase()} imported via ${cadImportInfo.engine}: layout="${cadImportInfo.selectedSheet?.layout ?? 'Model'}" units=${cadImportInfo.units} scale=1:${cadImportInfo.selectedSheet?.scaleDenominator ?? '?'} (${exactCadScaleMmPerPt ?? 'auto'} mm/pt) hiddenTitleBlockLayers=[${cadImportInfo.hiddenTitleBlockLayers.join(',')}] in ${cadImportInfo.elapsedMs}ms`,
+      );
+    } catch (cadErr) {
+      return fail(
+        'cad-import-failed',
+        cadErr instanceof Error ? cadErr.message : 'Could not import CAD drawing.',
+        422,
+      );
+    }
+  }
+  const cadImportSummary = cadImportInfo
+    ? {
+        engine: cadImportInfo.engine,
+        sourceFormat: cadImportInfo.sourceFormat,
+        dwgHeader: cadImportInfo.dwgHeader,
+        units: cadImportInfo.units,
+        selectedLayout: cadImportInfo.selectedSheet?.layout ?? 'Model',
+        selectedTitle: cadImportInfo.selectedSheet?.title ?? '',
+        scaleDenominator: cadImportInfo.selectedSheet?.scaleDenominator ?? null,
+        scaleMmPerPt: exactCadScaleMmPerPt ?? null,
+        hiddenTitleBlockLayers: cadImportInfo.hiddenTitleBlockLayers,
+        hiddenMepLayers: cadImportInfo.hiddenMepLayers,
+        hiddenRcpLayers: cadImportInfo.hiddenRcpLayers,
+        glazingLayers: cadImportInfo.glazingLayers,
+        wallLayers: cadImportInfo.wallLayers,
+        cadGlazingCount: cadImportInfo.cadGlazingSegments.length,
+        cadBlockCount: cadImportInfo.cadBlocks.length,
+        detectedModelBorder: cadImportInfo.detectedModelBorder,
+        totalLayouts: cadImportInfo.sheets.length,
+        hasPaperSpaceLayouts: cadImportInfo.hasPaperSpaceLayouts,
+      }
+    : undefined;
+
+  // CAD-native glazing enrichment: tags extracted straight & curved walls whose geometry lies on
+  // an explicit CAD glazing layer (`A-WALL-GLAZ`, `A-GLASS`, `GLAZING`, `3T_GLASS`, etc.) as `glass: true`!
+  const applyCadGlazingToStraightWalls = (pureResult: any) => {
+    const segs: CadGlazingSegment[] = cadImportInfo?.cadGlazingSegments ?? [];
+    if (!segs.length || !Array.isArray(pureResult?.accepted)) return 0;
+    const mPerPt = (pureResult.scaleMmPerPt ?? 14) / 1000;
+    const tolPt = Math.max(4, 0.28 / Math.max(1e-4, mPerPt));
+    const straightSegs = segs.filter((g) => !g.curved && Math.hypot(g.bx - g.ax, g.by - g.ay) >= 2);
+    if (!straightSegs.length) return 0;
+
+    const ptSegDist = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-6) return Math.hypot(px - ax, py - ay);
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+
+    let marked = 0;
+    for (const w of pureResult.accepted) {
+      if (w.glass || !w.centerline?.a || !w.centerline?.b) continue;
+      const wa = w.centerline.a, wb = w.centerline.b;
+      const wdx = wb.x - wa.x, wdy = wb.y - wa.y;
+      const wLen = Math.hypot(wdx, wdy);
+      if (wLen < 2) continue;
+      const wux = wdx / wLen, wuy = wdy / wLen;
+      const wMidX = (wa.x + wb.x) * 0.5, wMidY = (wa.y + wb.y) * 0.5;
+      const hitTol = Math.max(tolPt, (w.thickness ?? 4) * 1.15);
+
+      let coveredLen = 0;
+      for (const g of straightSegs) {
+        const gdx = g.bx - g.ax, gdy = g.by - g.ay;
+        const gLen = Math.hypot(gdx, gdy);
+        if (gLen < 2) continue;
+        const dot = Math.abs((wux * gdx + wuy * gdy) / gLen);
+        if (dot < 0.92) continue;
+        const dMid = ptSegDist(g.mx, g.my, wa.x, wa.y, wb.x, wb.y);
+        const dA = ptSegDist(g.ax, g.ay, wa.x, wa.y, wb.x, wb.y);
+        const dB = ptSegDist(g.bx, g.by, wa.x, wa.y, wb.x, wb.y);
+        if (dMid <= hitTol && Math.min(dA, dB) <= hitTol * 1.4) {
+          coveredLen += Math.min(gLen, wLen);
+        } else if (ptSegDist(wMidX, wMidY, g.ax, g.ay, g.bx, g.by) <= hitTol) {
+          coveredLen += wLen;
+        }
+        if (coveredLen >= wLen * 0.45) break;
+      }
+      if (coveredLen >= wLen * 0.45) {
+        w.glass = true;
+        w.glassSource = 'cad-layer';
+        marked++;
+      }
+    }
+    if (marked > 0) console.log(`[MuPdfRoute] CAD-native glazing tagged ${marked} straight glass walls from [${cadImportInfo!.glazingLayers.join(',')}].`);
+    return marked;
+  };
+
+  const applyCadGlazingToCurvedWalls = (
+    curved: { walls: any[]; pods: any[]; doorSpecs: any[]; dropWallIds: Set<string>; onCurve: any; facingWalls: any[] },
+    pureResult: any,
+    createCoordinateFrame: typeof import('design-build-coordinate-frame').createCoordinateFrame,
+    documentFrameFromPure: MupdfLib['documentFrameFromPure'],
+  ) => {
+    const segs: CadGlazingSegment[] = (cadImportInfo?.cadGlazingSegments ?? []).filter((g) => g.curved);
+    if (!segs.length || !curved.walls.length) return 0;
+    const frameIn = documentFrameFromPure(pureResult);
+    const cf = createCoordinateFrame({
+      pageBoundsPt: frameIn.pageBoundsPt,
+      scaleMmPerPt: frameIn.scaleMmPerPt,
+      pageWidthM: frameIn.widthM,
+      pageHeightM: frameIn.heightM,
+    });
+    const curvedGlazPascal = segs.map((g) => {
+      const [ax, ay] = cf.toPascal(g.ax, g.ay);
+      const [bx, by] = cf.toPascal(g.bx, g.by);
+      const [mx, my] = cf.toPascal(g.mx, g.my);
+      return { ax, ay, bx, by, mx, my };
+    });
+
+    let marked = 0;
+    for (const cw of curved.walls) {
+      if (cw.kind === 'glass' || !cw.start || !cw.end) continue;
+      // Compute curved wall midpoint in Pascal space including curveOffset sagitta
+      const dx = cw.end.x - cw.start.x;
+      const dy = cw.end.y - cw.start.y;
+      const chord = Math.hypot(dx, dy) || 1;
+      const sag = Number(cw.curveOffset) || 0;
+      const cwMx = (cw.start.x + cw.end.x) * 0.5 + (-dy / chord) * sag;
+      const cwMy = (cw.start.y + cw.end.y) * 0.5 + (dx / chord) * sag;
+      const cwMxAlt = (cw.start.x + cw.end.x) * 0.5 - (-dy / chord) * sag;
+      const cwMyAlt = (cw.start.y + cw.end.y) * 0.5 - (dx / chord) * sag;
+
+      const hit = curvedGlazPascal.some((g) => {
+        const dMid = Math.min(Math.hypot(cwMx - g.mx, cwMy - g.my), Math.hypot(cwMxAlt - g.mx, cwMyAlt - g.my));
+        const dEnd = Math.min(
+          Math.hypot(cw.start.x - g.ax, cw.start.y - g.ay) + Math.hypot(cw.end.x - g.bx, cw.end.y - g.by),
+          Math.hypot(cw.start.x - g.bx, cw.start.y - g.by) + Math.hypot(cw.end.x - g.ax, cw.end.y - g.ay),
+        );
+        return dMid <= 0.45 || dEnd <= 0.7;
+      });
+      if (hit) {
+        cw.kind = 'glass';
+        marked++;
+      }
+    }
+    if (marked > 0) console.log(`[MuPdfRoute] CAD-native glazing tagged ${marked} curved glass walls/pods from [${cadImportInfo!.glazingLayers.join(',')}].`);
+    return marked;
+  };
 
   const isStream = req.nextUrl.searchParams.get('stream') === 'true' ||
     req.headers.get('accept')?.includes('application/x-ndjson') ||
@@ -845,9 +1045,15 @@ export async function POST(req: NextRequest) {
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
       // A read with the AI furniture check is a read of its own (another answer for the same file).
-      const runKey = extractionKey(bytes) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
+      const runKey = extractionKey(originalBytesForHash) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
       const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
+          if (cadImportSummary) {
+            await sendChunk({
+              type: 'stage-progress',
+              message: `CAD ${cadImportSummary.sourceFormat.toUpperCase()} (${cadImportSummary.selectedLayout}, 1:${cadImportSummary.scaleDenominator ?? '?'}) · ${cadImportSummary.hiddenTitleBlockLayers.length} title-block layers filtered`,
+            });
+          }
           const tPdf0 = Date.now();
           const doc = mupdf.Document.openDocument(bytes as any, 'application/pdf');
           const { pageIndex, page, captured, wallRaw } = await extractMultiPagePlanCandidate(
@@ -856,17 +1062,24 @@ export async function POST(req: NextRequest) {
             collectPageVectors,
             extractPureWallResult as any,
             (message) => sendChunk({ type: 'stage-progress', message }),
-            chosenPage,
-            scaleAi ? async (scalePage) => {
+            effectiveChosenPage,
+            scaleAi && !exactCadScaleMmPerPt ? async (scalePage) => {
               await sendChunk({ type: 'stage-progress', message: 'Checking the printed scale' });
               return recognizePrintedScale(mupdf, scalePage, scaleAi);
             } : undefined,
+            exactCadScaleMmPerPt,
           );
           const pageBoundsMupdf: [number, number, number, number] = (() => {
             const b = page.getBounds() as unknown as number[];
             return [b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, b[3] ?? 0];
           })();
           const pureResult = wallRaw.pureResult;
+          applyCadGlazingToStraightWalls(pureResult);
+          if (pureResult.ocgLayerFilter) {
+            console.log(
+              `[MuPdfRoute Stream] PDF OCG layers: filtered=${pureResult.ocgLayerFilter.filteredLayers.length} (${pureResult.ocgLayerFilter.filteredVectorCount} vecs), glazingLayers=${pureResult.ocgLayerFilter.glazingLayers.length} (${pureResult.ocgLayerFilter.ocgGlazingMarked} glass walls tagged).`,
+            );
+          }
           console.log(`[MuPdfRoute Stream] Scale resolved: ${pureResult.scaleSource} (${Number(pureResult.scaleMmPerPt).toFixed(4)} mm/PDF pt) on sheet ${pageIndex + 1}.`);
 
           // STAGE 1 CHUNK: the plan. The drawing under the model and the slab it stands on are
@@ -990,6 +1203,7 @@ export async function POST(req: NextRequest) {
 
           // Curved walls, glass partitions and pods; straight copies of them are dropped.
           const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
+          applyCadGlazingToCurvedWalls(curved, pureResult, createCoordinateFrame, documentFrameFromPure);
           const wallsResult = curved.dropWallIds.size
             ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
             : result;
@@ -1086,20 +1300,28 @@ export async function POST(req: NextRequest) {
             const doorResult = earlyDoorResult;
             if (!doorResult) throw new Error('door extraction failed');
             const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
+            const glassWallIds = new Set<string>(
+              (pureResult.accepted ?? [])
+                .filter((w: any) => Boolean(w?.glass || w?.metadata?.glass || w?.wallClassification === 'GLASS_PARTITION'))
+                .map((w: any) => String(w.physicalWallId ?? w.id ?? '')),
+            );
             const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
             doorSpecs = acceptedDoors.map((a) => {
               const from = a.wallLocalInterval?.from ?? 0;
               const to = a.wallLocalInterval?.to ?? 0;
+              const hostWallId = a.selectedPhysicalWallId ?? '';
+              const hostIsGlass = glassWallIds.has(hostWallId);
               return {
                 id: a.doorAssemblyId,
                 doorAssemblyId: a.doorAssemblyId,
-                wallId: a.selectedPhysicalWallId ?? '',
+                wallId: hostWallId,
                 doorType: a.doorType,
                 intervalStartM: from * mPerPt,
                 intervalEndM: to * mPerPt,
                 widthM: (to - from) * mPerPt,
                 hingeSide: (a.hingeSide ?? 'left') as 'left' | 'right',
                 swingDirection: (a.swingDirection ?? 'inward') as 'inward' | 'outward',
+                ...(hostIsGlass ? { glazed: true } : {}),
                 evidenceMode: (a.evidenceMode ?? 'GEOMETRY_ONLY') as 'GEOMETRY_ONLY' | 'ANNOTATION_ASSISTED_GEOMETRY_VERIFIED',
                 annotationIds: a.assistedByAnnotationId ? [a.assistedByAnnotationId] : [],
                 sourceSegmentIds: [...(a.leafSegmentIds || []), ...(a.swingSegmentIds || [])],
@@ -1162,6 +1384,7 @@ export async function POST(req: NextRequest) {
                 }
                 if (furnitureAi) await sendChunk({ type: 'stage-progress', message: 'Checking furniture names with AI while the model builds' });
               },
+              cadImportInfo?.cadBlocks,
             );
           }
 
@@ -1185,6 +1408,8 @@ export async function POST(req: NextRequest) {
           await sendChunk({
             type: 'stage-complete',
             ok: true,
+            ...(cadImportSummary ? { cadImport: cadImportSummary } : {}),
+            ...(pureResult.ocgLayerFilter ? { ocgLayerFilter: pureResult.ocgLayerFilter } : {}),
             timings: { totalMs: Date.now() - t0 },
           });
           // A read whose AI furniture check went unanswered, in whole or in part, is not kept:
@@ -1227,8 +1452,9 @@ export async function POST(req: NextRequest) {
       collectPageVectors,
       extractPureWallResult as any,
       undefined,
-      chosenPage,
-      scaleAi ? async (scalePage) => recognizePrintedScale(mupdf, scalePage, scaleAi) : undefined,
+      effectiveChosenPage,
+      scaleAi && !exactCadScaleMmPerPt ? async (scalePage) => recognizePrintedScale(mupdf, scalePage, scaleAi) : undefined,
+      exactCadScaleMmPerPt,
     );
     const pageBoundsMupdf: [number, number, number, number] = (() => {
       const b = page.getBounds() as unknown as number[];
@@ -1244,6 +1470,7 @@ export async function POST(req: NextRequest) {
     // Windows below REUSE the captured vectors above so
     // the geometric window pipeline never re-opens or re-parses the PDF.
     const pureResult = wallRaw.pureResult;
+    applyCadGlazingToStraightWalls(pureResult);
     console.log(`[MuPdfRoute] Scale resolved: ${pureResult.scaleSource} (${Number(pureResult.scaleMmPerPt).toFixed(4)} mm/PDF pt) on sheet ${pageIndex + 1}.`);
     // doors are read first, against every wall: a wall that holds one stays
     let earlyDoorResult: MuPdfPureDoorResult | null = null;
@@ -1353,19 +1580,27 @@ export async function POST(req: NextRequest) {
       doorResult = earlyDoorResult;
       if (!doorResult) throw new Error('door extraction failed');
       const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
+      const glassWallIds = new Set<string>(
+        (pureResult.accepted ?? [])
+          .filter((w: any) => Boolean(w?.glass || w?.metadata?.glass || w?.wallClassification === 'GLASS_PARTITION'))
+          .map((w: any) => String(w.physicalWallId ?? w.id ?? '')),
+      );
       const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
       doorSpecs = acceptedDoors.map((a) => {
         const from = a.wallLocalInterval?.from ?? 0;
         const to = a.wallLocalInterval?.to ?? 0;
+        const hostWallId = a.selectedPhysicalWallId ?? '';
+        const hostIsGlass = glassWallIds.has(hostWallId);
         return {
           id: a.doorAssemblyId,
-          wallId: a.selectedPhysicalWallId ?? '',
+          wallId: hostWallId,
           doorType: a.doorType,
           intervalStartM: from * mPerPt,
           intervalEndM: to * mPerPt,
           widthM: (to - from) * mPerPt,
           hingeSide: a.hingeSide ?? 'left',
           swingDirection: a.swingDirection ?? 'inward',
+          ...(hostIsGlass ? { glazed: true } : {}),
           sourceSegmentIds: [...a.leafSegmentIds, ...a.swingSegmentIds],
           sourceOperationIds: a.sourceOperationIds,
           provenance: {
@@ -1454,6 +1689,28 @@ export async function POST(req: NextRequest) {
         vectors: captured.vectors as any,
         walls: (pureResult.accepted ?? []) as any,
       });
+      if (cadImportInfo?.cadBlocks?.length) {
+        const frameInCol = documentFrameFromPure(pureResult);
+        const cfCol = createCoordinateFrame({
+          pageBoundsPt: frameInCol.pageBoundsPt,
+          scaleMmPerPt: frameInCol.scaleMmPerPt,
+          pageWidthM: frameInCol.widthM,
+          pageHeightM: frameInCol.heightM,
+        });
+        const colBounds = buildingBoundsFromPureWalls(pureResult.accepted ?? [], (x, y) => cfCol.toPascal(x, y));
+        const colFused = fuseCadBlocksIntoColumns({
+          columns: columnContracts,
+          cadBlocks: cadImportInfo.cadBlocks,
+          toPascal: (x, y) => cfCol.toPascal(x, y),
+          buildingBounds: colBounds,
+          scaleMmPerPt: pureResult.scaleMmPerPt,
+          sourceHash: geometryHash,
+        });
+        columnContracts = colFused.columns;
+        if (colFused.recoveredColumns > 0) {
+          console.log(`[MuPdfRoute] CAD-native column blocks recovered ${colFused.recoveredColumns} columns.`);
+        }
+      }
       columnAudit = {
         accepted: columnContracts.length,
         allRectangularAccept: columnContracts.every((c) => c.footprintType === 'RECTANGULAR' && c.verdict === 'ACCEPT'),
@@ -1558,11 +1815,12 @@ export async function POST(req: NextRequest) {
 
     // Curved walls, glass partitions and pods; straight copies of them are dropped.
     const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
+    applyCadGlazingToCurvedWalls(curved, pureResult, createCoordinateFrame, documentFrameFromPure);
     // furniture (only when asked for: furnitureWanted) reads against every wall the wall reader
     // found (its own readers set aside what is furniture), so a dropped tag or bar never comes
     // back as a piece
     const furniture = readFurniture
-      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi)
+      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi, undefined, cadImportInfo?.cadBlocks)
       : NO_FURNITURE;
     const wallsResult = curved.dropWallIds.size
       ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
@@ -1579,6 +1837,7 @@ export async function POST(req: NextRequest) {
     const payload = {
       ok: true,
       fileName,
+      ...(cadImportSummary ? { cadImport: cadImportSummary } : {}),
       result: wallsResult,
       curvedWalls: curved.walls,
       curvedPods: curved.pods,
@@ -1601,6 +1860,7 @@ export async function POST(req: NextRequest) {
         acceptedWalls: pureResult.accepted.length,
         acceptedWindows: windowSpecs.length,
         acceptedDoors: doorSpecs.length,
+        ...(pureResult.ocgLayerFilter ? { ocgLayerFilter: pureResult.ocgLayerFilter } : {}),
         geometryHash,
         evidenceHash,
         passage: {

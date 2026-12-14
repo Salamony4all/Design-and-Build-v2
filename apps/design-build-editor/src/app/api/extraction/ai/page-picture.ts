@@ -56,7 +56,50 @@ export function readImageDimensions(bytes: Uint8Array): { width: number; height:
   return { width: 1600, height: 1200 };
 }
 
-/** Render the selected PDF page to PNG bytes at 2x scale. */
+/**
+ * Gentle blueprint contrast booster for PDF-rendered floor-plan images sent to Vision AI:
+ * neutralizes uniform pastel zone fills (e.g. pink/cyan CAD room shading) toward crisp white
+ * while darkening faint gray CAD furniture hairlines so desks, tables, chairs, and WCs read
+ * sharply even at downsampled VLM tile resolutions. Preserves exact pixel dimensions.
+ */
+export function enhancePdfPixmapForVision(pix: { getWidth: () => number; getHeight: () => number; getStride: () => number; getNumberOfComponents: () => number; getPixels: () => Uint8ClampedArray }): void {
+  const w = pix.getWidth();
+  const h = pix.getHeight();
+  const stride = pix.getStride();
+  const n = pix.getNumberOfComponents();
+  if (n < 3 || w < 16 || h < 16) return;
+  const px = pix.getPixels();
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * stride;
+    for (let x = 0; x < w; x++) {
+      const o = rowOff + x * n;
+      const r = px[o]!;
+      const g = px[o + 1]!;
+      const b = px[o + 2]!;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+
+      // Soft pastel zone shading (light pink/cyan/yellow fills) -> clean near-white so furniture lines pop
+      if (lum >= 205 && chroma <= 58) {
+        px[o] = Math.min(255, Math.round(r * 0.25 + 253 * 0.75));
+        px[o + 1] = Math.min(255, Math.round(g * 0.25 + 253 * 0.75));
+        px[o + 2] = Math.min(255, Math.round(b * 0.25 + 253 * 0.75));
+        continue;
+      }
+      // Faint gray CAD hairlines (furniture blocks, chair arcs, desk outlines) -> crisp dark ink
+      if (lum < 218 && chroma < 24) {
+        const darkness = Math.min(1, Math.max(0, (224 - lum) / 145));
+        const v = Math.round(250 * (1 - Math.pow(darkness, 0.68) * 0.94));
+        px[o] = v;
+        px[o + 1] = v;
+        px[o + 2] = v;
+      }
+    }
+  }
+}
+
+/** Render the selected PDF page to PNG bytes at 2x scale with blueprint contrast enhancement. */
 export function renderPdfPageToBytes(bytes: Uint8Array, pageNumber = 1): Uint8Array {
   const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
   const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
@@ -66,6 +109,7 @@ export function renderPdfPageToBytes(bytes: Uint8Array, pageNumber = 1): Uint8Ar
   }
   const page = doc.loadPage(pageNumber - 1);
   const pix = page.toPixmap(mupdf.Matrix.scale(2.0, 2.0), mupdf.ColorSpace.DeviceRGB, false, true);
+  enhancePdfPixmapForVision(pix);
   const png = new Uint8Array(pix.asPNG());
   pix.destroy?.();
   page.destroy?.();
@@ -90,6 +134,7 @@ export function renderWithin(bytes: Uint8Array, mime: string, maxEdgePx: number,
   let scale = Math.min(2, maxEdgePx / longest);
   for (let i = 0; i < 8; i++) {
     const pix = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false, true);
+    if (mime === 'application/pdf') enhancePdfPixmapForVision(pix);
     const png = new Uint8Array(pix.asPNG());
     pix.destroy?.();
     if (png.length <= maxBytes) {

@@ -182,11 +182,16 @@ function emitEntity(
       const rotDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
       const ux = dx / len;
       const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const off = (e.dimLinePoint.x - e.p1.x) * nx + (e.dimLinePoint.y - e.p1.y) * ny;
+      const midTextX = (e.p1.x + e.p2.x) * 0.5 + nx * off;
+      const midTextY = (e.p1.y + e.p2.y) * 0.5 + ny * off;
       emitCommonEntity(out, 'DIMENSION', handles, ownerHandle, e.layer, 'AcDbDimension');
       out.push(
         pair(2, dimBlockName), // geometry block (the old code put the dim style name here)
         pair(10, e.dimLinePoint.x), pair(20, e.dimLinePoint.y), pair(30, 0),
-        pair(11, e.dimLinePoint.x + ux * (len / 2)), pair(21, e.dimLinePoint.y + uy * (len / 2)), pair(31, 0),
+        pair(11, midTextX), pair(21, midTextY), pair(31, 0),
         pair(70, 32), // aligned
         pair(71, 5), // rotated
         pair(1, '<>'), // let the block supply the text

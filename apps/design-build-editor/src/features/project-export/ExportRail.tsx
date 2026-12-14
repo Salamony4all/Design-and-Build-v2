@@ -3,6 +3,7 @@
 'use client';
 import React, { useState } from 'react';
 import {
+  Building2,
   CalendarRange,
   ClipboardCheck,
   Cuboid,
@@ -22,6 +23,8 @@ import { isPilotCommercialExcluded } from '@/features/window-pilot/install-pilot
 import type { GeometricTakeoff, StandaloneBoqRow } from '@/features/boq/geometric-takeoff';
 import type { ProjectPlanMetaInput } from '@/features/project-export/dynamic-project-planner';
 import type { StandaloneExportKind } from '@/features/project-export/standalone-export-suite';
+import type { ProjectSettingsState } from '@/features/project-settings/project-settings-store';
+import type { ProjectSettingsTabId } from '@/features/project-settings/ProjectSettingsDrawer';
 import type { BrandsByTier, MatchOption, VeChoice } from '@/features/boqflow/boqflow-match';
 import { BoqFlowCard, type BoqFlowMatchState } from '@/features/boqflow/BoqFlowCard';
 
@@ -75,13 +78,17 @@ export function filterCommercialNodes(nodes: Record<string, unknown>): Record<st
   return out;
 }
 
+export type ExportProjectMeta = Omit<Partial<ProjectSettingsState>, 'vatPercent' | 'contractDurationDays'> &
+  ProjectPlanMetaInput & { company?: string };
+
 export interface ExportRailProps {
   visible: boolean;
   onExport: (kind: StandaloneExportKind) => Promise<void> | void;
   onClose?: () => void;
   disabled?: boolean;
-  projectMeta?: ProjectPlanMetaInput & { company?: string };
-  onProjectMetaChange?: (next: ProjectPlanMetaInput & { company?: string }) => void;
+  projectMeta?: ExportProjectMeta;
+  onProjectMetaChange?: (next: ExportProjectMeta) => void;
+  onOpenProjectSettings?: (tab?: ProjectSettingsTabId) => void;
   takeoff?: GeometricTakeoff | null;
   boqRows?: StandaloneBoqRow[];
   onBoqRowChange?: (id: string, patch: { qty?: number; rate?: number }) => void;
@@ -104,6 +111,7 @@ export function ExportRail({
   disabled,
   projectMeta,
   onProjectMetaChange,
+  onOpenProjectSettings,
   takeoff,
   boqRows = [],
   onBoqRowChange,
@@ -123,7 +131,7 @@ export function ExportRail({
   if (!visible) return null;
 
   const meta = projectMeta || {};
-  const setMeta = (patch: Partial<ProjectPlanMetaInput & { company?: string }>) => {
+  const setMeta = (patch: Partial<ExportProjectMeta>) => {
     onProjectMetaChange?.({ ...meta, ...patch });
   };
   const netTotal = boqRows.reduce((s, r) => s + Number(r.qty || 0) * Number(r.rate || 0), 0);
@@ -154,62 +162,155 @@ export function ExportRail({
       {exportStatus && <p className="db-export__status" role="status">{exportStatus}</p>}
       {exportError && <p className="db-export__error" role="alert">{exportError}</p>}
 
-      {/* Standalone Project & Branding Quick Fields */}
-      {onProjectMetaChange && (
-        <details className="db-export__details" open={detailsOpen} onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
-        <summary>Project details{meta.projectName ? `: ${meta.projectName}` : ''}</summary>
-        <div style={{ display: 'grid', gap: 5, padding: 8, borderRadius: 10, background: 'rgba(248,250,252,0.8)', border: '1px solid var(--line)' }}>
-          <input
-            type="text"
-            value={meta.projectName || ''}
-            onChange={(e) => setMeta({ projectName: e.target.value })}
-            placeholder="Project Name"
-            style={{ width: '100%', padding: '5px 8px', fontSize: 11.5, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-          />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-            <input
-              type="text"
-              value={meta.clientName || ''}
-              onChange={(e) => setMeta({ clientName: e.target.value })}
-              placeholder="Client Name"
-              style={{ width: '100%', padding: '5px 8px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-            />
-            <input
-              type="text"
-              value={meta.company || ''}
-              onChange={(e) => setMeta({ company: e.target.value })}
-              placeholder="Company / Contractor"
-              style={{ width: '100%', padding: '5px 8px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-            />
+      {/* Project Branding & Title Block Card (opens full Project Settings Drawer) */}
+      {(onOpenProjectSettings || onProjectMetaChange) && (
+        <div
+          style={{
+            marginBottom: 10,
+            padding: 10,
+            borderRadius: 11,
+            background: 'linear-gradient(180deg, rgba(248,250,252,0.95) 0%, rgba(255,255,255,0.98) 100%)',
+            border: '1px solid var(--line-strong)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 7 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              {meta.companyLogo ? (
+                <div
+                  style={{
+                    height: 24,
+                    maxWidth: 74,
+                    padding: '2px 5px',
+                    borderRadius: 5,
+                    background: meta.companyLogoIsLight ? '#0f172a' : '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  title={meta.company || 'Company Logo'}
+                >
+                  <img src={meta.companyLogo} alt="" style={{ maxHeight: 19, maxWidth: 64, objectFit: 'contain' }} />
+                </div>
+              ) : (
+                <Building2 size={14} style={{ color: '#2563eb', flexShrink: 0 }} />
+              )}
+              {meta.clientLogo && (
+                <div
+                  style={{
+                    height: 24,
+                    maxWidth: 74,
+                    padding: '2px 5px',
+                    borderRadius: 5,
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  title={meta.clientName || 'Client Logo'}
+                >
+                  <img src={meta.clientLogo} alt="" style={{ maxHeight: 19, maxWidth: 64, objectFit: 'contain' }} />
+                </div>
+              )}
+            </div>
+            <span
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '2px 6px',
+                borderRadius: 999,
+                background: meta.companyLogo && meta.clientLogo ? '#dcfce7' : '#eff6ff',
+                color: meta.companyLogo && meta.clientLogo ? '#166534' : '#1d4ed8',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {meta.revision || 'Rev 00'}
+            </span>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 78px 66px', gap: 5 }}>
-            <input
-              type="text"
-              value={meta.locationZone || ''}
-              onChange={(e) => setMeta({ locationZone: e.target.value })}
-              placeholder="Location"
-              style={{ width: '100%', padding: '5px 8px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-            />
-            <input
-              type="number"
-              min={15}
-              max={720}
-              value={meta.contractDurationDays ?? ''}
-              onChange={(e) => setMeta({ contractDurationDays: e.target.value ? Number(e.target.value) : undefined })}
-              placeholder="Auto Days"
-              title="Contract duration in days (blank = auto scale)"
-              style={{ width: '100%', padding: '5px 6px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-            />
-            <input
-              type="text"
-              value={meta.currency || 'OMR'}
-              onChange={(e) => setMeta({ currency: e.target.value })}
-              placeholder="OMR"
-              style={{ width: '100%', padding: '5px 6px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
-            />
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', lineHeight: 1.25 }}>
+            {meta.projectName || 'Set project name & title block'}
           </div>
+          <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2, lineHeight: 1.35 }}>
+            {[
+              meta.company || 'Design & Build Studio',
+              meta.clientName ? `Client: ${meta.clientName}` : '',
+              meta.projectNumber ? meta.projectNumber : '',
+              meta.currency || 'OMR',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+
+          {onOpenProjectSettings ? (
+            <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+              <button
+                type="button"
+                onClick={() => onOpenProjectSettings('core')}
+                style={{
+                  flex: 1,
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  borderRadius: 7,
+                  border: '1px solid #bfdbfe',
+                  background: '#eff6ff',
+                  color: '#1d4ed8',
+                  cursor: 'pointer',
+                }}
+              >
+                Project Details
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenProjectSettings('branding')}
+                style={{
+                  flex: 1,
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  borderRadius: 7,
+                  border: '1px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#1e293b',
+                  cursor: 'pointer',
+                }}
+              >
+                {meta.companyLogo || meta.clientLogo ? 'Edit Logos' : '+ Add Logos'}
+              </button>
+            </div>
+          ) : (
+            <details className="db-export__details" open={detailsOpen} onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+              <summary>Quick project details</summary>
+              <div style={{ display: 'grid', gap: 5, marginTop: 6 }}>
+                <input
+                  type="text"
+                  value={meta.projectName || ''}
+                  onChange={(e) => setMeta({ projectName: e.target.value })}
+                  placeholder="Project Name"
+                  style={{ width: '100%', padding: '5px 8px', fontSize: 11.5, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                  <input
+                    type="text"
+                    value={meta.clientName || ''}
+                    onChange={(e) => setMeta({ clientName: e.target.value })}
+                    placeholder="Client Name"
+                    style={{ width: '100%', padding: '5px 8px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
+                  />
+                  <input
+                    type="text"
+                    value={meta.company || ''}
+                    onChange={(e) => setMeta({ company: e.target.value })}
+                    placeholder="Company / Contractor"
+                    style={{ width: '100%', padding: '5px 8px', fontSize: 11, borderRadius: 7, border: '1px solid var(--line-strong)', background: '#fff' }}
+                  />
+                </div>
+              </div>
+            </details>
+          )}
         </div>
-        </details>
       )}
 
       {/* Post-Build 3D Geometric Takeoff Summary & Inline BOQ Editor */}

@@ -1,0 +1,216 @@
+// features/furniture/workspace-library.ts
+// Browser runtime installer & Pascal AssetInput resolver for the expanded
+// Workspace 3D Models Library (`workspace-library-catalog.ts`).
+
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { ItemNode, type AnyNode, type AssetInput } from '@pascal-app/core';
+import { getPascalStores } from 'design-build-simplified-viewer-shell';
+import { uid } from '@/harness/ai-scene-install/helpers';
+import {
+  COMMERCIAL_GLB_BY_SLUG,
+  resolveCommercialAssetUrl,
+} from './commercial-glb-catalog';
+import {
+  buildCustomFurnitureGroup,
+  disposeObject3D,
+  recipeSignature,
+  type CustomModelRecipe,
+} from './custom-model-builder';
+import {
+  PLAN_FURNITURE_SOURCE,
+  registerManagedGlbBlob,
+} from './plan-furniture';
+import {
+  WORKSPACE_LIBRARY_BY_ID,
+  WORKSPACE_LIBRARY_CATEGORIES,
+  WORKSPACE_MODEL_LIBRARY,
+  WORKSPACE_THUMB_SVG,
+  buildWorkspaceLibraryRecipe,
+  getWorkspaceLibraryThumbnail,
+  type WorkspaceLibraryCategory,
+  type WorkspaceLibraryCategoryMeta,
+  type WorkspaceLibraryItem,
+} from './workspace-library-catalog';
+
+export {
+  WORKSPACE_LIBRARY_BY_ID,
+  WORKSPACE_LIBRARY_CATEGORIES,
+  WORKSPACE_MODEL_LIBRARY,
+  buildWorkspaceLibraryRecipe,
+  getWorkspaceLibraryThumbnail,
+  type WorkspaceLibraryCategory,
+  type WorkspaceLibraryCategoryMeta,
+  type WorkspaceLibraryItem,
+};
+
+const proceduralExporter = new GLTFExporter();
+const proceduralBlobCache = new Map<string, Promise<string>>();
+
+/**
+ * Resolves a workspace library entry into a ready-to-place Pascal `AssetInput`
+ * (either a verified commercial GLB URL or a cached procedural GLB `blob:` URL).
+ */
+export async function resolveWorkspaceLibraryAsset(
+  item: WorkspaceLibraryItem,
+  originOverride?: string,
+): Promise<{ asset: AssetInput; geometrySpec?: CustomModelRecipe; catalogId?: string }> {
+  if (item.commercialSlug) {
+    const entry = COMMERCIAL_GLB_BY_SLUG.get(item.commercialSlug);
+    if (entry) {
+      const [natW, natH, natD] = entry.dimensionsM;
+      const [tw, th, td] = item.dimensionsM;
+      const sx = item.scaleOverride?.[0] ?? Math.max(0.65, Math.min(1.5, tw / Math.max(0.2, natW)));
+      const sy = item.scaleOverride?.[1] ?? Math.max(0.75, Math.min(1.3, th / Math.max(0.2, natH)));
+      const sz = item.scaleOverride?.[2] ?? Math.max(0.65, Math.min(1.5, td / Math.max(0.2, natD)));
+      const src = resolveCommercialAssetUrl(entry.src, entry.cdnSrc, originOverride);
+      const thumbnail = resolveCommercialAssetUrl(entry.thumbnail, entry.cdnThumbnail, originOverride);
+      const asset: AssetInput = {
+        id: item.id,
+        category: 'furniture',
+        tags: ['floor', ...item.tags],
+        name: item.name,
+        src,
+        thumbnail,
+        dimensions: [
+          Math.round(natW * sx * 1000) / 1000,
+          Math.round(natH * sy * 1000) / 1000,
+          Math.round(natD * sz * 1000) / 1000,
+        ],
+        offset: [0, item.offsetY ?? 0, 0],
+        rotation: [0, 0, 0],
+        scale: [
+          Math.round(sx * 1000) / 1000,
+          Math.round(sy * 1000) / 1000,
+          Math.round(sz * 1000) / 1000,
+        ],
+      };
+      return { asset, catalogId: entry.slug };
+    }
+  }
+
+  const recipe = buildWorkspaceLibraryRecipe(item);
+  const sig = recipeSignature(recipe);
+  let urlPromise = proceduralBlobCache.get(sig);
+  if (!urlPromise) {
+    urlPromise = (async () => {
+      const group = buildCustomFurnitureGroup(recipe);
+      try {
+        const glb = (await proceduralExporter.parseAsync(group, { binary: true })) as ArrayBuffer;
+        return registerManagedGlbBlob(glb);
+      } finally {
+        disposeObject3D(group);
+      }
+    })();
+    urlPromise.catch(() => proceduralBlobCache.delete(sig));
+    proceduralBlobCache.set(sig, urlPromise);
+  }
+  const src = await urlPromise;
+  const asset: AssetInput = {
+    id: item.id,
+    category: 'furniture',
+    tags: ['floor', ...item.tags],
+    name: item.name,
+    src,
+    thumbnail: WORKSPACE_THUMB_SVG,
+    dimensions: [...item.dimensionsM],
+    offset: [0, item.offsetY ?? 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
+  return { asset, geometrySpec: recipe };
+}
+
+function findPlacementPoint(nodes: Record<string, Record<string, unknown>>): { levelId: string; x: number; z: number } | null {
+  let levelId: string | null = null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const occupied: Array<[number, number]> = [];
+
+  for (const [id, n] of Object.entries(nodes)) {
+    if (!n) continue;
+    if (n.type === 'wall' && typeof n.parentId === 'string') {
+      if (!levelId) levelId = n.parentId;
+      const s = Array.isArray(n.start) ? (n.start as number[]) : null;
+      const e = Array.isArray(n.end) ? (n.end as number[]) : null;
+      if (s && e && s.length >= 2 && e.length >= 2) {
+        minX = Math.min(minX, s[0]!, e[0]!);
+        maxX = Math.max(maxX, s[0]!, e[0]!);
+        minZ = Math.min(minZ, s[1]!, e[1]!);
+        maxZ = Math.max(maxZ, s[1]!, e[1]!);
+      }
+    } else if (n.type === 'level' && !levelId) {
+      levelId = id;
+    } else if (n.type === 'item' && Array.isArray(n.position) && n.position.length >= 3) {
+      occupied.push([Number(n.position[0]) || 0, Number(n.position[2]) || 0]);
+    }
+  }
+  if (!levelId) return null;
+  let cx = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) / 2 : 0;
+  let cz = Number.isFinite(minZ) && Number.isFinite(maxZ) ? (minZ + maxZ) / 2 : 0;
+
+  // Gently stagger newly placed items in a spiral if another item sits within 0.65m of center
+  for (let step = 0; step < 16; step++) {
+    const rad = step === 0 ? 0 : 0.9 + Math.floor((step - 1) / 4) * 0.9;
+    const ang = ((step - 1) % 4) * (Math.PI / 2) + Math.PI / 4;
+    const tx = cx + (step === 0 ? 0 : Math.cos(ang) * rad);
+    const tz = cz + (step === 0 ? 0 : Math.sin(ang) * rad);
+    if (!occupied.some(([ox, oz]) => Math.hypot(ox - tx, oz - tz) < 0.65)) {
+      cx = tx;
+      cz = tz;
+      break;
+    }
+  }
+  return { levelId, x: Math.round(cx * 1000) / 1000, z: Math.round(cz * 1000) / 1000 };
+}
+
+/**
+ * Instantly installs a Workspace Library 3D model onto the active floor level as a persisted
+ * Pascal ItemNode, ready to drag, rotate, render, and export to BOQ/shop drawings.
+ */
+export async function installWorkspaceLibraryModel(
+  modelId: string,
+  positionOverride?: [number, number],
+): Promise<{ nodeId: string; item: WorkspaceLibraryItem } | null> {
+  const item = WORKSPACE_LIBRARY_BY_ID.get(modelId);
+  if (!item) return null;
+
+  const scene = getPascalStores().useScene.getState() as unknown as {
+    nodes: Record<string, Record<string, unknown>>;
+    createNodes: (ops: { node: unknown; parentId?: string }[]) => void;
+  };
+  const spot = findPlacementPoint(scene.nodes ?? {});
+  if (!spot) return null;
+
+  const { asset, geometrySpec, catalogId } = await resolveWorkspaceLibraryAsset(item);
+  const nodeId = uid('item');
+  const px = positionOverride ? positionOverride[0] : spot.x;
+  const pz = positionOverride ? positionOverride[1] : spot.z;
+
+  const node = ItemNode.parse({
+    id: nodeId,
+    name: item.name,
+    parentId: spot.levelId,
+    position: [px, 0, pz],
+    rotation: [0, 0, 0],
+    asset,
+    metadata: {
+      source: PLAN_FURNITURE_SOURCE,
+      pieceId: `ws_${nodeId}`,
+      libraryId: item.id,
+      libraryCategory: item.category,
+      kind: item.kind,
+      subtype: item.subtype,
+      room: item.category === 'meeting' ? 'meeting' : 'office',
+      shape: item.procedural?.shape ?? 'rect',
+      sizeM: [item.dimensionsM[0], item.dimensionsM[2]],
+      ...(item.seats ? { seats: item.seats } : {}),
+      ...(catalogId ? { catalogId } : {}),
+      ...(geometrySpec ? { geometrySpec } : {}),
+    },
+  } as never) as AnyNode;
+
+  scene.createNodes([{ node, parentId: spot.levelId }]);
+  return { nodeId, item };
+}

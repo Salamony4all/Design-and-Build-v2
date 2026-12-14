@@ -1,6 +1,7 @@
 'use client';
 
 import { DoorNode } from '@pascal-app/core';
+import { isGlassWallNode, resolvePascalDoorRenderConfig } from './door-type-map';
 
 /**
  * Live Pascal DoorNode installer for the verified Pure MuPDF door-extraction set.
@@ -156,9 +157,24 @@ export function installLiveDoors(ctx: LiveDoorInstallerContext, doors: LiveDoorC
       start, end, intervalStartM, intervalEndM, doorCentreY,
     );
 
+    const hostIsGlass = isGlassWallNode(wallNode);
+    const doorCfg = resolvePascalDoorRenderConfig({
+      rawDoorType: dr.doorType,
+      widthM: dr.widthM,
+      glazed: dr.glazed || hostIsGlass,
+      hostedOnGlassPartition: hostIsGlass,
+    });
+    const isGlazedDoor = Boolean(dr.glazed || hostIsGlass || doorCfg.glazed);
+    const baseLabel =
+      doorCfg.doorType === 'double' || doorCfg.doorType === 'french'
+        ? isGlazedDoor ? 'Double Glass Door' : 'Double Door'
+        : doorCfg.doorType === 'sliding'
+          ? isGlazedDoor ? 'Sliding Glass Door' : 'Sliding Door'
+          : isGlazedDoor ? 'Glass Door' : 'Door';
+
     const node = DoorNode.parse({
       id: `door_${dr.doorAssemblyId.replace(/[^a-zA-Z0-9_]/g, '_').slice(-12)}_${liveId.slice(-6)}`,
-      name: `Door ${dr.wallId} ${dr.doorAssemblyId.slice(-6)}`,
+      name: `${baseLabel} ${dr.wallId} ${dr.doorAssemblyId.slice(-6)}`,
       parentId: liveId,
       wallId: liveId,
       // Production door: participates in BOQ / schedules / exports like windows.
@@ -166,6 +182,7 @@ export function installLiveDoors(ctx: LiveDoorInstallerContext, doors: LiveDoorC
       metadata: {
         sourceDoorAssemblyId: dr.doorAssemblyId,
         physicalWallId: dr.wallId,
+        extractedDoorType: dr.doorType,
         sourceMappingHash: SOURCE_HASH,
         sourceHash: SOURCE_HASH,
         evidenceMode: dr.evidenceMode,
@@ -183,18 +200,24 @@ export function installLiveDoors(ctx: LiveDoorInstallerContext, doors: LiveDoorC
         worldCentre,
         wallLocalIntervalStartM: intervalStartM,
         wallLocalIntervalEndM: intervalEndM,
+        ...(isGlazedDoor ? { glazed: true, doorMaterial: 'glass' } : {}),
+        ...(hostIsGlass ? { hostedOnGlassPartition: true } : {}),
       },
       width: dr.widthM,
       height: PILOT_DEFAULTS.height,
-      frameThickness: PILOT_DEFAULTS.frameThickness,
-      frameDepth: PILOT_DEFAULTS.frameDepth,
-      threshold: PILOT_DEFAULTS.threshold,
+      doorType: doorCfg.doorType,
+      leafCount: doorCfg.leafCount,
+      contentPadding: doorCfg.contentPadding,
+      segments: doorCfg.segments,
+      frameThickness: doorCfg.frameThickness ?? PILOT_DEFAULTS.frameThickness,
+      frameDepth: doorCfg.frameDepth ?? PILOT_DEFAULTS.frameDepth,
+      threshold: doorCfg.threshold ?? PILOT_DEFAULTS.threshold,
       thresholdHeight: PILOT_DEFAULTS.thresholdHeight,
+      ...(doorCfg.slots ? { slots: doorCfg.slots } : {}),
       hingesSide: dr.hingeSide,
       swingDirection: dr.swingDirection,
-      ...(dr.glazed
-        ? { segments: [{ type: 'glass', heightRatio: 1, columnRatios: [1], dividerThickness: 0.03, panelDepth: 0.01, panelInset: 0.04 }] }
-        : {}),
+      handle: true,
+      handleHeight: 1.05,
       position: localPosition,
       rotation: localRotation,
     } as never);

@@ -30,6 +30,43 @@ const edgeMaterial = new LineBasicNodeMaterial({
   depthWrite: false,
 })
 
+function isGlassPartitionWall(wall: unknown): boolean {
+  if (!wall || typeof wall !== 'object') return false
+  const w = wall as Record<string, unknown>
+  if (w.glass === true || w.materialPreset === 'glass') return true
+  const mat = w.material as { preset?: unknown; type?: unknown } | undefined
+  if (mat?.preset === 'glass' || mat?.type === 'glass') return true
+  const meta = w.metadata as Record<string, unknown> | undefined
+  if (!meta) return false
+  if (meta.glass === true) return true
+  const cls = String(meta.wallClassification ?? '').toUpperCase()
+  if (cls === 'GLASS_PARTITION' || cls === 'POD_GLAZING') return true
+  const manual = meta.manualWallTreatment as { surfaceMode?: unknown } | undefined
+  return manual?.surfaceMode === 'clear-glass' || manual?.surfaceMode === 'fluted-glass'
+}
+
+const GLASS_PARTITION_DOOR_PROPS = {
+  frameThickness: 0.028,
+  frameDepth: 0.055,
+  contentPadding: [0.022, 0.022] as [number, number],
+  threshold: false,
+  segments: [
+    {
+      type: 'glass' as const,
+      heightRatio: 1,
+      columnRatios: [1],
+      dividerThickness: 0.03,
+      panelDepth: 0.01,
+      panelInset: 0.04,
+    },
+  ],
+  slots: {
+    frame: 'library:preset-nearblack',
+    panel: 'library:preset-nearblack',
+    hardware: 'library:metal-chrome',
+  },
+}
+
 /**
  * Door tool — places DoorNodes on walls only.
  * Doors always sit at floor level (clampedY = height/2).
@@ -106,14 +143,19 @@ export const DoorTool: React.FC = () => {
 
       const { clampedX, clampedY } = clampToWall(event.node, localX, width, height)
 
+      const hostIsGlass = isGlassPartitionWall(event.node)
       const node = DoorNode.parse({
         position: [clampedX, clampedY, 0],
         rotation: [0, itemRotation, 0],
         side,
         wallId: event.node.id,
         parentId: event.node.id,
-        metadata: { isTransient: true },
-      })
+        ...(hostIsGlass ? GLASS_PARTITION_DOOR_PROPS : {}),
+        metadata: {
+          isTransient: true,
+          ...(hostIsGlass ? { glazed: true, hostedOnGlassPartition: true, doorMaterial: 'glass' } : {}),
+        },
+      } as never)
 
       useScene.getState().createNode(node, event.node.id as AnyNodeId)
       draftRef.current = node
@@ -237,7 +279,8 @@ export const DoorTool: React.FC = () => {
         const wall = n.parentId ? state.nodes[n.parentId as AnyNodeId] : undefined
         return wall?.parentId === levelId
       }).length
-      const name = `Door ${doorCount + 1}`
+      const hostIsGlass = isGlassPartitionWall(event.node)
+      const name = `${hostIsGlass ? 'Glass Door' : 'Door'} ${doorCount + 1}`
 
       const node = DoorNode.parse({
         name,
@@ -248,20 +291,23 @@ export const DoorTool: React.FC = () => {
         parentId: event.node.id,
         width: draft.width,
         height: draft.height,
-        frameThickness: draft.frameThickness,
-        frameDepth: draft.frameDepth,
-        threshold: draft.threshold,
+        frameThickness: hostIsGlass ? GLASS_PARTITION_DOOR_PROPS.frameThickness : draft.frameThickness,
+        frameDepth: hostIsGlass ? GLASS_PARTITION_DOOR_PROPS.frameDepth : draft.frameDepth,
+        contentPadding: hostIsGlass ? GLASS_PARTITION_DOOR_PROPS.contentPadding : draft.contentPadding,
+        threshold: hostIsGlass ? false : draft.threshold,
         thresholdHeight: draft.thresholdHeight,
         hingesSide: draft.hingesSide,
         swingDirection: draft.swingDirection,
-        segments: draft.segments,
+        segments: hostIsGlass ? GLASS_PARTITION_DOOR_PROPS.segments : draft.segments,
+        ...(hostIsGlass ? { slots: GLASS_PARTITION_DOOR_PROPS.slots } : {}),
         handle: draft.handle,
         handleHeight: draft.handleHeight,
         handleSide: draft.handleSide,
         doorCloser: draft.doorCloser,
         panicBar: draft.panicBar,
         panicBarHeight: draft.panicBarHeight,
-      })
+        ...(hostIsGlass ? { metadata: { glazed: true, hostedOnGlassPartition: true, doorMaterial: 'glass' } } : {}),
+      } as never)
 
       useScene.getState().createNode(node, event.node.id as AnyNodeId)
       useViewer.getState().setSelection({ selectedIds: [node.id] })

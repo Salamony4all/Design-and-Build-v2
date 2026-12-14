@@ -1,7 +1,7 @@
 // features/conversation/Composer.tsx — start-screen cards and the bottom prompt bar.
 'use client';
 import React, { useRef, useState } from 'react';
-import { Plus, Sparkles, ArrowUp, X, FileText, Image as ImageIcon, Upload, PenLine, Box, Download, FileSpreadsheet, ClipboardCheck, CalendarRange, Presentation, Sofa, Ruler, Cuboid } from 'lucide-react';
+import { Plus, Sparkles, ArrowUp, X, FileText, Image as ImageIcon, Upload, PenLine, Box, Download, FileSpreadsheet, ClipboardCheck, CalendarRange, Sofa, Ruler, Stamp, ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { AttachmentRef } from 'design-build-conversation-core';
 import { attachmentRepository } from './attachment-repository';
 import renderStyles from '@/features/render/RenderStudio.module.css';
@@ -31,17 +31,27 @@ export interface ComposerProps {
   onQuickRender?: () => void;
   /** Opens the export suite (set once a model is built). */
   onOpenExport?: () => void;
+  /** Project branding & logos summary surfaced on the start screen. */
+  projectBranding?: {
+    projectName?: string;
+    companyName?: string;
+    companyLogo?: string | null;
+    companyLogoIsLight?: boolean;
+    clientLogo?: string | null;
+    clientLogoIsLight?: boolean;
+    hasBasics?: boolean;
+    onOpenBranding?: () => void;
+  };
 }
 
 /** What the export suite hands over (shown on the start screen). */
 export const EXPORT_SUITE_ITEMS: { label: string; detail: string; Icon: typeof Download }[] = [
-  { label: 'BOQ', detail: 'Excel + PDF', Icon: FileSpreadsheet },
-  { label: 'Submittals', detail: 'MAS · MIR · WIR', Icon: ClipboardCheck },
-  { label: 'Programme', detail: 'Excel + MS Project', Icon: CalendarRange },
-  { label: 'Presentation', detail: 'PowerPoint + PDF', Icon: Presentation },
-  { label: 'FF&E', detail: 'Schedule + mood board', Icon: Sofa },
-  { label: 'Drawings', detail: 'Plans + renders', Icon: Ruler },
-  { label: '3D model', detail: 'Scene + takeoff', Icon: Cuboid },
+  { label: 'ISO A3 Drawings', detail: 'R2018 DWG · DXF · Vector PDF', Icon: Ruler },
+  { label: 'Net-Area BOQ', detail: 'Enclosed takeoff · Excel + PDF', Icon: FileSpreadsheet },
+  { label: 'Photoreal Renders', detail: 'AI studio views · 3D walk', Icon: Sparkles },
+  { label: 'Submittals', detail: 'MAS · MIR · WIR · Delivery', Icon: ClipboardCheck },
+  { label: 'FF&E & Joinery', detail: 'Schedules · mood board · cuts', Icon: Sofa },
+  { label: 'Programme', detail: 'Gantt Excel · MS Project XML', Icon: CalendarRange },
 ];
 
 function fmtSize(bytes?: number): string {
@@ -51,7 +61,8 @@ function fmtSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const isPdfFile = (f: File) => f.type.includes('pdf') || /\.pdf$/i.test(f.name);
+const isCadFile = (f: File) => /\.(dwg|dxf)$/i.test(f.name) || /acad|dwg|dxf/i.test(f.type);
+const isVectorDrawingFile = (f: File) => f.type.includes('pdf') || /\.pdf$/i.test(f.name) || isCadFile(f);
 
 export function Composer(props: ComposerProps) {
   const [text, setText] = useState('');
@@ -62,15 +73,16 @@ export function Composer(props: ComposerProps) {
   const method = props.method ?? 'geometric';
 
   const toRefs = (files: File[]): AttachmentRef[] => files.map((f) => {
-    const pdf = isPdfFile(f);
+    const vectorDrawing = isVectorDrawingFile(f);
+    const cad = isCadFile(f);
     const id = crypto.randomUUID();
     attachmentRepository.put(id, f);
     return {
       id,
-      kind: pdf ? 'pdf' : 'image',
+      kind: vectorDrawing ? 'pdf' : 'image',
       name: f.name,
       byteSize: f.size,
-      mime: f.type || (pdf ? 'application/pdf' : 'application/octet-stream'),
+      mime: f.type || (cad ? 'application/acad' : vectorDrawing ? 'application/pdf' : 'application/octet-stream'),
     };
   });
 
@@ -154,7 +166,7 @@ export function Composer(props: ComposerProps) {
             type="button"
             className="db-gemini-add-btn"
             onClick={() => fileRef.current?.click()}
-            title="Upload a new plan (PDF or image)"
+            title="Upload a new plan (PDF, DWG, DXF, or image)"
             aria-label="Upload a new plan"
           >
             <Plus size={17} />
@@ -163,7 +175,7 @@ export function Composer(props: ComposerProps) {
             ref={fileRef}
             type="file"
             hidden
-            accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg"
+            accept="application/pdf,.pdf,.dwg,.dxf,image/png,image/jpeg,.png,.jpg,.jpeg"
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               if (files.length > 0) addFiles(files.slice(0, 1));
@@ -242,12 +254,17 @@ export function Composer(props: ComposerProps) {
     );
   }
 
-  // ---- Start screen: upload a plan, or start from scratch ----
+  // ---- Studio Start Screen: Asymmetric Dropzone + PRO & Branding Stack + Handover Suite ----
+  const branding = props.projectBranding;
+  const hasLogos = Boolean(branding?.companyLogo || branding?.clientLogo);
+  const formatTags = method === 'geometric' ? ['DWG', 'DXF', 'PDF'] : ['PDF', 'DWG', 'DXF', 'PNG', 'JPG'];
+
   return (
-    <div className="db-landing-hub">
-      <div className="db-landing-cards">
+    <div className="db-studio-hub">
+      <div className="db-studio-grid">
+        {/* Primary Hero Dropzone */}
         <div
-          className={`db-landing-card db-landing-card--upload ${drag ? 'is-drag' : ''}`}
+          className={`db-studio-drop ${drag ? 'is-drag' : ''}`}
           onClick={() => fileRef.current?.click()}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); } }}
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
@@ -266,23 +283,34 @@ export function Composer(props: ComposerProps) {
             ref={fileRef}
             type="file"
             hidden
-            accept={method === 'geometric' ? 'application/pdf,.pdf' : 'application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg'}
+            accept={method === 'geometric' ? 'application/pdf,.pdf,.dwg,.dxf' : 'application/pdf,.pdf,.dwg,.dxf,image/png,image/jpeg,.png,.jpg,.jpeg'}
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               if (files.length > 0) addFiles(files.slice(0, 1));
               e.target.value = '';
             }}
           />
-          <div className="db-landing-card__icon-box db-landing-card__icon-box--blue">
-            <Upload size={26} strokeWidth={2.2} />
+
+          <div className="db-studio-drop__top">
+            <div className="db-studio-drop__icon">
+              <Upload size={22} strokeWidth={2} />
+            </div>
+            <div className="db-studio-formats" aria-label="Supported file formats">
+              {formatTags.map((ext) => (
+                <span key={ext} className="db-studio-format-tag">{ext}</span>
+              ))}
+            </div>
           </div>
-          <div className="db-landing-card__body">
-            <h2 className="db-landing-card__title">Upload a floor plan</h2>
-            <p className="db-landing-card__desc">
-              {drag ? 'Drop it here' : 'Drop a PDF here or click to choose. Walls, doors and windows become a 3D model.'}
+
+          <div className="db-studio-drop__copy">
+            <h2>{drag ? 'Release to build your 3D model' : 'Upload an architectural floor plan'}</h2>
+            <p>
+              Drop a drawing here or click to browse. Native CAD layers, blocks, doors, windows,
+              and room areas are traced straight into 3D.
             </p>
           </div>
-          <div className="db-landing-card__pills" onClick={(e) => e.stopPropagation()}>
+
+          <div className="db-studio-drop__controls" onClick={(e) => e.stopPropagation()}>
             <div className="db-method-pill" role="radiogroup" aria-label="How to read the plan">
               <button
                 type="button"
@@ -291,7 +319,7 @@ export function Composer(props: ComposerProps) {
                 className={`db-method-pill__btn ${method === 'geometric' ? 'is-active' : ''}`}
                 onClick={(e) => { e.stopPropagation(); setNotice(null); props.onMethod?.('geometric'); }}
               >
-                Precise
+                Precise CAD
               </button>
               <button
                 type="button"
@@ -300,7 +328,7 @@ export function Composer(props: ComposerProps) {
                 className={`db-method-pill__btn ${method === 'ai' ? 'is-active' : ''}`}
                 onClick={(e) => { e.stopPropagation(); setNotice(null); props.onMethod?.('ai'); }}
               >
-                AI
+                AI Vision
               </button>
             </div>
             {method === 'ai' && props.aiExtractionControls && (
@@ -313,64 +341,108 @@ export function Composer(props: ComposerProps) {
                   checked={!!props.furnitureCheck}
                   onChange={(e) => props.onFurnitureCheck?.(e.target.checked)}
                 />
-                <span>AI checks the furniture names</span>
+                <span>AI verifies furniture names</span>
               </label>
             )}
           </div>
-          <p className="db-landing-card__hint">
-            {method === 'geometric'
-              ? props.aiReady && props.furnitureCheck && props.onFurnitureCheck
-                ? 'CAD geometry and furniture locations come from the drawing; your AI key checks furniture names.'
-                : 'CAD geometry and furniture locations come from the drawing. No AI key needed.'
-              : 'Reads scans and images too, using your AI key.'}
-          </p>
+
+          <div className="db-studio-drop__foot" onClick={(e) => e.stopPropagation()}>
+            <span className="db-studio-drop__hint">
+              {method === 'geometric'
+                ? props.aiReady && props.furnitureCheck && props.onFurnitureCheck
+                  ? 'Vector geometry + high-contrast AI furniture verification.'
+                  : 'Exact vector geometry & native CAD blocks — no AI key required.'
+                : 'Reads scanned PDFs & floor-plan images using your AI key.'}
+            </span>
+            <button
+              type="button"
+              className="db-studio-sample-btn"
+              onClick={() => props.onStartImport?.()}
+            >
+              Try sample plan <ArrowRight size={13} aria-hidden />
+            </button>
+          </div>
         </div>
 
-        <div
-          className="db-landing-card db-landing-card--pro"
-          onClick={() => props.onStartPro?.()}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onStartPro?.(); } }}
-          role="button"
-          tabIndex={0}
-          aria-label="Start from scratch in the PRO editor"
-        >
-          <div className="db-landing-card__icon-box db-landing-card__icon-box--violet">
-            <PenLine size={26} strokeWidth={2.2} />
-          </div>
-          <div className="db-landing-card__body">
-            <div className="db-landing-card__title-row">
-              <h2 className="db-landing-card__title">Start from scratch</h2>
-              <span className="db-pro-badge">PRO</span>
+        {/* Right Column: Secondary Studio Actions */}
+        <div className="db-studio-side">
+          <div
+            className="db-studio-card db-studio-card--pro"
+            onClick={() => props.onStartPro?.()}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onStartPro?.(); } }}
+            role="button"
+            tabIndex={0}
+            aria-label="Start from scratch in the PRO editor"
+          >
+            <div className="db-studio-card__head">
+              <div className="db-studio-card__icon db-studio-card__icon--ink">
+                <PenLine size={18} strokeWidth={2} />
+              </div>
+              <span className="db-studio-pill">3D PRO Studio</span>
             </div>
-            <p className="db-landing-card__desc">
-              Draw walls, doors and windows yourself in the full 3D editor.
-            </p>
-          </div>
-          <div className="db-landing-card__pills">
-            <span className="db-landing-card__action-label">
-              Open the editor <span aria-hidden>→</span>
+            <h3>Start from scratch</h3>
+            <p>Draft walls, glass partitions, openings, and custom joinery directly in the 3D editor.</p>
+            <span className="db-studio-card__cta">
+              Open studio editor <ArrowRight size={14} aria-hidden />
             </span>
+          </div>
+
+          <div
+            className="db-studio-card db-studio-card--brand"
+            onClick={() => branding?.onOpenBranding?.()}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); branding?.onOpenBranding?.(); } }}
+            role="button"
+            tabIndex={0}
+            aria-label="Configure project details and logos"
+          >
+            <div className="db-studio-card__head">
+              <div className="db-studio-card__icon db-studio-card__icon--blue">
+                <Stamp size={18} strokeWidth={2} />
+              </div>
+              <span className={`db-studio-status ${hasLogos || branding?.hasBasics ? 'is-ready' : ''}`}>
+                {hasLogos || branding?.hasBasics ? (
+                  <>
+                    <CheckCircle2 size={12} aria-hidden /> Ready
+                  </>
+                ) : (
+                  'BOQ v2 Sync'
+                )}
+              </span>
+            </div>
+            <h3>
+              {branding?.projectName?.trim()
+                ? branding.projectName.trim()
+                : 'Project & title block branding'}
+            </h3>
+            <p>
+              {hasLogos
+                ? 'Company & Client logos stamped across ISO A3 drawings, BOQ, submittals & programme.'
+                : 'Add Company & Client logos and project details — or import directly from BOQ Flow v2.'}
+            </p>
+            {hasLogos ? (
+              <div className="db-studio-brand-logos">
+                {branding?.companyLogo && (
+                  <span className={`db-studio-logo-chip ${branding.companyLogoIsLight ? 'is-dark' : ''}`}>
+                    <img src={branding.companyLogo} alt="Company logo" />
+                  </span>
+                )}
+                {branding?.clientLogo && (
+                  <span className={`db-studio-logo-chip ${branding.clientLogoIsLight ? 'is-dark' : ''}`}>
+                    <img src={branding.clientLogo} alt="Client logo" />
+                  </span>
+                )}
+                <span className="db-studio-card__cta">
+                  Edit <ArrowRight size={13} aria-hidden />
+                </span>
+              </div>
+            ) : (
+              <span className="db-studio-card__cta">
+                Configure logos &amp; title block <ArrowRight size={14} aria-hidden />
+              </span>
+            )}
           </div>
         </div>
       </div>
-
-      <section className="db-landing-suite" aria-label="Export suite">
-        <div className="db-landing-suite__head">
-          <span className="db-landing-suite__icon" aria-hidden><Download size={15} strokeWidth={2.4} /></span>
-          <div>
-            <h3>Export suite</h3>
-            <p>Every model comes with a full Design &amp; Build package: download it file by file, or all at once as one ZIP.</p>
-          </div>
-        </div>
-        <ul className="db-landing-suite__list">
-          {EXPORT_SUITE_ITEMS.map(({ label, detail, Icon }) => (
-            <li key={label}>
-              <Icon size={15} aria-hidden />
-              <span><b>{label}</b><small>{detail}</small></span>
-            </li>
-          ))}
-        </ul>
-      </section>
 
       {pending.length > 0 && (
         <div className="db-landing-pending">
@@ -393,14 +465,28 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
 
-      <div className="db-landing-sample">
-        <span>No drawing at hand?</span>
-        <button type="button" className="db-link" onClick={() => props.onStartImport?.()}>
-          Try the sample plan
-        </button>
-      </div>
-
       {notice && <p className="db-composer-notice" role="status">{notice}</p>}
+
+      <section className="db-studio-suite" aria-label="Full handover export suite">
+        <div className="db-studio-suite__bar">
+          <div className="db-studio-suite__title">
+            <Download size={14} strokeWidth={2.2} aria-hidden />
+            <span>Full handover package</span>
+          </div>
+          <span className="db-studio-suite__meta">Download individually or as one branded ZIP</span>
+        </div>
+        <ul className="db-studio-suite__grid">
+          {EXPORT_SUITE_ITEMS.map(({ label, detail, Icon }) => (
+            <li key={label}>
+              <span className="db-studio-suite__ic" aria-hidden><Icon size={15} strokeWidth={1.9} /></span>
+              <span className="db-studio-suite__txt">
+                <b>{label}</b>
+                <small>{detail}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

@@ -76,7 +76,18 @@ export type { Seg } from './door-symbols';
 export { detectCurvedWalls, curvedWallPieces, curvedBandUnder, CURVED_WALL_DEFAULTS } from './curved-walls';
 export type { CurvedWallConfig, CurvedWallSegment, CurvedWallPiece, CurvedPod, CurvedPodDoor, CurvedWallResult, CurvedWallKind } from './curved-walls';
 export { detectGlassPartitions, alongWalls, GLASS_DEFAULTS } from './glass-partitions';
-export { detectFurniture, classifyPiece, isFurnitureLayer, furnitureFamily, furnitureTextsFromStructuredText, groupFurnitureTypes, FURNITURE_DEFAULTS, KIND_HEIGHT as FURNITURE_KIND_HEIGHT } from './furniture-blocks';
+export {
+  classifyArchitecturalLayer,
+  filterVectorsForStructuralExtraction,
+  extractOcgGlazingSegments,
+  tagWallsFromOcgGlazing,
+} from './cad-layer-filter';
+export type {
+  ArchitecturalLayerCategory,
+  StructuralLayerFilterResult,
+  OcgGlazingSegment,
+} from './cad-layer-filter';
+export { detectFurniture, classifyPiece, isFurnitureLayer, furnitureFamily, furnitureTextsFromStructuredText, groupFurnitureTypes, recoverMissingTablesFromSeatRings, FURNITURE_DEFAULTS, KIND_HEIGHT as FURNITURE_KIND_HEIGHT } from './furniture-blocks';
 export {
   applyFurnitureCheck,
   checkCropRect,

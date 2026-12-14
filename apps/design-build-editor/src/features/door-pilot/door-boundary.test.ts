@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { DoorNode } from '@pascal-app/core';
 import {
   selectDoorInstallerInput,
   selectEligibleDoors,
@@ -6,6 +7,13 @@ import {
   type BoundaryDoorManifest,
   type RuntimeWallMap,
 } from './door-boundary';
+import {
+  GLASS_PARTITION_FRAME_THICKNESS_M,
+  isFullGlassDoorNode,
+  isGlassWallNode,
+  resolvePascalDoorRenderConfig,
+  upgradeWideDoorsInScene,
+} from './door-type-map';
 
 /**
  * Regression fixture modelling the exact CODE_06 route response shape after the
@@ -144,5 +152,127 @@ describe('door route-to-installer boundary (25-door restore)', () => {
     // eligible (25) == mapped (25) + failedMapping (0) by construction.
     expect(res.installationEligible).toBe(res.mapped + res.failedMapping);
     expect(res.failureReasons).toHaveLength(res.failedMapping);
+  });
+});
+
+describe('Pascal native double-door mapping & auto-upgrade', () => {
+  it('maps DOUBLE_SWING and wide doors (>= 1.32m) to native Pascal 2-leaf double/french DoorNodes', () => {
+    const dblCfg = resolvePascalDoorRenderConfig({ rawDoorType: 'DOUBLE_SWING', widthM: 1.9 });
+    expect(dblCfg.doorType).toBe('double');
+    expect(dblCfg.leafCount).toBe(2);
+
+    const parsedDouble = DoorNode.parse({
+      id: 'door_double_test',
+      name: 'Double Door',
+      parentId: 'wall_1',
+      wallId: 'wall_1',
+      width: 1.9,
+      height: 2.1,
+      doorType: dblCfg.doorType,
+      leafCount: dblCfg.leafCount,
+      contentPadding: dblCfg.contentPadding,
+      segments: dblCfg.segments,
+      position: [1.15, 1.05, 0],
+      rotation: [0, 0, 0],
+    });
+    expect(parsedDouble.doorType).toBe('double');
+    expect(parsedDouble.leafCount).toBe(2);
+
+    expect(resolvePascalDoorRenderConfig({ rawDoorType: 'SINGLE_SWING', widthM: 1.8 }).doorType).toBe('double');
+    expect(resolvePascalDoorRenderConfig({ rawDoorType: 'DOUBLE_SWING', widthM: 1.8, glazed: true }).doorType).toBe('french');
+    expect(resolvePascalDoorRenderConfig({ rawDoorType: 'SLIDING', widthM: 1.6 }).doorType).toBe('sliding');
+    const singleCfg = resolvePascalDoorRenderConfig({ rawDoorType: 'SINGLE_SWING', widthM: 0.9 });
+    expect(singleCfg.doorType).toBe('hinged');
+    expect(singleCfg.leafCount).toBe(1);
+  });
+
+  it('upgrades existing wide hinged doors in loaded scenes while respecting manual user edits', () => {
+    const nodes: Record<string, Record<string, unknown>> = {
+      d_wide: { id: 'd_wide', type: 'door', width: 1.9, height: 2.1, doorType: 'hinged', leafCount: 1, metadata: {} },
+      d_single: { id: 'd_single', type: 'door', width: 0.9, height: 2.1, doorType: 'hinged', leafCount: 1, metadata: {} },
+      d_manual: { id: 'd_manual', type: 'door', width: 1.6, height: 2.1, doorType: 'hinged', leafCount: 1, metadata: { userEditedDoorType: true } },
+    };
+    const dirtyNodes = new Set<string>();
+    const upgraded = upgradeWideDoorsInScene({
+      nodes,
+      dirtyNodes,
+      updateNode: (id, patch) => {
+        nodes[id] = { ...nodes[id], ...patch };
+      },
+    });
+    expect(upgraded).toBe(1);
+    expect(nodes.d_wide!.doorType).toBe('double');
+    expect(nodes.d_wide!.leafCount).toBe(2);
+    expect(dirtyNodes.has('d_wide')).toBe(true);
+    expect(nodes.d_single!.doorType).toBe('hinged');
+    expect(nodes.d_manual!.doorType).toBe('hinged');
+  });
+
+  it('prevents solid wooden/panel doors on glass partitions across config resolution and scene upgrade', () => {
+    expect(isGlassWallNode({ material: { preset: 'glass' } })).toBe(true);
+    expect(isGlassWallNode({ metadata: { wallClassification: 'GLASS_PARTITION' } })).toBe(true);
+    expect(isGlassWallNode({ metadata: { manualWallTreatment: { surfaceMode: 'clear-glass' } } })).toBe(true);
+    expect(isGlassWallNode({ metadata: { manualWallTreatment: { surfaceMode: 'fluted-glass' } } })).toBe(true);
+    expect(isGlassWallNode({ materialPreset: 'white', metadata: {} })).toBe(false);
+
+    // Every door type hosted on a glass partition must use full-height glass segments & slim aluminum frame
+    for (const raw of ['SINGLE_SWING', 'DOUBLE_SWING', 'FRENCH', 'SLIDING', 'FOLDING']) {
+      const cfg = resolvePascalDoorRenderConfig({
+        rawDoorType: raw,
+        widthM: raw === 'DOUBLE_SWING' ? 1.8 : 0.95,
+        hostedOnGlassPartition: true,
+      });
+      expect(cfg.segments.length).toBeGreaterThan(0);
+      expect(cfg.segments.every((s) => s.type === 'glass')).toBe(true);
+      expect(cfg.frameThickness).toBe(GLASS_PARTITION_FRAME_THICKNESS_M);
+      expect(cfg.threshold).toBe(false);
+      expect(cfg.slots?.frame).toBe('library:preset-nearblack');
+    }
+
+    // Upgrading an already-loaded scene with wooden doors mounted on glass partitions enforces glass doors
+    const nodes: Record<string, Record<string, unknown>> = {
+      w_glass: { id: 'w_glass', type: 'wall', material: { preset: 'glass' }, metadata: { wallClassification: 'GLASS_PARTITION' } },
+      w_solid: { id: 'w_solid', type: 'wall', materialPreset: 'white', metadata: {} },
+      d_on_glass: {
+        id: 'd_on_glass',
+        type: 'door',
+        parentId: 'w_glass',
+        wallId: 'w_glass',
+        width: 0.9,
+        height: 2.1,
+        doorType: 'hinged',
+        frameThickness: 0.05,
+        segments: [{ type: 'panel', heightRatio: 1, columnRatios: [1], dividerThickness: 0.03, panelDepth: 0.01, panelInset: 0.04 }],
+        metadata: { userEditedDoorType: true },
+      },
+      d_on_solid: {
+        id: 'd_on_solid',
+        type: 'door',
+        parentId: 'w_solid',
+        wallId: 'w_solid',
+        width: 0.9,
+        height: 2.1,
+        doorType: 'hinged',
+        frameThickness: 0.05,
+        segments: [{ type: 'panel', heightRatio: 1, columnRatios: [1], dividerThickness: 0.03, panelDepth: 0.01, panelInset: 0.04 }],
+        metadata: {},
+      },
+    };
+    const dirtyNodes = new Set<string>();
+    const upgraded = upgradeWideDoorsInScene({
+      nodes,
+      dirtyNodes,
+      updateNode: (id, patch) => {
+        nodes[id] = { ...nodes[id], ...patch };
+      },
+    });
+    expect(upgraded).toBe(1);
+    expect(isFullGlassDoorNode(nodes.d_on_glass)).toBe(true);
+    expect(nodes.d_on_glass!.frameThickness).toBe(GLASS_PARTITION_FRAME_THICKNESS_M);
+    expect(nodes.d_on_glass!.threshold).toBe(false);
+    expect((nodes.d_on_glass!.metadata as Record<string, unknown>).hostedOnGlassPartition).toBe(true);
+    expect(dirtyNodes.has('d_on_glass')).toBe(true);
+    // Solid wall door remains untouched solid panel
+    expect(isFullGlassDoorNode(nodes.d_on_solid)).toBe(false);
   });
 });

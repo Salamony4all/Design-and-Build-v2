@@ -1,24 +1,14 @@
 // packages/export-services/src/shop-drawings/dimensions.ts
-// Builds the anonymous geometry block that each `dimLinear` entity references.
+// Builds the anonymous geometry block (`*D1`, `*D2`, ...) referenced by each
+// DXF `DIMENSION` entity.
 //
-// A DXF DIMENSION is only legal when group 2 names a block that exists in the
-// BLOCKS section and carries the visible geometry. A dimension with no (or a
-// non-existent) block is dropped by CAD engines on open — ezdxf's auditor
-// reports "DIMENSION ... without valid geometry block" and removes every one.
-//
-// The block is drawn in a local frame whose origin is the dimension's
-// definition point (group 10) and whose +X axis runs along the measured line:
-//   extension witness lines  from the measured points back past the dim line
-//   dim line                 arrow-to-arrow, split by the arrow tips
-//   text                     centred below/above the line, away from the geometry
-// ezdxf's own writer bakes the measured length into the block and inserts it at
-// the definition point with unit scale, which is the convention reproduced here.
+// Per the AutoCAD DXF specification (AC1015+), a DIMENSION's anonymous `*D<n>`
+// block carries its geometry directly in WORLD / OCS coordinates with
+// `basePoint = (0, 0)` (CAD engines such as AutoCAD, BricsCAD, ODA, ezdxf, and
+// storytold/cadcraft render `*D<n>` at the WCS origin without translating by
+// group 10/20 or rotating by group 50).
 
 import type { CadBlockDef, CadDimLinearEntity, CadEntity } from './types';
-
-const ARROW_MM = 180;
-const TEXT_H_MM = 250;
-const WITNESS_PAST_MM = 220;
 
 function line(layer: string, x1: number, y1: number, x2: number, y2: number): CadEntity {
   return { kind: 'line', layer, a: { x: x1, y: y1 }, b: { x: x2, y: y2 } };
@@ -29,7 +19,7 @@ export interface DimensionBlockEntry {
   block: CadBlockDef;
 }
 
-/** Builds one anonymous block per linear dimension, in model-space order. */
+/** Builds one anonymous world-coordinate block per linear dimension, in model-space order. */
 export function buildDimensionBlocks(
   doc: { modelEntities: readonly CadEntity[] },
 ): DimensionBlockEntry[] {
@@ -52,37 +42,80 @@ function makeDimensionBlock(e: CadDimLinearEntity, index: number): CadBlockDef {
   const nx = -uy;
   const ny = ux;
 
-  // Project p1/p2 into the block frame: origin on the dim-line point, +X along the measurement.
-  const ox = e.p1.x - e.dimLinePoint.x;
-  const oy = e.p1.y - e.dimLinePoint.y;
-  const originX = ox * ux + oy * uy;
-  const offset = ox * nx + oy * ny;
+  // Signed perpendicular offset from the measured chord p1..p2 to the dimension line
+  const off = (e.dimLinePoint.x - e.p1.x) * nx + (e.dimLinePoint.y - e.p1.y) * ny;
+  const sgn = off >= 0 ? 1 : -1;
+  const absOff = Math.abs(off);
 
-  const arrow = Math.min(ARROW_MM, len * 0.12);
-  const witness = Math.max(WITNESS_PAST_MM, len * 0.01);
-  const textHeight = TEXT_H_MM;
-  // Keep the note off the measured geometry: opposite side of the dim line.
-  const textY = offset >= 0 ? -textHeight * 1.9 : textHeight * 1.9;
-  const witnessEnd = offset >= 0 ? -witness * 0.4 : witness * 0.4;
+  // Dimension line endpoints in world coordinates
+  const d1x = e.p1.x + nx * off;
+  const d1y = e.p1.y + ny * off;
+  const d2x = e.p2.x + nx * off;
+  const d2y = e.p2.y + ny * off;
+
+  // Scale text & architectural 45-degree tick marks cleanly for joinery details vs full plans
+  // (Joinery details always use small offsets <= 450 mm even on 6-8 m wide walls; full plans use >= 550 mm.)
+  const isDetailScale = absOff <= 450;
+  const textHeight = isDetailScale ? 82 : Math.min(240, Math.max(150, Math.round(len * 0.0085)));
+  const tickHalf = isDetailScale
+    ? (len < 240 ? Math.min(34, Math.max(18, Math.round(len * 0.22))) : 42)
+    : Math.round(textHeight * 0.48);
+  const extGap = Math.min(absOff * 0.25, isDetailScale ? 35 : 90);
+  const extPast = isDetailScale ? 55 : Math.round(textHeight * 0.65);
+
+  // Witness lines from measured points (with clean offset gap) past the dimension line
+  const w1ax = e.p1.x + nx * sgn * extGap;
+  const w1ay = e.p1.y + ny * sgn * extGap;
+  const w1bx = d1x + nx * sgn * extPast;
+  const w1by = d1y + ny * sgn * extPast;
+
+  const w2ax = e.p2.x + nx * sgn * extGap;
+  const w2ay = e.p2.y + ny * sgn * extGap;
+  const w2bx = d2x + nx * sgn * extPast;
+  const w2by = d2y + ny * sgn * extPast;
+
+  // 45-degree architectural tick slashes at both endpoints
+  const diagX = (ux + nx) * 0.70710678 * tickHalf;
+  const diagY = (uy + ny) * 0.70710678 * tickHalf;
+
+  // Normalize text reading angle into (-90, +90] so labels are never upside down
+  let rotDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  let readSign = sgn;
+  if (rotDeg > 90) {
+    rotDeg -= 180;
+    readSign = -readSign;
+  } else if (rotDeg <= -90) {
+    rotDeg += 180;
+    readSign = -readSign;
+  }
+  // Place text cleanly just outside the dimension line, away from measured geometry
+  const textOffset = isDetailScale && len < 240 ? textHeight * 1.15 : textHeight * 0.85;
+  const midX = (d1x + d2x) * 0.5 + nx * sgn * textOffset;
+  const midY = (d1y + d2y) * 0.5 + ny * sgn * textOffset;
   const text = e.textOverride ?? String(Math.round(len));
   const layer = e.layer;
+  void readSign;
 
   return {
     name: `*D${index + 1}`,
     basePoint: { x: 0, y: 0 },
     anonymous: true,
     entities: [
-      // witness lines: measured point -> past the dim line
-      line(layer, originX, offset, originX, witnessEnd),
-      line(layer, originX + len, offset, originX + len, witnessEnd),
-      // dim line, broken at the arrow tips
-      line(layer, originX + arrow, 0, originX + len - arrow, 0),
-      // note
+      // Witness extension lines
+      line(layer, w1ax, w1ay, w1bx, w1by),
+      line(layer, w2ax, w2ay, w2bx, w2by),
+      // Dimension line
+      line(layer, d1x, d1y, d2x, d2y),
+      // Architectural 45-degree tick marks at d1 and d2
+      line(layer, d1x - diagX, d1y - diagY, d1x + diagX, d1y + diagY),
+      line(layer, d2x - diagX, d2y - diagY, d2x + diagX, d2y + diagY),
+      // Centered dimension value
       {
         kind: 'text',
         layer,
-        position: { x: originX + len / 2, y: textY },
+        position: { x: midX, y: midY },
         height: textHeight,
+        rotationDeg: Number(rotDeg.toFixed(2)),
         text,
         hAlign: 'center',
         vAlign: 'middle',

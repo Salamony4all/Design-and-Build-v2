@@ -1,9 +1,11 @@
-// POST a PDF: the sheets of the set, for the page chooser (pages/sheets.ts). Reads no walls.
+// POST a PDF, DWG, or DXF: the sheets/layouts of the set, for the page chooser (pages/sheets.ts). Reads no walls.
 import { NextRequest, NextResponse } from 'next/server';
 import { commonLines, markLikely, sheetScore, sheetTitle, suggestSheet, titleRulesOut, type SheetSummary } from './sheets';
+import { convertCadFileToPdf, detectCadFileFormat, type CadImportResult } from '@/features/cad-import/cad-import';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_SHEETS = 25;
@@ -28,11 +30,33 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Could not read the file.', code: 'invalid-input' }, { status: 400 });
   }
-  if (!bytes.length || bytes.length > MAX_BYTES || !(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) {
-    return NextResponse.json({ error: 'Not a PDF the app can read.', code: 'invalid-pdf' }, { status: 400 });
+  const rawFileName = req.headers.get('x-file-name') ?? '';
+  let fileName = 'upload.pdf';
+  if (rawFileName) {
+    try { fileName = decodeURIComponent(rawFileName); } catch { fileName = rawFileName; }
   }
+
+  const format = detectCadFileFormat(bytes, fileName);
+  if (!bytes.length || bytes.length > MAX_BYTES || format === 'unknown') {
+    return NextResponse.json({ error: 'Not a PDF, DWG, or DXF the app can read.', code: 'invalid-pdf' }, { status: 400 });
+  }
+
+  let pdfBytes = bytes;
+  let cadInfo: CadImportResult | null = null;
+  if (format === 'dwg' || format === 'dxf') {
+    try {
+      cadInfo = await convertCadFileToPdf(bytes, fileName, { mode: 'pages', stripTitleBlocks: true });
+      pdfBytes = cadInfo.pdfBytes;
+    } catch (e) {
+      return NextResponse.json(
+        { error: e instanceof Error ? e.message : 'Could not read the CAD drawing.', code: 'cad-import-failed' },
+        { status: 422 },
+      );
+    }
+  }
+
   const { mupdf } = await import('design-build-extraction-mupdf');
-  const doc = mupdf.Document.openDocument(bytes as any, 'application/pdf');
+  const doc = mupdf.Document.openDocument(pdfBytes as any, 'application/pdf');
   try {
     const pageCount = typeof doc.countPages === 'function' ? doc.countPages() : 1;
     const n = Math.min(pageCount, MAX_SHEETS);
@@ -53,13 +77,35 @@ export async function POST(req: NextRequest) {
         pix.destroy?.();
         rows.push({ page: i + 1, thumbnail: `data:image/png;base64,${pngBytes.toString('base64')}` });
         texts.push(text);
-        // How much a sheet draws: its strokes and fills, counted as the page is played through a
-        // counting device (recording the linework, as the read does, took most of a minute).
         scores.push(sheetScore(countStrokes(mupdf, page), text));
       } finally {
         page.destroy?.();
       }
     }
+
+    if (cadInfo && cadInfo.sheets.length > 0) {
+      const pages = rows.map((r, i) => {
+        const cs = cadInfo!.sheets[i];
+        const scaleSuffix = cs?.scaleDenominator ? ` (1:${Math.round(cs.scaleDenominator)})` : '';
+        const title = cs ? `${cs.title}${scaleSuffix}`.slice(0, 84) : `Layout ${i + 1}`;
+        const likely = cs ? cs.isPlanLikely && !titleRulesOut(cs.title) : true;
+        return { ...r, title, likely };
+      });
+      return NextResponse.json({
+        pageCount,
+        shown: n,
+        suggested: cadInfo.suggestedPage || suggestSheet(pages.map((p) => p.likely)),
+        pages,
+        cadImport: {
+          engine: cadInfo.engine,
+          sourceFormat: cadInfo.sourceFormat,
+          units: cadInfo.units,
+          hiddenTitleBlockLayers: cadInfo.hiddenTitleBlockLayers,
+          hasPaperSpaceLayouts: cadInfo.hasPaperSpaceLayouts,
+        },
+      });
+    }
+
     const common = commonLines(texts);
     const titles = texts.map((t) => sheetTitle(t, common));
     const likely = markLikely(scores).map((l, i) => l && !titleRulesOut(titles[i] ?? ''));

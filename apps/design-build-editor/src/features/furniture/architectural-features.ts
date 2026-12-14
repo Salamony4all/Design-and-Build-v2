@@ -9,6 +9,7 @@ import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import type { MatchProduct } from './match-products';
 import { PRODUCT_COLOURS, productLabel, type ProductColour, type ProductFinish, type ProductRef } from './product-refs';
 import { buildCeilingCanopyMesh, disposeObject3D, type CeilingCanopyStyle } from './custom-model-builder';
+import { upgradeWideDoorsInScene } from '../door-pilot/door-type-map';
 import { computeWallGapClosures, type WallLike } from '../viewer-interaction/wall-selection-helper';
 
 export type ArchitecturalRole =
@@ -1916,6 +1917,13 @@ export function applyManualWallTreatment(
       sceneStore.updateNode?.(wallId, updatePayload);
       dirtyIds.add(wallId);
     }
+    // Any door hosted on a wall that was just turned into a glass partition must immediately
+    // become a sleek full-height glass door (never leaving an opaque wooden door in glass).
+    upgradeWideDoorsInScene({
+      nodes: sceneStore.nodes as unknown as Record<string, Record<string, unknown>>,
+      updateNode: sceneStore.updateNode,
+      dirtyNodes: dirtyIds,
+    });
   });
 
   for (const id of dirtyIds) {

@@ -47,6 +47,7 @@ const nextConfig = {
     'design-build-extraction-mupdf',
     'design-build-extraction-ai',
     'design-build-attachment-service',
+    'design-build-export-services',
     'design-build-shared-ui',
   ],
   webpack: (config, { dev, isServer, webpack }) => {

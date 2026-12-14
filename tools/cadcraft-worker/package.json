@@ -1,0 +1,18 @@
+{
+  "name": "design-build-cadcraft-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Isolated HTTP/1.1 sidecar wrapping storytold/cadcraft (cadcraft-cli, Apache-2.0 / MIT) for native AutoCAD R2018 .dwg, Paper Space A3 layouts, locked viewports, and vector PDF plotting.",
+  "scripts": {
+    "start": "node server.mjs",
+    "health": "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 8789) + '/health').then(r => r.text()).then(console.log)\""
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

@@ -144,11 +144,33 @@ export interface CadSheetViewport {
   frozenLayers: string[];
 }
 
+import type {
+  ArchitecturalFeatureSnapshot,
+  FabricationAssemblyManifest,
+  ProjectCuttingListReport,
+  WorkshopStandards,
+} from './fabrication-types';
+
+export type {
+  ArchitecturalFeatureSnapshot,
+  FabricationAssemblyManifest,
+  ProjectCuttingListReport,
+  WorkshopStandards,
+};
+
 export interface CadSheetSpec {
   /** Layout tab / sheet number (e.g. "A-101"). */
   sheetNumber: string;
   title: string;
-  discipline: 'Architectural' | 'FF&E' | 'RCP' | 'Elevations' | 'Sections' | 'Joinery';
+  discipline:
+    | 'Architectural'
+    | 'FF&E'
+    | 'RCP'
+    | 'Elevations'
+    | 'InteriorElevations'
+    | 'Sections'
+    | 'Joinery'
+    | 'CuttingList';
   paper: 'A3' | 'A1';
   widthMm: number;
   heightMm: number;
@@ -159,16 +181,61 @@ export interface CadSheetSpec {
   viewport: CadSheetViewport;
   /** Layers visible for this sheet (all others frozen on this sheet). */
   visibleLayers: string[];
+  /** Optional rich metadata for plotter rail accuracy & J-10x iso insets. */
+  sheetMeta?: {
+    ffePieceCount?: number;
+    assemblyId?: string;
+    previewPngDataUrl?: string;
+    clashCount?: number;
+    verified?: boolean;
+    netFloorAreaM2?: number;
+    roomCount?: number;
+    lightPointCount?: number;
+    soffitMm?: number;
+  };
 }
 
 export interface ShopDrawingProjectMeta {
   projectName?: string;
+  projectNumber?: string;
   clientName?: string;
   company?: string;
+  companyWebsite?: string;
+  contractor?: string;
   consultant?: string;
+  includeContractor?: boolean;
+  includeConsultant?: boolean;
+  locationZone?: string;
+  projectManager?: string;
+  siteEngineer?: string;
+  originatorName?: string;
+  originatorDesignation?: string;
+  clientRepName?: string;
+  clientRepDesignation?: string;
+  issueStatus?: string;
   revision?: string;
   date?: string;
   drawingPrefix?: string;
+  /** Inline PNG/JPEG data URLs for the architectural side title block. */
+  companyLogo?: string;
+  companyLogoWhite?: string;
+  companyLogoIsLight?: boolean;
+  companyLogoWidth?: number;
+  companyLogoHeight?: number;
+  clientLogo?: string;
+  clientLogoWidth?: number;
+  clientLogoHeight?: number;
+  accentColor?: string;
+}
+
+export interface ShopDrawingResolvedMeta extends ShopDrawingProjectMeta {
+  projectName: string;
+  clientName: string;
+  company: string;
+  consultant: string;
+  revision: string;
+  date: string;
+  drawingPrefix: string;
 }
 
 export interface ShopDrawingBoqTag {
@@ -185,7 +252,7 @@ export interface ShopDrawingBoqTag {
 }
 
 export interface ShopDrawingDocument {
-  meta: Required<ShopDrawingProjectMeta>;
+  meta: ShopDrawingResolvedMeta;
   layers: CadLayerDef[];
   blocks: CadBlockDef[];
   modelEntities: CadEntity[];
@@ -197,8 +264,12 @@ export interface ShopDrawingDocument {
     columns: number;
     furniture: number;
     joineryDetails: number;
+    interiorElevations?: number;
+    fabricationParts?: number;
     sheetCount: number;
   };
+  fabricationAssemblies?: FabricationAssemblyManifest[];
+  cuttingList?: ProjectCuttingListReport;
 }
 
 export type ShopDrawingEngineBackend = 'cadcraft-cli' | 'builtin-vector';

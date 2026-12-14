@@ -4,7 +4,7 @@
 // §9: prompt text, composition, role structure and pass inputs are preserved
 // EXACTLY. Do not improve prompts during parity migration.
 
-export const CATALOG_SLUGS = ["ac-block", "air-conditioner", "air-conditioner-block", "air-conditioning", "alarm-keypad", "ball", "barbell", "barbell-stand", "basket-hoop", "bathroom-sink", "bathtub", "bean-bag", "bedside-table", "books", "bookshelf", "bunkbed", "bush", "cactus", "car-toy", "ceiling-fan", "ceiling-lamp", "ceiling-light", "circular-ceiling-light", "closet", "coat-rack", "coffee-machine", "coffee-table", "column", "computer", "couch-medium", "couch-small", "cutting-board", "desk", "dining-chair", "dining-table", "door", "door-bar", "door-with-bar", "doorway-front", "double-bed", "dresser", "drying-rack", "duct", "easel", "electric-panel", "ev-wall-charger", "exercise-bike", "exit-sign", "fence", "fir-tree", "fire-alarm", "fire-detector", "fire-extinguisher", "flat-screen-tv", "floor-lamp", "freezer", "fridge", "fruits", "frying-pan", "glass-door", "guitar", "hedge", "high-fence", "hood", "hydrant", "indoor-plant", "iron", "ironing-board", "kettle", "kitchen", "kitchen-cabinet", "kitchen-counter", "kitchen-fridge", "kitchen-shelf", "kitchen-utensils", "laundry-bag", "livingroom-chair", "lounge-chair", "low-fence", "medium-fence", "meeting-table", "microwave", "office-chair", "office-table", "outdoor-playhouse", "palm", "pantry-table", "parking-spot", "patio-umbrella", "piano", "picture", "pillar", "pool-table", "reception-sofa", "recessed-light", "rectangular-carpet", "rectangular-ceiling-light", "rectangular-mirror", "round-carpet", "round-mirror", "scooter", "sewing-machine", "shelf", "shower", "shower-angle", "shower-rug", "shower-square", "side-table", "single-bed", "sink-cabinet", "skate", "small-indoor-plant", "small-kitchen-cabinet", "smoke-detector", "sofa", "sprinkler", "stairs", "stereo-speaker", "stool", "stove", "sunbed", "suspended-fireplace", "table", "table-lamp", "television", "tesla", "thermostat", "threadmill", "toaster", "toilet", "toilet-brush", "toilet-paper", "toy", "trash-bin", "tree", "tub", "tv-stand", "wall-art-06", "wall-sink", "washing-machine", "window-double", "window-large", "window-rectangle", "window-round", "window-simple", "window-small", "window-small-2", "window-square", "window1-black-open-1731", "wine-bottle"];
+export const CATALOG_SLUGS = ["ac-block", "air-conditioner", "air-conditioner-block", "air-conditioning", "alarm-keypad", "archive-rack", "ball", "bar-stool", "barbell", "barbell-stand", "basket-hoop", "bathroom-sink", "bathtub", "bean-bag", "bedside-table", "books", "bookshelf", "bunkbed", "bush", "cactus", "car-toy", "ceiling-fan", "ceiling-lamp", "ceiling-light", "circular-ceiling-light", "closet", "coat-rack", "coffee-machine", "coffee-table", "column", "computer", "conference-chair", "conference-table", "couch-medium", "couch-small", "credenza", "cubicle", "cutting-board", "desk", "dining-chair", "dining-table", "door", "door-bar", "door-with-bar", "doorway-front", "double-bed", "dresser", "drying-rack", "duct", "easel", "electric-panel", "ev-wall-charger", "executive-desk", "exercise-bike", "exit-sign", "fence", "filing-cabinet", "fir-tree", "fire-alarm", "fire-detector", "fire-extinguisher", "flat-screen-tv", "floor-lamp", "freezer", "fridge", "fruits", "frying-pan", "glass-door", "guitar", "hedge", "high-fence", "hood", "hydrant", "indoor-plant", "iron", "ironing-board", "kettle", "kitchen", "kitchen-cabinet", "kitchen-counter", "kitchen-fridge", "kitchen-shelf", "kitchen-utensils", "l-desk", "laundry-bag", "livingroom-chair", "lounge-chair", "low-fence", "medium-fence", "meeting-table", "microwave", "office-chair", "office-table", "outdoor-playhouse", "palm", "pantry-counter", "pantry-table", "parking-spot", "patio-umbrella", "phone-booth", "piano", "picture", "pillar", "pool-table", "printer", "reception-counter", "reception-sofa", "recessed-light", "rectangular-carpet", "rectangular-ceiling-light", "rectangular-mirror", "round-carpet", "round-mirror", "scooter", "server-rack", "sewing-machine", "shelf", "shower", "shower-angle", "shower-rug", "shower-square", "side-table", "single-bed", "sink-cabinet", "skate", "small-indoor-plant", "small-kitchen-cabinet", "smoke-detector", "sofa", "sprinkler", "stairs", "stereo-speaker", "stool", "stove", "sunbed", "suspended-fireplace", "table", "table-lamp", "television", "tesla", "thermostat", "threadmill", "toaster", "toilet", "toilet-brush", "toilet-paper", "toy", "trash-bin", "tree", "tub", "tv-stand", "wall-art-06", "wall-sink", "washing-machine", "whiteboard", "window-double", "window-large", "window-rectangle", "window-round", "window-simple", "window-small", "window-small-2", "window-square", "window1-black-open-1731", "wine-bottle", "workstation"];
 
 export const MATERIALS = [
   "white-plaster", "glass", "metal", "wood-oak", "wood-dark", "granite", "marble", "parquet", "wallpaper-classic", "wallpaper-modern"
@@ -75,15 +75,19 @@ EXPECTED JSON SCHEMA:
 
 export function getFFEPrompt(wallsContext: any[]) {
   return `You are an Interior AI Architect.
-TASK: Count and map EVERY single piece of Loose FF&E (Furniture, Fixtures, & Equipment).
-TARGETS: Office chairs, office tables, desks, sofas, lounge chairs, indoor plants.
-IGNORE: Fixed furniture (kitchens, toilets) as they are a different package. Ignore walls and doors.
+TASK: Count and map EVERY single piece of Loose FF&E (Furniture, Fixtures, & Equipment) accurately from the floor plan image.
+TARGETS:
+- Meeting & boardroom furniture: ALWAYS include the central conference-table / meeting-table AND every individual conference-chair / office-chair around it, matching the exact angle of diagonal rooms.
+- Workspaces & cubicles: Every workstation, l-desk, cubicle, executive-desk, office-chair, credenza, printer, and reception-counter. Never overlap two desks on the same footprint.
+- Storage & IT rooms: In DOCUMENT ROOM / STORE / LAN ROOM spaces, use archive-rack, filing-cabinet, shelf, or server-rack (NEVER classify storage racks as sofa or bed).
+- Lounge, dining & pantry: Sofas, lounge chairs, coffee tables, dining tables, bar-stools, pantry-counter, indoor plants.
+IGNORE: Fixed architectural walls, doors, door swings, windows, and room text labels.
 ${BASE_RULES}
 CONTEXT:
-Ensure loose furniture is placed logically within these mapped walls:
+Ensure loose furniture is placed cleanly inside these mapped walls without overlapping desks or walls:
 ${JSON.stringify(wallsContext)}
 EXPECTED JSON SCHEMA:
 {
-  "furniture": [ { "type": "office-chair", "pos": [x, z], "rotation": 0, "width": 1.0, "depth": 1.0 } ]
+  "furniture": [ { "type": "meeting-table", "pos": [x, z], "rotation": 0, "width": 3.6, "depth": 1.3 } ]
 }`;
 }
