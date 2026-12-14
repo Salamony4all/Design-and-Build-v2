@@ -8,7 +8,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { authClient, authConfigured, currentUser } from '../auth/auth-session';
 import { registerManagedGlbBlob } from './plan-furniture';
-import type { WorkspaceLibraryCategory, WorkspaceLibraryItem } from './workspace-library-catalog';
+import type { MatchProduct } from './match-products';
+import type { PlanPieceLike } from './pascal-catalog-map';
+import {
+  resolveCustomGlbForPiece as resolveCustomGlbFromPool,
+  type WorkspaceLibraryCategory,
+  type WorkspaceLibraryItem,
+} from './workspace-library-catalog';
 
 const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_KEY = (
@@ -68,6 +74,7 @@ interface CustomGlbRow {
   tags: string[] | null;
   glb_url: string;
   thumbnail_url: string | null;
+  catalog_product_id?: string | null;
 }
 
 const VALID_CATEGORIES = new Set<WorkspaceLibraryCategory>([
@@ -138,6 +145,7 @@ function rowToLibraryItem(row: CustomGlbRow): WorkspaceLibraryItem {
   return {
     id: `db-glb-${row.slug}`,
     customModelId: row.id,
+    ...(row.catalog_product_id ? { catalogProductId: row.catalog_product_id } : {}),
     name: row.name,
     shortLabel: row.short_label || row.name.slice(0, 26),
     category: cat,
@@ -251,30 +259,66 @@ export async function inspectGlbFile(file: File): Promise<InspectedGlbResult> {
   };
 }
 
+let fetchedOnce = false;
+let inflightFetch: Promise<WorkspaceLibraryItem[]> | null = null;
+
 /** Fetches all shared custom/brand GLB models saved in Supabase (`public.custom_glb_models`). */
 export async function fetchCustomGlbModels(): Promise<WorkspaceLibraryItem[]> {
   if (!SUPABASE_URL || !SUPABASE_KEY) return getCachedCustomGlbModels();
-  try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/custom_glb_models?select=id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url&order=created_at.desc&limit=200`,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
+  if (inflightFetch) return inflightFetch;
+  inflightFetch = (async () => {
+    try {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/custom_glb_models?select=id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url,catalog_product_id&order=created_at.desc&limit=200`,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+          },
+          signal: AbortSignal.timeout(10_000),
         },
-        signal: AbortSignal.timeout(10_000),
-      },
-    );
-    if (!res.ok) return getCachedCustomGlbModels();
-    const rows = (await res.json()) as CustomGlbRow[];
-    if (Array.isArray(rows)) {
-      cachedCustomModels = rows.map(rowToLibraryItem);
-      notifyListeners();
+      );
+      if (!res.ok) return getCachedCustomGlbModels();
+      const rows = (await res.json()) as CustomGlbRow[];
+      if (Array.isArray(rows)) {
+        cachedCustomModels = rows.map(rowToLibraryItem);
+        fetchedOnce = true;
+        notifyListeners();
+      }
+    } catch {
+      // Network offline — return existing cache
+    } finally {
+      inflightFetch = null;
     }
-  } catch {
-    // Network offline — return existing cache
-  }
-  return getCachedCustomGlbModels();
+    return getCachedCustomGlbModels();
+  })();
+  return inflightFetch;
+}
+
+/**
+ * Ensures `public.custom_glb_models` is hydrated at least once (with a fast timeout so PDF
+ * extraction is never delayed when offline or when Supabase is unconfigured).
+ */
+export async function ensureCustomGlbModelsLoaded(timeoutMs = 2200): Promise<WorkspaceLibraryItem[]> {
+  if (fetchedOnce || !SUPABASE_URL || !SUPABASE_KEY) return getCachedCustomGlbModels();
+  return Promise.race([
+    fetchCustomGlbModels(),
+    new Promise<WorkspaceLibraryItem[]>((resolve) =>
+      setTimeout(() => resolve(getCachedCustomGlbModels()), timeoutMs),
+    ),
+  ]);
+}
+
+/**
+ * Resolves the highest-priority user-uploaded / Supabase-backed `.glb` model for an extracted
+ * floor-plan piece (and optional BOQ matched product), defaulting to the hydrated store cache.
+ */
+export function resolveCustomGlbForPiece(
+  piece: PlanPieceLike & { room?: string; label?: string },
+  product?: MatchProduct,
+  candidates?: readonly WorkspaceLibraryItem[],
+): WorkspaceLibraryItem | null {
+  return resolveCustomGlbFromPool(piece, product, candidates ?? getCachedCustomGlbModels());
 }
 
 const DEFAULT_BRANDS = [
@@ -457,7 +501,7 @@ export async function uploadCustomGlbModel(
             catalog_product_id: input.catalogProductId || null,
             uploaded_by: user.id,
           })
-          .select('id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url')
+          .select('id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url,catalog_product_id')
           .single();
 
         if (insErr || !inserted) {
@@ -488,6 +532,7 @@ export async function uploadCustomGlbModel(
   const blobUrl = registerManagedGlbBlob(rawBytes);
   const localItem: WorkspaceLibraryItem = {
     id: `local-glb-${slug}`,
+    ...(input.catalogProductId ? { catalogProductId: input.catalogProductId } : {}),
     name: cleanName,
     shortLabel,
     category: input.category,

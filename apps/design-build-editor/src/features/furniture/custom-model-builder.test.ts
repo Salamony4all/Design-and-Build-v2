@@ -239,4 +239,51 @@ describe('custom-model-builder', () => {
     expect(recipeSignature(r1)).toBe(recipeSignature(r2));
     expect(recipeSignature(r1)).not.toBe(recipeSignature(r3));
   });
+
+  it('builds modern architectural U-loop single bays and L-workstations and honors hideMonitors', () => {
+    const singleWithMon = buildCustomFurnitureGroup(
+      baseRecipe({
+        kind: 'desk',
+        subtype: 'workstation-bay-single',
+        widthM: 1.5,
+        depthM: 0.78,
+        heightM: 1.1,
+        facing: Math.PI / 2,
+        outlineM: rectOutline(2, 3, 1.5, 0.78),
+      }),
+    );
+    const singleNoMon = buildCustomFurnitureGroup(
+      baseRecipe({
+        kind: 'desk',
+        subtype: 'workstation-bay-single',
+        widthM: 1.5,
+        depthM: 0.78,
+        heightM: 1.1,
+        facing: Math.PI / 2,
+        hideMonitors: true,
+        outlineM: rectOutline(2, 3, 1.5, 0.78),
+      }),
+    );
+    expect(meshCount(singleWithMon)).toBeGreaterThan(meshCount(singleNoMon));
+    expect(meshCount(singleNoMon)).toBeGreaterThanOrEqual(15); // top + grommet + cable + 2×4 U-loop leg bars + screen + cap + 3-drawer pedestal
+    expect(boxOf(singleWithMon).max.y).toBeGreaterThan(1.0);
+    disposeObject3D(singleWithMon);
+    disposeObject3D(singleNoMon);
+
+    const lDesk = buildCustomFurnitureGroup(
+      baseRecipe({
+        kind: 'desk',
+        subtype: 'workstation-l-modern',
+        shape: 'l-shape',
+        widthM: 1.6,
+        depthM: 1.5,
+        heightM: 1.1,
+        facing: Math.PI / 2,
+        outlineM: rectOutline(2, 3, 1.6, 1.5),
+      }),
+    );
+    expect(meshCount(lDesk)).toBeGreaterThanOrEqual(20);
+    expect(boxOf(lDesk).max.y).toBeGreaterThan(1.0);
+    disposeObject3D(lDesk);
+  });
 });

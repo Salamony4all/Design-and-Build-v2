@@ -6,7 +6,9 @@ import {
   COMMERCIAL_GLB_BY_SLUG,
   resolveCommercialAssetUrl,
 } from './commercial-glb-catalog';
-import type { CustomModelRecipe } from './custom-model-builder';
+import type { CustomModelRecipe, MaterialFinishPreset } from './custom-model-builder';
+import type { MatchProduct } from './match-products';
+import type { PlanPieceLike } from './pascal-catalog-map';
 
 export type WorkspaceLibraryCategory =
   | 'narbutas'
@@ -87,6 +89,8 @@ export interface WorkspaceLibraryItem {
   directThumbUrl?: string;
   /** Optional database UUID when backed by `public.custom_glb_models`. */
   customModelId?: string;
+  /** Optional linked `catalog_products.id` UUID when enriched via Upload GLB. */
+  catalogProductId?: string;
   /** Optional scale override when adapting a commercial GLB to a specific workspace size. */
   scaleOverride?: [number, number, number];
   /** Optional vertical mount height (e.g. 1.15 m for wall-mounted TVs & whiteboards). */
@@ -1563,4 +1567,348 @@ export function getWorkspaceLibraryThumbnail(item: WorkspaceLibraryItem, originO
     }
   }
   return PROCEDURAL_THUMB_BY_SUBTYPE[item.subtype] ?? WORKSPACE_THUMB_SVG;
+}
+
+const ARCH_LOCK_SUBTYPES = new Set([
+  'retail-kiosk',
+  'bar-counter',
+  'reception-counter',
+  'kitchen-counter',
+  'island',
+  'booth',
+  'banquette',
+  'wardrobe',
+  'wall-art',
+  'feature-column',
+  'slat-screen',
+]);
+
+function inferWorkstationMaterialPreset(
+  product?: Pick<MatchProduct, 'description' | 'category' | 'finishes'>,
+): MaterialFinishPreset | undefined {
+  if (!product) return undefined;
+  const hay = `${product.description ?? ''} ${product.category ?? ''} ${(product.finishes ?? []).map((f) => `${f.role} ${f.name}`).join(' ')}`.toLowerCase();
+  if (/flut|slat|reed/.test(hay) && /wood|oak|walnut|ash|timber/.test(hay)) return 'fluted-wood';
+  if (/marble|calacatta|carrara|travertine/.test(hay)) return 'marble';
+  if (/stone|quartz|silestone|dekton|corian/.test(hay)) return 'stone';
+  if (/lacquer|fenix|nano/.test(hay)) return 'matte-lacquer';
+  if (/oak|walnut|timber|wood|veneer/.test(hay)) return 'wood';
+  if (/brass|bronze|pvd|stainless|brushed/.test(hay)) return 'brushed-metal';
+  return undefined;
+}
+
+export interface ModernWorkstationSpec {
+  subtype:
+    | 'workstation'
+    | 'workstation-linear'
+    | 'workstation-glass'
+    | 'workstation-credenza'
+    | 'workstation-sitstand'
+    | 'workstation-callcenter'
+    | 'workstation-l-modern'
+    | 'workstation-bay-single';
+  tint: string;
+  accentTint: string;
+  tertiaryTint: string;
+  materialPreset: MaterialFinishPreset;
+  heightM: number;
+  hideMonitors: boolean;
+}
+
+/**
+ * Pure resolver that upgrades auto-extracted office workstations (linear trains,
+ * back-to-back benches, L-shaped cubicles with integrated return credenza, and
+ * U-loop steel-leg single bays) with automatic duplicate-monitor suppression.
+ */
+export function resolveModernWorkstationSpec(
+  piece: {
+    id: string;
+    kind: string;
+    subtype?: string;
+    shape: string;
+    widthM: number;
+    depthM: number;
+    heightM?: number;
+    customModel?: boolean;
+    room?: string;
+    label?: string;
+    centerM: { x: number; y: number };
+  },
+  allPieces: readonly { id: string; kind: string; label?: string; centerM: { x: number; y: number } }[],
+  product?: MatchProduct,
+): ModernWorkstationSpec | null {
+  if (piece.kind === 'joinery' || (piece.subtype && ARCH_LOCK_SUBTYPES.has(piece.subtype))) return null;
+  const sub = (product?.subtype || piece.subtype || '').toLowerCase().trim();
+  const shape = (product?.shape || piece.shape || '').toLowerCase().trim();
+  if (shape === 'curved' || shape === 'round') return null;
+
+  const isDeskLike =
+    piece.kind === 'desk' ||
+    sub === 'workstation' ||
+    sub === 'l-desk' ||
+    sub === 'desk' ||
+    sub.startsWith('workstation-');
+  if (!isDeskLike) return null;
+  if (sub === 'reception-counter' || sub === 'retail-kiosk' || sub === 'bar-counter' || sub === 'kitchen-counter') {
+    return null;
+  }
+
+  const hay = `${product?.brand ?? ''} ${product?.model ?? ''} ${product?.description ?? ''} ${piece.label ?? ''} ${piece.room ?? ''}`.toLowerCase();
+  if (/\b(executive|director|ceo|president|chairman|boardroom)\b/.test(hay) && !/\b(workstation|benching|cubicle|open\s*office|nova\s*u|zedo)\b/.test(hay)) {
+    return null;
+  }
+
+  const longLen = Math.max(piece.widthM, piece.depthM);
+  const shortLen = Math.min(piece.widthM, piece.depthM);
+
+  const hasNearbyMonitor = allPieces.some((other) => {
+    if (other.id === piece.id) return false;
+    const isMon = other.kind === 'equipment' || /\b(monitor|desktop|pc|laptop|computer)\b/i.test(other.label ?? '');
+    if (!isMon) return false;
+    const distM = Math.hypot(other.centerM.x - piece.centerM.x, other.centerM.y - piece.centerM.y);
+    return distM <= longLen * 0.65 + 0.25;
+  });
+
+  const primaryHex = product?.finishes?.[0]?.hex || '#d4b895';
+  const accentHex = product?.finishes?.[1]?.hex || '#eef1f4';
+  const tertiaryHex = product?.finishes?.[2]?.hex || '#7d8b99';
+  const materialPreset = inferWorkstationMaterialPreset(product) ?? 'wood';
+
+  if (longLen > 2.2 && shortLen >= 0.55 && shortLen <= 2.45) {
+    if (/\b(glass|zedo)\b/.test(hay)) {
+      return {
+        subtype: 'workstation-glass',
+        tint: product?.finishes?.[0]?.hex || '#cfa97e',
+        accentTint: accentHex,
+        tertiaryTint: product?.finishes?.[2]?.hex || '#b8d7e4',
+        materialPreset,
+        heightM: 1.24,
+        hideMonitors: hasNearbyMonitor,
+      };
+    }
+    if (/\b(sit[- ]?stand|height[- ]?adjust|standing|active|motion)\b/.test(hay)) {
+      return {
+        subtype: 'workstation-sitstand',
+        tint: primaryHex,
+        accentTint: product?.finishes?.[1]?.hex || '#363b42',
+        tertiaryTint: tertiaryHex,
+        materialPreset,
+        heightM: 1.24,
+        hideMonitors: hasNearbyMonitor,
+      };
+    }
+    if (/\b(credenza|side\s*storage|fixed\s*pedestal)\b/.test(hay)) {
+      return {
+        subtype: 'workstation-credenza',
+        tint: primaryHex,
+        accentTint: accentHex,
+        tertiaryTint: tertiaryHex,
+        materialPreset,
+        heightM: 1.24,
+        hideMonitors: hasNearbyMonitor,
+      };
+    }
+    if (/\b(call[- ]?center|booth\s*train|cubicle\s*train)\b/.test(hay)) {
+      return {
+        subtype: 'workstation-callcenter',
+        tint: primaryHex,
+        accentTint: accentHex,
+        tertiaryTint: tertiaryHex,
+        materialPreset,
+        heightM: 1.36,
+        hideMonitors: hasNearbyMonitor,
+      };
+    }
+    return {
+      subtype: shortLen < 1.18 ? 'workstation-linear' : 'workstation',
+      tint: primaryHex,
+      accentTint: accentHex,
+      tertiaryTint: tertiaryHex,
+      materialPreset,
+      heightM: 1.24,
+      hideMonitors: hasNearbyMonitor,
+    };
+  }
+
+  const isCornerCubicle =
+    shape === 'l-shape' ||
+    sub === 'l-desk' ||
+    (longLen >= 1.35 && longLen <= 2.15 && shortLen >= 1.25 && shortLen <= 2.15);
+  if (isCornerCubicle) {
+    return {
+      subtype: 'workstation-l-modern',
+      tint: primaryHex,
+      accentTint: accentHex,
+      tertiaryTint: tertiaryHex,
+      materialPreset,
+      heightM: 1.1,
+      hideMonitors: hasNearbyMonitor,
+    };
+  }
+
+  if (
+    longLen >= 1.0 &&
+    longLen <= 2.25 &&
+    shortLen >= 0.52 &&
+    shortLen <= 1.24 &&
+    !/\b(sit[- ]?stand|height[- ]?adjust|standing)\b/.test(hay)
+  ) {
+    return {
+      subtype: 'workstation-bay-single',
+      tint: primaryHex,
+      accentTint: accentHex,
+      tertiaryTint: tertiaryHex,
+      materialPreset,
+      heightM: 1.1,
+      hideMonitors: hasNearbyMonitor,
+    };
+  }
+
+  return null;
+}
+
+function normalizeMatchToken(raw?: string): string {
+  return (raw ?? '').toLowerCase().trim().replace(/[\s_]+/g, '-');
+}
+
+const CUSTOM_GLB_SUBTYPE_GROUPS: readonly (readonly string[])[] = [
+  ['workstation', 'workstation-bay-single', 'workstation-linear', 'workstation-glass', 'workstation-credenza', 'workstation-sitstand', 'workstation-callcenter', 'desk'],
+  ['l-desk', 'workstation-l-modern', 'workstation-t-shape', 'workstation-u-shape'],
+  ['task-chair', 'chair', 'office-chair'],
+  ['visitor-chair', 'dining-chair', 'conference-chair'],
+  ['armchair', 'lounge-chair'],
+  ['sofa', 'l-sofa', 'u-sofa'],
+  ['single-bed', 'twin-bed'],
+  ['double-bed', 'queen-bed', 'king-bed', 'bed'],
+  ['meeting-table', 'boardroom-table', 'conference-table'],
+  ['retail-kiosk', 'kiosk', 'expo-booth', 'display-booth', 'kiosks'],
+  ['shelving', 'retail-shelving', 'retail-gondola', 'clothing-rail', 'fashion-wall-bay', 'retail'],
+];
+
+function customGlbSubtypesCompatible(
+  pieceSub: string,
+  itemSub: string,
+  itemCategory: string,
+  itemTags: readonly string[],
+): boolean {
+  if (!pieceSub) return false;
+  if (pieceSub === itemSub) return true;
+  const tagSet = new Set(itemTags.map(normalizeMatchToken));
+  if (tagSet.has(pieceSub)) return true;
+  for (const grp of CUSTOM_GLB_SUBTYPE_GROUPS) {
+    if (grp.includes(pieceSub) && (grp.includes(itemSub) || grp.includes(itemCategory))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure priority matcher for user-uploaded / Supabase `custom_glb_models`:
+ *   1. Exact `catalogProductId` link
+ *   2. Matching BOQ `product.brand` + compatible subtype & metric footprint
+ *   3. Direct uploaded subtype match with aspect guard (0.52..1.95x)
+ */
+export function resolveCustomGlbForPiece(
+  piece: PlanPieceLike & { room?: string; label?: string },
+  product: MatchProduct | undefined,
+  candidates: readonly WorkspaceLibraryItem[],
+): WorkspaceLibraryItem | null {
+  const pool = candidates.filter((m) => Boolean(m.directGlbUrl));
+  if (pool.length === 0) return null;
+
+  if (product?.id) {
+    const exactLink = pool.find((m) => m.catalogProductId && m.catalogProductId === product.id);
+    if (exactLink) return exactLink;
+  }
+
+  const pieceSub = normalizeMatchToken(product?.subtype || piece.subtype || piece.kind);
+  const prodBrand = normalizeMatchToken(product?.brand);
+  const planLong = Math.max(piece.widthM, piece.depthM, 0.2);
+  const planShort = Math.min(piece.widthM, piece.depthM, 0.2);
+
+  let best: WorkspaceLibraryItem | null = null;
+  let bestScore = -Infinity;
+
+  for (const item of pool) {
+    const itemSub = normalizeMatchToken(item.subtype);
+    const itemCat = normalizeMatchToken(item.category);
+    const itemBrand = normalizeMatchToken(item.brand);
+
+    const exactSub = Boolean(pieceSub && itemSub === pieceSub);
+    const compatSub = exactSub || customGlbSubtypesCompatible(pieceSub, itemSub, itemCat, item.tags);
+    if (!compatSub) continue;
+
+    const [iw, , id] = item.dimensionsM;
+    const itemLong = Math.max(iw, id, 0.2);
+    const itemShort = Math.min(iw, id, 0.2);
+    const ratioLong = planLong / itemLong;
+    const ratioShort = planShort / itemShort;
+    if (ratioLong < 0.52 || ratioLong > 1.95 || ratioShort < 0.52 || ratioShort > 1.95) continue;
+
+    let score = exactSub ? 30 : 18;
+    if (prodBrand && itemBrand && prodBrand === itemBrand) score += 24;
+    else if (prodBrand && itemBrand && itemBrand !== 'custom' && prodBrand !== itemBrand) score -= 8;
+
+    const errLong = Math.abs(planLong - itemLong) / Math.max(planLong, itemLong);
+    const errShort = Math.abs(planShort - itemShort) / Math.max(planShort, itemShort);
+    score -= 12 * Math.min(1, errLong + errShort * 0.6);
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+
+  return bestScore >= 12 ? best : null;
+}
+
+/**
+ * Pure sibling matcher for 1-click batch "Swap Model": matches all ItemNodes in the scene
+ * sharing `typeId`, `libraryId`, or same `kind` + `subtype` within ±35% footprint.
+ */
+export function findMatchingSceneItemIds(
+  nodes: Record<string, Record<string, unknown> | undefined>,
+  targetId: string,
+): string[] {
+  const target = nodes[targetId];
+  if (!target || target.type !== 'item') return [];
+  const tMeta = (target.metadata ?? {}) as Record<string, unknown>;
+  const tTypeId = typeof tMeta.typeId === 'string' && tMeta.typeId.trim() ? tMeta.typeId.trim() : null;
+  const tLibId = typeof tMeta.libraryId === 'string' && tMeta.libraryId.trim() ? tMeta.libraryId.trim() : null;
+  const tKind = typeof tMeta.kind === 'string' ? tMeta.kind.trim().toLowerCase() : '';
+  const tSub = typeof tMeta.subtype === 'string' ? tMeta.subtype.trim().toLowerCase() : '';
+  const tSize = Array.isArray(tMeta.sizeM) && tMeta.sizeM.length >= 2
+    ? [Math.max(0.1, Number(tMeta.sizeM[0]) || 0.8), Math.max(0.1, Number(tMeta.sizeM[1]) || 0.8)]
+    : null;
+  const tLong = tSize ? Math.max(tSize[0], tSize[1]) : null;
+  const tShort = tSize ? Math.min(tSize[0], tSize[1]) : null;
+
+  const matched: string[] = [targetId];
+  for (const [id, nd] of Object.entries(nodes)) {
+    if (id === targetId || !nd || nd.type !== 'item') continue;
+    const m = (nd.metadata ?? {}) as Record<string, unknown>;
+    if (tTypeId && m.typeId === tTypeId) {
+      matched.push(id);
+      continue;
+    }
+    if (tLibId && m.libraryId === tLibId) {
+      matched.push(id);
+      continue;
+    }
+    const mKind = typeof m.kind === 'string' ? m.kind.trim().toLowerCase() : '';
+    const mSub = typeof m.subtype === 'string' ? m.subtype.trim().toLowerCase() : '';
+    if (tKind && tSub && mKind === tKind && mSub === tSub) {
+      if (tLong && tShort && Array.isArray(m.sizeM) && m.sizeM.length >= 2) {
+        const mLong = Math.max(0.1, Number(m.sizeM[0]) || 0.8, Number(m.sizeM[1]) || 0.8);
+        const mShort = Math.max(0.1, Math.min(Number(m.sizeM[0]) || 0.8, Number(m.sizeM[1]) || 0.8));
+        if (Math.abs(mLong - tLong) / Math.max(mLong, tLong) <= 0.35 && Math.abs(mShort - tShort) / Math.max(mShort, tShort) <= 0.35) {
+          matched.push(id);
+        }
+      } else {
+        matched.push(id);
+      }
+    }
+  }
+  return matched;
 }

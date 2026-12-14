@@ -6,6 +6,7 @@
 'use client';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Box,
   CheckCircle2,
   Eye,
@@ -74,6 +75,20 @@ import {
   type ManualSlabTreatment,
   type ManualWallTreatment,
 } from '../furniture/architectural-features';
+import {
+  WORKSPACE_LIBRARY_CATEGORIES,
+  WORKSPACE_MODEL_LIBRARY,
+  countMatchingSceneItems,
+  getWorkspaceLibraryThumbnail,
+  swapSceneItemWithLibraryModel,
+  type WorkspaceLibraryCategory,
+  type WorkspaceLibraryItem,
+} from '../furniture/workspace-library';
+import {
+  fetchCustomGlbModels,
+  getCachedCustomGlbModels,
+  onCustomGlbModelsChange,
+} from '../furniture/custom-glb-store';
 
 let preserveStudioOnNextSelection = false;
 
@@ -1443,6 +1458,206 @@ function ScultaItemStudioSection({
   );
 }
 
+function defaultSwapCategory(node?: Record<string, unknown>): WorkspaceLibraryCategory | 'all' {
+  const meta = (node?.metadata ?? {}) as Record<string, unknown>;
+  const hay = `${meta.kind ?? ''} ${meta.subtype ?? ''} ${node?.name ?? ''}`.toLowerCase();
+  if (/workstation|desk|cubicle|task-chair|office/.test(hay)) return 'narbutas';
+  if (/bed|nightstand|wardrobe|dresser|hotel/.test(hay)) return 'beddings';
+  if (/sofa|armchair|lounge|pouf|coffee-table/.test(hay)) return 'lounges';
+  if (/meeting|boardroom|conference|training/.test(hay)) return 'meeting';
+  if (/retail|clothing|fashion|mannequin|fitting|vitrine|gondola|shelving|pos/.test(hay)) return 'retail';
+  if (/kiosk|expo|booth|pavilion|banquette/.test(hay)) return 'kiosks';
+  return 'all';
+}
+
+function ItemSwapModelSection({
+  itemId,
+  onInvalidate,
+}: {
+  itemId: string;
+  onInvalidate?: () => void;
+}) {
+  const nodes = useScene((s) => s.nodes) as unknown as Record<string, Record<string, unknown> | undefined>;
+  const node = nodes[itemId];
+  const [cat, setCat] = useState<WorkspaceLibraryCategory | 'all'>(() => defaultSwapCategory(node));
+  const [query, setQuery] = useState('');
+  const [applyToMatching, setApplyToMatching] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [customModels, setCustomModels] = useState<WorkspaceLibraryItem[]>(() => getCachedCustomGlbModels());
+
+  useEffect(() => {
+    setCat(defaultSwapCategory(nodes[itemId]));
+    setQuery('');
+    setStatus(null);
+    setApplyToMatching(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemId]);
+
+  useEffect(() => {
+    const unsub = onCustomGlbModelsChange(setCustomModels);
+    void fetchCustomGlbModels();
+    return unsub;
+  }, []);
+
+  if (!node || node.type !== 'item') return null;
+
+  const matchCount = countMatchingSceneItems(itemId);
+  const allItems = [...customModels, ...WORKSPACE_MODEL_LIBRARY];
+  const q = query.trim().toLowerCase();
+  const filtered = allItems.filter((item) => {
+    if (cat === 'custom' && !item.directGlbUrl) return false;
+    if (cat !== 'all' && cat !== 'custom' && item.category !== cat) return false;
+    if (!q) return true;
+    const hay = `${item.name} ${item.shortLabel} ${item.brand ?? ''} ${item.subtype} ${item.tags.join(' ')}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const handleSwap = async (item: WorkspaceLibraryItem) => {
+    setBusyId(item.id);
+    setStatus(null);
+    try {
+      const res = await swapSceneItemWithLibraryModel(itemId, item, {
+        applyToMatching,
+        onInvalidate,
+      });
+      if (res) {
+        const n = res.swappedIds.length;
+        setStatus(`Swapped ${n === 1 ? 'piece' : `${n} matching pieces`} → ${item.shortLabel}`);
+      }
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Swap failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section className="db-wall-studio" aria-label="Swap 3D Model from Library">
+      <div className="db-wall-studio__head">
+        <span><ArrowLeftRight size={13} /> Swap 3D Model ({allItems.length})</span>
+      </div>
+      {matchCount > 1 && (
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11,
+            color: '#1e293b',
+            background: 'rgba(99, 102, 241, 0.08)',
+            border: '1px solid rgba(99, 102, 241, 0.22)',
+            borderRadius: 7,
+            padding: '5px 8px',
+            marginBottom: 6,
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={applyToMatching}
+            onChange={(e) => setApplyToMatching(e.target.checked)}
+          />
+          <span>Apply to all <strong>{matchCount}</strong> matching pieces on this plan</span>
+        </label>
+      )}
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search NARBUTAS, linear train, chair, kiosk, GLB..."
+        style={{
+          width: '100%',
+          fontSize: 11,
+          padding: '5px 8px',
+          borderRadius: 6,
+          border: '1px solid rgba(148,163,184,0.35)',
+          background: 'rgba(255,255,255,0.9)',
+          color: '#0f172a',
+          marginBottom: 6,
+        }}
+      />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+        <button
+          type="button"
+          className={`db-wall-chip ${cat === 'all' ? 'on' : ''}`}
+          onClick={() => setCat('all')}
+        >
+          All
+        </button>
+        {WORKSPACE_LIBRARY_CATEGORIES.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={`db-wall-chip ${cat === c.id ? 'on' : ''}`}
+            onClick={() => setCat(c.id)}
+          >
+            {c.id === 'custom' ? `GLBs (${customModels.length})` : c.label}
+          </button>
+        ))}
+      </div>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          gap: 5,
+          maxHeight: 215,
+          overflowY: 'auto',
+          paddingRight: 2,
+        }}
+      >
+        {filtered.slice(0, 36).map((item) => {
+          const thumb = getWorkspaceLibraryThumbnail(item);
+          const isBusy = busyId === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={busyId !== null}
+              onClick={() => void handleSwap(item)}
+              title={`${item.name} (${item.dimensionsM[0].toFixed(2)}×${item.dimensionsM[2].toFixed(2)}m)`}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 2,
+                padding: '6px 7px',
+                borderRadius: 7,
+                border: '1px solid rgba(148,163,184,0.32)',
+                background: isBusy ? 'rgba(99,102,241,0.12)' : 'rgba(255,255,255,0.88)',
+                cursor: busyId ? 'wait' : 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, width: '100%' }}>
+                <img
+                  src={thumb}
+                  alt=""
+                  style={{ width: 26, height: 26, borderRadius: 4, objectFit: 'cover', background: '#f1f5f9', flexShrink: 0 }}
+                />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {isBusy ? 'Swapping...' : item.shortLabel}
+                  </div>
+                  <div style={{ fontSize: 9.5, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {item.brand ? `${item.brand} · ` : ''}{item.dimensionsM[0].toFixed(1)}×{item.dimensionsM[2].toFixed(1)}m
+                  </div>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+        {filtered.length === 0 && (
+          <div style={{ gridColumn: '1 / -1', fontSize: 11, color: '#64748b', textAlign: 'center', padding: '12px 4px' }}>
+            {cat === 'custom' ? 'No uploaded GLBs yet — use + New Model → Upload GLB.' : 'No matching models found.'}
+          </div>
+        )}
+      </div>
+      {status && <div style={{ fontSize: 11, color: '#0f766e', marginTop: 6, fontWeight: 500 }}>{status}</div>}
+    </section>
+  );
+}
+
 function ScultaCompactSummary({ itemId }: { itemId: string }) {
   const nodes = useScene((s) => s.nodes) as unknown as Record<string, Record<string, unknown> | undefined>;
   const meta = (nodes[itemId]?.metadata ?? {}) as Record<string, unknown>;
@@ -1674,6 +1889,7 @@ export function SelectionPropertiesPanel({
   const { selected } = useSelectionInfo();
   const studioExpanded = useSelectionActionStore((s) => s.studioExpanded);
   const setStudioExpanded = useSelectionActionStore((s) => s.setStudioExpanded);
+  const [swapExpanded, setSwapExpanded] = useState(false);
   const selectedIdsKey = selected.map((s) => s.nodeId).join(',');
 
   // Automatically upgrade any wide/double DoorNodes (width >= 1.32m or extracted DOUBLE_SWING)
@@ -1704,6 +1920,7 @@ export function SelectionPropertiesPanel({
       return;
     }
     setStudioExpanded(false);
+    setSwapExpanded(false);
   }, [selectedIdsKey, setStudioExpanded]);
 
   if (selected.length === 0) return null;
@@ -1783,18 +2000,37 @@ export function SelectionPropertiesPanel({
             (!studioExpanded || slabIds.length !== 1 || k !== 'Elevation'),
         )
         .map(([k, v]) => <Row key={k} k={k} v={v} />)}
-      {!studioExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} />}
+      {!studioExpanded && !swapExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} />}
       {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection wallIds={wallIds} onInvalidate={onInvalidate} />}
       {studioExpanded && slabIds.length === 1 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
       {studioExpanded && itemIds.length === 1 && <ScultaItemStudioSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}
+      {swapExpanded && itemIds.length === 1 && <ItemSwapModelSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}
       {studioExpanded && doorIds.length === 1 && <DoorStudioSection doorId={doorIds[0]} onInvalidate={onInvalidate} />}
       {(canEditFinishes || onZoomTo) && (
         <div className="db-props__actions">
+          {itemIds.length === 1 && (
+            <button
+              type="button"
+              className={`db-btn-quiet db-btn-edit ${swapExpanded ? 'on' : ''}`}
+              onClick={() => {
+                const next = !swapExpanded;
+                setSwapExpanded(next);
+                if (next) setStudioExpanded(false);
+              }}
+              title="Swap this furniture piece (or all matching pieces) with any Library or Uploaded GLB model"
+            >
+              <ArrowLeftRight size={14} /> {swapExpanded ? 'Done' : 'Swap'}
+            </button>
+          )}
           {canEditFinishes && (
             <button
               type="button"
               className={`db-btn-quiet db-btn-edit ${studioExpanded ? 'on' : ''}`}
-              onClick={() => setStudioExpanded(!studioExpanded)}
+              onClick={() => {
+                const next = !studioExpanded;
+                setStudioExpanded(next);
+                if (next) setSwapExpanded(false);
+              }}
             >
               <PenLine size={14} /> {studioExpanded ? 'Done' : 'Edit'}
             </button>

@@ -35,6 +35,11 @@ import {
   resolveCommercialGlbAsset,
 } from './commercial-glb-catalog';
 import { FREE_MODEL_GAPS, fitFreeModel, type FreeModel } from './free-models';
+import {
+  resolveModernWorkstationSpec,
+  type ModernWorkstationSpec,
+} from './workspace-library-catalog';
+export { resolveModernWorkstationSpec, type ModernWorkstationSpec };
 import { applyRoomPaintScheme } from '../paint/apply-paint-scheme';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
 import {
@@ -384,6 +389,7 @@ export function toCustomModelRecipe(
     subtype?: string;
     materialPreset?: MaterialFinishPreset;
     glassDoors?: boolean;
+    hideMonitors?: boolean;
   } = {},
 ): CustomModelRecipe {
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -415,6 +421,7 @@ export function toCustomModelRecipe(
     ...(opts.tertiaryTint ? { tertiaryTint: opts.tertiaryTint } : {}),
     ...(materialPreset ? { materialPreset } : {}),
     ...(opts.glassDoors ? { glassDoors: true } : {}),
+    ...(opts.hideMonitors ? { hideMonitors: true } : {}),
     ...(opts.pad ? { pad: true } : {}),
   };
 }
@@ -564,6 +571,17 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
   removePlanFurniture();
   const parentId = levelId();
   if (!parentId || !f?.pieces?.length) return { installed: 0 };
+
+  // Pre-hydrate shared Supabase custom_glb_models so user-uploaded GLBs take priority during import
+  let customGlbResolver: typeof import('./custom-glb-store') | null = null;
+  let customGlbItems: import('./workspace-library-catalog').WorkspaceLibraryItem[] = [];
+  try {
+    customGlbResolver = await import('./custom-glb-store');
+    customGlbItems = await customGlbResolver.ensureCustomGlbModelsLoaded(2000);
+  } catch {
+    customGlbItems = [];
+  }
+
   const ops: { node: AnyNode; parentId: string }[] = [];
   for (const p of f.pieces) {
     if (opts.kinds && !opts.kinds.has(p.kind)) continue;
@@ -572,7 +590,128 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       const archLocked = isArchitectural3DLockedPiece(p);
       const name = p.label && p.kind === 'screen' ? p.label : (p.subtype ? SUBTYPE_LABEL[p.subtype] : undefined) ?? KIND_LABEL[p.kind] ?? 'Furniture';
 
-      // 1. Modular bay tiling for multi-seat office workstations & straight modular kitchen runs
+      // 0. User-uploaded / Supabase custom_glb_models take top automatic priority when matched
+      const uploadedGlb = !archLocked && customGlbResolver && customGlbItems.length > 0
+        ? customGlbResolver.resolveCustomGlbForPiece(p, undefined, customGlbItems)
+        : null;
+      if (uploadedGlb?.directGlbUrl) {
+        const fitted = fitFreeModel(
+          { widthM: p.widthM, depthM: p.depthM, heightM: p.heightM, angle: p.angle, facing: p.facing },
+          {
+            provider: uploadedGlb.brand || 'Custom GLB',
+            id: uploadedGlb.id,
+            name: uploadedGlb.name,
+            license: 'custom-upload',
+            authors: [],
+            pageUrl: uploadedGlb.directGlbUrl,
+            src: uploadedGlb.directGlbUrl,
+            dimensionsM: uploadedGlb.dimensionsM,
+          },
+        );
+        const id = uid('item');
+        const node = ItemNode.parse({
+          id,
+          name: uploadedGlb.name || name,
+          parentId,
+          position: [p.centerM.x, 0, p.centerM.y],
+          rotation: [0, fitted.rotationY, 0],
+          asset: {
+            ...fitted.asset,
+            name: uploadedGlb.name || name,
+            thumbnail: uploadedGlb.directThumbUrl ?? THUMB,
+          },
+          metadata: {
+            source: PLAN_FURNITURE_SOURCE,
+            pieceId: p.id,
+            typeId: p.typeId,
+            kind: p.kind,
+            ...(p.subtype ? { subtype: p.subtype } : {}),
+            ...(p.room ? { room: p.room } : {}),
+            ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+            shape: p.shape,
+            layer: p.layer,
+            sizeM: [p.widthM, p.depthM],
+            catalogId: uploadedGlb.customModelId || uploadedGlb.id,
+            libraryId: uploadedGlb.id,
+            modelSource: {
+              provider: uploadedGlb.brand || 'Custom GLB',
+              id: uploadedGlb.id,
+              license: 'custom-upload',
+              src: uploadedGlb.directGlbUrl,
+              purpose: 'custom-glb-auto-priority',
+            },
+            ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+          },
+        } as never) as AnyNode;
+        ops.push({ node, parentId });
+        continue;
+      }
+
+      // 0.5 Modern architectural NARBUTAS-style workstations (linear trains, back-to-back benches, L-cubicles & single U-leg bays)
+      const modernWs = !archLocked ? resolveModernWorkstationSpec(p, f.pieces) : null;
+      if (modernWs) {
+        const recipe = toCustomModelRecipe(p, modernWs.tint, {
+          subtype: modernWs.subtype,
+          heightM: modernWs.heightM,
+          accentTint: modernWs.accentTint,
+          tertiaryTint: modernWs.tertiaryTint,
+          materialPreset: modernWs.materialPreset,
+          hideMonitors: modernWs.hideMonitors,
+        });
+        const [w, h, d] = boxOf(buildCustomFurnitureGroup(recipe));
+        const src = await recipeModelUrl(recipe);
+        const id = uid('item');
+        const wsName =
+          modernWs.subtype === 'workstation-linear'
+            ? 'Linear Workstation Train'
+            : modernWs.subtype === 'workstation'
+              ? 'Back-to-Back Workstation Train'
+              : modernWs.subtype === 'workstation-l-modern'
+                ? 'L-Shaped Architectural Workstation'
+                : 'Modern Workstation Bay';
+        const node = ItemNode.parse({
+          id,
+          name: wsName,
+          parentId,
+          position: [p.centerM.x, 0, p.centerM.y],
+          rotation: [0, 0, 0],
+          asset: {
+            id: `plan-${p.id}`,
+            category: 'furniture',
+            name: wsName,
+            thumbnail: THUMB,
+            src,
+            dimensions: [w, h, d],
+            offset: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+          },
+          metadata: {
+            source: PLAN_FURNITURE_SOURCE,
+            pieceId: p.id,
+            typeId: p.typeId,
+            kind: p.kind,
+            subtype: p.subtype || 'workstation',
+            ...(p.room ? { room: p.room } : {}),
+            ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+            shape: p.shape,
+            layer: p.layer,
+            sizeM: [p.widthM, p.depthM],
+            geometrySpec: recipe,
+            modelSource: {
+              provider: 'Design & Build Architectural Studio',
+              id: modernWs.subtype,
+              license: 'internal',
+              purpose: 'modern-workstation',
+            },
+            ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+          },
+        } as never) as AnyNode;
+        ops.push({ node, parentId });
+        continue;
+      }
+
+      // 1. Modular bay tiling for long boardroom tables, printer stations & straight modular kitchen runs
       const modularBays = planCommercialModularBays(p);
       if (modularBays && modularBays.length > 0) {
         for (const bay of modularBays) {
@@ -875,6 +1014,14 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
   const archResult = applyArchitecturalFeaturesToScene(f.zones, products);
   const match = matchProducts(f.pieces, products);
   const installed = planFurnitureNodes();
+  let customGlbResolver: typeof import('./custom-glb-store') | null = null;
+  let customGlbItems: import('./workspace-library-catalog').WorkspaceLibraryItem[] = [];
+  try {
+    customGlbResolver = await import('./custom-glb-store');
+    customGlbItems = await customGlbResolver.ensureCustomGlbModelsLoaded(2000);
+  } catch {
+    customGlbItems = [];
+  }
   const byId = new Map(products.map((p) => [p.id, p]));
   const placedLines = match.products.filter((m) => m.placed > 0 && byId.has(m.productId)).sort((a, b) => b.placed - a.placed);
   const colourOf = new Map<string, ProductColour>(placedLines.map((m, i) => [m.productId, PRODUCT_COLOURS[i % PRODUCT_COLOURS.length]]));
@@ -982,7 +1129,44 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
     const materialPreset = inferMaterialPreset(product);
     const glassDoors = !!product && /\b(glass\s*door|smoked\s*glass|fluted\s*glass|vitrine)\b/i.test(product.description);
     const name = product ? productLabel(product) : (effectiveSubtype ? SUBTYPE_LABEL[effectiveSubtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
-    if (glbUrl && product) {
+    const uploadedGlbMatch =
+      !effArchLocked && product && customGlbResolver && customGlbItems.length > 0
+        ? customGlbResolver.resolveCustomGlbForPiece({ ...piece, subtype: effectiveSubtype }, product, customGlbItems)
+        : null;
+    if (uploadedGlbMatch?.directGlbUrl && product) {
+      const imageUrl = product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl)
+        ? product.imageUrl
+        : undefined;
+      const fitted = fitFreeModel(
+        { widthM: piece.widthM, depthM: piece.depthM, heightM, angle: piece.angle, facing: piece.facing },
+        {
+          provider: uploadedGlbMatch.brand || 'Custom GLB',
+          id: uploadedGlbMatch.id,
+          name,
+          license: 'custom-upload',
+          authors: [],
+          pageUrl: uploadedGlbMatch.directGlbUrl,
+          src: uploadedGlbMatch.directGlbUrl,
+          dimensionsM: uploadedGlbMatch.dimensionsM,
+        },
+      );
+      asset = {
+        ...fitted.asset,
+        name,
+        thumbnail: imageUrl ?? uploadedGlbMatch.directThumbUrl ?? THUMB,
+      };
+      rotation = [0, fitted.rotationY, 0];
+      meta.catalogId = uploadedGlbMatch.customModelId || uploadedGlbMatch.id;
+      meta.libraryId = uploadedGlbMatch.id;
+      meta.modelSource = {
+        provider: uploadedGlbMatch.brand || 'Custom GLB',
+        id: uploadedGlbMatch.id,
+        license: 'custom-upload',
+        src: uploadedGlbMatch.directGlbUrl,
+        purpose: 'custom-glb-auto-priority',
+      };
+      delete meta.geometrySpec;
+    } else if (glbUrl && product) {
       // If BOQ Flow's GLB URL resolves to a slug in our local/CDN commercial PBR pack (or a legacy
       // Poly Haven ID upgraded transparently), serve directly from our fast full-PBR pack with
       // true metric bounds instead of making a cold-start serverless proxy hop.
@@ -990,7 +1174,45 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[]):
       const imageUrl = product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl)
         ? product.imageUrl
         : undefined;
-      if (localCommercialEntry) {
+      const isGenericOldDeskSlug =
+        localCommercialEntry?.slug === 'workstation-bay-oak' ||
+        localCommercialEntry?.slug === 'l-desk-corner-oak' ||
+        localCommercialEntry?.slug === 'l-desk-corner-black';
+      const modernWs = isGenericOldDeskSlug
+        ? resolveModernWorkstationSpec({ ...piece, subtype: effectiveSubtype }, f.pieces, product)
+        : null;
+      if (modernWs) {
+        const recipe = toCustomModelRecipe(piece, modernWs.tint, {
+          subtype: modernWs.subtype,
+          heightM: heightM ?? modernWs.heightM,
+          accentTint: modernWs.accentTint,
+          tertiaryTint: modernWs.tertiaryTint,
+          materialPreset: modernWs.materialPreset,
+          hideMonitors: modernWs.hideMonitors,
+        });
+        const dims = boxOf(buildCustomFurnitureGroup(recipe));
+        const src = await recipeModelUrl(recipe);
+        asset = {
+          id: `plan-${piece.id}`,
+          category: 'furniture',
+          name,
+          thumbnail: imageUrl ?? THUMB,
+          src,
+          dimensions: dims,
+          offset: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        };
+        rotation = [0, 0, 0];
+        meta.geometrySpec = recipe;
+        meta.modelSource = {
+          provider: product.brand || 'Design & Build Architectural Studio',
+          id: modernWs.subtype,
+          license: 'internal',
+          purpose: 'modern-workstation',
+        };
+        delete meta.catalogId;
+      } else if (localCommercialEntry) {
         // Re-check if the piece/product has a better shape/tier/room match in our commercial pack
         const smartPick = resolveCommercialGlbAsset({ ...piece, subtype: effectiveSubtype }, product)
           ?? fitCommercialGlbEntry({ ...piece, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) }, localCommercialEntry, product);

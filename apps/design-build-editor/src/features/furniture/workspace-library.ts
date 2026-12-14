@@ -27,6 +27,7 @@ import {
   WORKSPACE_MODEL_LIBRARY,
   WORKSPACE_THUMB_SVG,
   buildWorkspaceLibraryRecipe,
+  findMatchingSceneItemIds,
   getWorkspaceLibraryThumbnail,
   type WorkspaceLibraryCategory,
   type WorkspaceLibraryCategoryMeta,
@@ -39,6 +40,7 @@ export {
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
   buildWorkspaceLibraryRecipe,
+  findMatchingSceneItemIds,
   getWorkspaceLibraryThumbnail,
   type WorkspaceLibraryCategory,
   type WorkspaceLibraryCategoryMeta,
@@ -275,4 +277,105 @@ export async function installWorkspaceLibraryModel(
 
   scene.createNodes([{ node, parentId: spot.levelId }]);
   return { nodeId, item };
+}
+
+/** Counts how many items in the current scene share the same furniture group as `nodeId`. */
+export function countMatchingSceneItems(nodeId: string): number {
+  try {
+    const scene = getPascalStores().useScene.getState() as unknown as {
+      nodes?: Record<string, Record<string, unknown>>;
+    };
+    return findMatchingSceneItemIds(scene.nodes ?? {}, nodeId).length;
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * Replaces an existing 3D furniture ItemNode (and optionally every matching sibling bay/piece
+ * across the floor plan) in-place with any curated 101+ Library model or Uploaded GLB,
+ * preserving position, room heading/facing, and any attached BOQ Flow product reference.
+ */
+export async function swapSceneItemWithLibraryModel(
+  nodeId: string,
+  modelIdOrItem: string | WorkspaceLibraryItem,
+  opts: { applyToMatching?: boolean; onInvalidate?: () => void } = {},
+): Promise<{ swappedIds: string[]; item: WorkspaceLibraryItem } | null> {
+  const item =
+    typeof modelIdOrItem === 'string'
+      ? WORKSPACE_LIBRARY_BY_ID.get(modelIdOrItem)
+      : modelIdOrItem;
+  if (!item) return null;
+
+  const scene = getPascalStores().useScene.getState() as unknown as {
+    nodes: Record<string, Record<string, unknown>>;
+    updateNode: (id: string, data: Record<string, unknown>) => void;
+    dirtyNodes?: Set<string>;
+  };
+  const nodes = scene.nodes ?? {};
+  const targetIds = opts.applyToMatching
+    ? findMatchingSceneItemIds(nodes, nodeId)
+    : nodes[nodeId]?.type === 'item'
+      ? [nodeId]
+      : [];
+  if (targetIds.length === 0) return null;
+
+  const { asset, geometrySpec, catalogId } = await resolveWorkspaceLibraryAsset(item);
+  const swappedIds: string[] = [];
+
+  for (const id of targetIds) {
+    const existing = nodes[id];
+    if (!existing || existing.type !== 'item') continue;
+    const prevMeta = { ...((existing.metadata ?? {}) as Record<string, unknown>) };
+    const prevRot = Array.isArray(existing.rotation)
+      ? ([Number(existing.rotation[0]) || 0, Number(existing.rotation[1]) || 0, Number(existing.rotation[2]) || 0] as [number, number, number])
+      : ([0, 0, 0] as [number, number, number]);
+
+    // If the previous item baked its facing inside a procedural geometrySpec (rotationY === 0),
+    // carry that room facing forward onto the replacement's node rotationY so it stays aligned!
+    let nextRot: [number, number, number] = prevRot;
+    if (
+      Math.abs(prevRot[1]) < 0.001 &&
+      prevMeta.geometrySpec &&
+      typeof prevMeta.facing === 'number' &&
+      Number.isFinite(prevMeta.facing)
+    ) {
+      nextRot = [0, Math.round((Math.PI / 2 - (prevMeta.facing as number)) * 1000) / 1000, 0];
+    }
+
+    const nextMeta: Record<string, unknown> = {
+      ...prevMeta,
+      source: typeof prevMeta.source === 'string' ? prevMeta.source : PLAN_FURNITURE_SOURCE,
+      libraryId: item.id,
+      libraryCategory: item.category,
+      kind: item.kind,
+      subtype: item.subtype,
+      sizeM: [item.dimensionsM[0], item.dimensionsM[2]],
+      ...(item.seats ? { seats: item.seats } : {}),
+      modelSource: {
+        provider: item.brand || 'Design & Build Library',
+        id: item.id,
+        license: item.directGlbUrl ? 'custom-upload' : 'library',
+        ...(item.directGlbUrl ? { src: item.directGlbUrl } : {}),
+        purpose: 'user-library-swap',
+      },
+    };
+    if (catalogId) nextMeta.catalogId = catalogId;
+    else delete nextMeta.catalogId;
+    if (geometrySpec) nextMeta.geometrySpec = geometrySpec;
+    else delete nextMeta.geometrySpec;
+    delete nextMeta.scultaAssembly;
+
+    scene.updateNode(id, {
+      name: item.name,
+      rotation: nextRot,
+      asset,
+      metadata: nextMeta,
+    });
+    scene.dirtyNodes?.add(id);
+    swappedIds.push(id);
+  }
+
+  opts.onInvalidate?.();
+  return { swappedIds, item };
 }
