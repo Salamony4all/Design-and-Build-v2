@@ -1,3 +1,4 @@
+import './scripts/build-model-worker.mjs';
 import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';

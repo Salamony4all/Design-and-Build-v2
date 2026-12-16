@@ -7,6 +7,7 @@
 'use client';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useViewer } from '@pascal-app/viewer';
+import { convertModel, families, modelTypes, suggestModel } from '../furniture/model-import';
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import { selectNodes } from './selection-context';
@@ -127,12 +128,17 @@ export function ViewerToolbar({
   const [addStatus, setAddStatus] = useState<string | null>(null);
   const addRefInput = useRef<HTMLInputElement | null>(null);
 
-  // Enriched Supabase GLB catalog + "Upload GLB" form state
+  // Enriched Supabase GLB catalog + "Import 3D" form state
   const [customGlbModels, setCustomGlbModels] = useState<WorkspaceLibraryItem[]>([]);
   const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
+  const [modelUnit, setModelUnit] = useState('auto');
   const [glbFile, setGlbFile] = useState<File | null>(null);
   const [glbInspect, setGlbInspect] = useState<InspectedGlbResult | null>(null);
   const [glbName, setGlbName] = useState('');
+  const [glbFamily,setGlbFamily] = useState('');
+  const [glbSubtype,setGlbSubtype] = useState('');
+  const [familyFilter,setFamilyFilter] = useState('');
+  const [placeAfterSave,setPlaceAfterSave] = useState(true);
   const [glbBrand, setGlbBrand] = useState('NARBUTAS');
   const [glbCategory, setGlbCategory] = useState<WorkspaceLibraryCategory>('narbutas');
   const [glbDimW, setGlbDimW] = useState('1.4');
@@ -184,6 +190,7 @@ export function ViewerToolbar({
   const filteredWorkspaceItems = useMemo(() => {
     const q = wsQuery.trim().toLowerCase();
     return allLibraryItems.filter((item) => {
+      if (familyFilter && item.family !== familyFilter) return false;
       if (wsCategory === 'custom') {
         if (!item.directGlbUrl) return false;
       } else if (wsCategory !== 'all' && item.category !== wsCategory) {
@@ -198,7 +205,7 @@ export function ViewerToolbar({
         item.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [allLibraryItems, wsCategory, wsQuery]);
+  }, [allLibraryItems, wsCategory, wsQuery, familyFilter]);
 
   // In PRO the drawing tools live in the editor's build dock (ProOverlay), with
   // labels; this bar keeps the views, history and the way out.
@@ -314,7 +321,7 @@ export function ViewerToolbar({
               <span>New Model</span>
             </button>
             {addOpen && (
-              <div className="db-model-popover glass">
+              <div className="db-model-popover glass" style={{maxHeight:"min(72dvh, 730px)",overflowY:"auto"}}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <Box size={14} /> 3D Models Library &amp; Custom Builder
@@ -337,7 +344,7 @@ export function ViewerToolbar({
                     className={`db-model-popover__tab ${addTab === 'upload-glb' ? 'is-active' : ''}`}
                     onClick={() => setAddTab('upload-glb')}
                   >
-                    Upload GLB
+                    Import 3D
                   </button>
                   <button
                     type="button"
@@ -370,7 +377,7 @@ export function ViewerToolbar({
                       <button
                         type="button"
                         onClick={() => setAddTab('upload-glb')}
-                        title="Upload a .glb 3D model to enrich your shared brand GLB database"
+                        title="Import a GLB, SKP, 3DS, OBJ or STL model to enrich your shared brand GLB database"
                         style={{
                           width: 'auto',
                           height: 'auto',
@@ -388,7 +395,7 @@ export function ViewerToolbar({
                           cursor: 'pointer',
                         }}
                       >
-                        <Upload size={11} /> + GLB
+                        <Upload size={11} /> + Import
                       </button>
                     </div>
                     <div className="db-model-popover__pills">
@@ -412,6 +419,12 @@ export function ViewerToolbar({
                     </div>
                     {addStatus && (
                       <div style={{ fontSize: 11, color: '#0f766e', marginBottom: 7 }}>{addStatus}</div>
+                    )}
+                    {customGlbModels.some(m => m.family) && (
+                      <select aria-label="Filter by product family" value={familyFilter} onChange={e=>setFamilyFilter(e.target.value)}>
+                        <option value="">All families</option>
+                        {[...new Set(customGlbModels.map(m=>m.family).filter(Boolean))].sort().map(f=><option key={f}>{f}</option>)}
+                      </select>
                     )}
                     <div className="db-model-popover__grid">
                       {filteredWorkspaceItems.map((item) => (
@@ -451,7 +464,7 @@ export function ViewerToolbar({
                             <span className="db-model-popover__card-title">{item.shortLabel}</span>
                             <span className="db-model-popover__card-meta">
                               {item.brand ? `${item.brand} · ` : ''}
-                              {item.dimensionsM[0].toFixed(1)}×{item.dimensionsM[2].toFixed(1)}m
+                              {item.family && item.family + ' · '}{item.dimensionsM[0].toFixed(1)}×{item.dimensionsM[2].toFixed(1)}m
                               {item.seats ? ` · ${item.seats}p` : ''}
                             </span>
                           </div>
@@ -460,8 +473,8 @@ export function ViewerToolbar({
                       {filteredWorkspaceItems.length === 0 && (
                         <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: '#64748b', padding: '14px 8px', textAlign: 'center' }}>
                           {wsCategory === 'custom'
-                            ? 'No uploaded GLB models yet. Click "+ GLB" to upload one to your database.'
-                            : 'No matching models found. Try another keyword or upload a custom .glb.'}
+                            ? 'No uploaded GLB models yet. Click "+ Import" to upload one to your database.'
+                            : 'No matching models found. Try another keyword or import a model.'}
                         </div>
                       )}
                     </div>
@@ -469,8 +482,11 @@ export function ViewerToolbar({
                 ) : addTab === 'upload-glb' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                     <div style={{ fontSize: 11, color: '#475569', lineHeight: 1.35 }}>
-                      Upload a binary <code>.glb</code> model (up to 25 MB) to save it to your shared Supabase <b>furniture-glb</b> library and optionally link it to a BOQ v2 brand product.
+                      Choose GLB, SKP, 3DS, OBJ, STL or a ZIP with one source model and its textures. Conversion runs in your browser. Saving publishes the GLB to the shared library. Source and GLB must each fit 25 MB.
                     </div>
+                    <label>3DS / OBJ / STL source units <select value={modelUnit} onChange={e => setModelUnit(e.target.value)}>
+                      {['auto','mm','cm','m','in'].map(u => <option key={u}>{u}</option>)}
+                    </select></label>
                     <button
                       type="button"
                       className="db-btn-quiet"
@@ -478,25 +494,36 @@ export function ViewerToolbar({
                       onClick={() => glbFileInput.current?.click()}
                       style={{ width: '100%', height: 'auto', padding: '7px 10px', justifyContent: 'center' }}
                     >
-                      <Upload size={12} /> {glbFile ? `${glbFile.name} (${(glbFile.size / 1024 / 1024).toFixed(2)} MB)` : 'Choose .glb 3D Model File'}
+                      <Upload size={12} /> {glbFile ? `${glbFile.name} (${(glbFile.size / 1024 / 1024).toFixed(2)} MB)` : 'Choose 3D model'}
                     </button>
                     <input
                       ref={glbFileInput}
                       type="file"
-                      accept=".glb,model/gltf-binary"
+                      accept=".glb,.skp,.3ds,.stl,.obj,.zip,model/gltf-binary"
                       hidden
                       onChange={async (e) => {
-                        const file = e.target.files?.[0];
+                        let file = e.target.files?.[0];
                         e.target.value = '';
                         if (!file) return;
                         setGlbUploadBusy(true);
                         setAddStatus('Inspecting GLB geometry & dimensions...');
                         try {
+                          setGlbFile(null);
+                          setGlbInspect(null);
+                          setGlbLinkQuery('');
+                          setGlbLinkProduct(null);
+                          const suggestion = suggestModel(file.name);
+                          setGlbFamily(suggestion.family);
+                          setGlbSubtype(suggestion.subtype);
+                          setGlbCategory(suggestion.category);
+                          setGlbBrand(suggestion.family ? 'NARBUTAS' : 'Custom');
+                          setAddStatus('Preparing model in your browser…');
+                          file = await convertModel(file,modelUnit);
                           const info = await inspectGlbFile(file);
                           setGlbFile(file);
                           setGlbInspect(info);
                           const pretty = file.name.replace(/\.glb$/i, '').replace(/[_-]+/g, ' ').trim();
-                          setGlbName((prev) => prev || pretty);
+                          setGlbName(pretty);
                           setGlbDimW(String(info.dimensionsM[0]));
                           setGlbDimH(String(info.dimensionsM[1]));
                           setGlbDimD(String(info.dimensionsM[2]));
@@ -511,6 +538,14 @@ export function ViewerToolbar({
                       }}
                     />
 
+                    {glbFile && <button type="button" className="db-btn-quiet" disabled={glbUploadBusy} onClick={() => {
+                      const href = URL.createObjectURL(glbFile);
+                      const link = document.createElement('a');
+                      link.href = href;
+                      link.download = glbFile.name;
+                      link.click();
+                      setTimeout(() => URL.revokeObjectURL(href), 30000);
+                    }}>Download GLB locally</button>}
                     {glbInspect && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 7px', borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
                         {glbInspect.thumbnailDataUrl && (
@@ -537,18 +572,22 @@ export function ViewerToolbar({
                         style={{ gridColumn: '1 / -1', fontSize: 11.5, padding: '5px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
                       />
                       <select
-                        value={glbBrand}
-                        onChange={(e) => setGlbBrand(e.target.value)}
+                        aria-label="Manufacturer" value={glbBrand}
+                        onChange={(e) => {setGlbBrand(e.target.value);setGlbLinkProduct(null);setGlbLinkQuery('');}}
                         disabled={glbUploadBusy}
                         style={{ fontSize: 11, padding: '5px 7px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
                       >
-                        {brandNames.map((b) => (
+                        {[...new Set([glbBrand,...brandNames])].map((b) => (
                           <option key={b} value={b}>{b}</option>
                         ))}
                       </select>
                       <select
-                        value={glbCategory}
-                        onChange={(e) => setGlbCategory(e.target.value as WorkspaceLibraryCategory)}
+                        aria-label="Category" value={glbCategory}
+                        onChange={(e) => {
+                          const cat = e.target.value as WorkspaceLibraryCategory;
+                          setGlbCategory(cat);
+                          setGlbSubtype(modelTypes[cat]?.[0] || '');
+                        }}
                         disabled={glbUploadBusy}
                         style={{ fontSize: 11, padding: '5px 7px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a' }}
                       >
@@ -556,6 +595,16 @@ export function ViewerToolbar({
                           <option key={c.id} value={c.id}>{c.label}</option>
                         ))}
                       </select>
+                      <label style={{fontSize:11}}>Product family
+                        <input list="model-families" style={{width:'100%',boxSizing:'border-box'}} placeholder="Required · choose or type" required maxLength={80}
+                          value={glbFamily} onChange={e=>setGlbFamily(e.target.value)} disabled={glbUploadBusy} />
+                        <datalist id="model-families">{[...new Set([...families,...customGlbModels.map(m=>m.family).filter(Boolean)])].map(f=><option key={f} value={f}/>)}</datalist>
+                      </label>
+                      <label style={{fontSize:11}}>Model type
+                        <input list="model-subtypes" style={{width:'100%',boxSizing:'border-box'}} value={glbSubtype}
+                          onChange={e=>setGlbSubtype(e.target.value)} placeholder="e.g. meeting-table" disabled={glbUploadBusy} />
+                        <datalist id="model-subtypes">{(modelTypes[glbCategory] || []).map(t=><option key={t} value={t}/>)}</datalist>
+                      </label>
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
@@ -649,7 +698,7 @@ export function ViewerToolbar({
                       <button
                         type="button"
                         className="db-wall-btn"
-                        disabled={glbUploadBusy || !glbFile}
+                        disabled={glbUploadBusy || !glbFile || !glbFamily.trim()}
                         style={{ flex: 1, height: 'auto', padding: '7px 10px', justifyContent: 'center' }}
                         onClick={async () => {
                           if (!glbFile) return;
@@ -666,24 +715,33 @@ export function ViewerToolbar({
                               name: glbName.trim() || glbFile.name.replace(/\.glb$/i, ''),
                               brand: glbBrand,
                               category: glbCategory,
+                              family: glbFamily.trim(),
+                              subtype: glbSubtype.trim(),
                               dimensionsM: dims,
                               thumbnailBlob: glbInspect?.thumbnailBlob,
                               thumbnailDataUrl: glbInspect?.thumbnailDataUrl,
                               catalogProductId: glbLinkProduct?.id ?? null,
                             });
-                            const placed = await installWorkspaceLibraryModel(res.item);
-                            if (placed) selectNodes([placed.nodeId]);
-                            setAddStatus(
-                              res.persisted
-                                ? `Saved to Supabase DB${res.linkedCatalogProduct ? ' & linked to BOQ product' : ''} and placed in scene!`
-                                : 'Placed locally (sign in to persist to shared Supabase DB).',
-                            );
+                            const status = res.persisted
+                              ? 'Saved to ' + (res.item.family || res.item.category) + (glbLinkProduct ? res.linkedCatalogProduct ? ' · BOQ linked' : ' · BOQ link failed' : '')
+                              : 'Session only. Sign in for shared saves.';
+                            setAddStatus(status);
+                            setFamilyFilter('');
+                            setWsCategory(res.item.category);
+                            setWsQuery('');
+                            if (placeAfterSave || !res.persisted) {
+                              try {
+                                const placed = await installWorkspaceLibraryModel(res.item);
+                                if (placed) selectNodes([placed.nodeId]);
+                                else setAddStatus(status + ' Open a plan to place it.');
+                              } catch { setAddStatus(status + ' Placement failed. Retry from the library.'); }
+                            }
                             setGlbFile(null);
                             setGlbInspect(null);
                             setGlbName('');
                             setGlbLinkQuery('');
                             setGlbLinkProduct(null);
-                            if (placed) setAddOpen(false);
+                            setAddTab('workspace');
                           } catch (err) {
                             setAddStatus(err instanceof Error ? err.message : 'GLB upload failed');
                           } finally {
@@ -692,8 +750,10 @@ export function ViewerToolbar({
                         }}
                       >
                         {glbUploadBusy ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-                        {currentUser() ? 'Upload to DB & Place' : 'Place Locally'}
+                        {currentUser() ? placeAfterSave ? 'Save & place' : 'Save to library' : 'Place locally'}
                       </button>
+                      {glbFile && !glbFamily.trim() && <small>Choose or type a product family to continue.</small>}
+                      {currentUser() && <label style={{fontSize:11}}><input type="checkbox" checked={placeAfterSave} onChange={e=>setPlaceAfterSave(e.target.checked)} /> Place after saving</label>}
                       {authConfigured() && !currentUser() && (
                         <button
                           type="button"

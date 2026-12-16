@@ -43,6 +43,7 @@ export interface CatalogProductLinkCandidate {
 }
 
 export interface UploadCustomGlbInput {
+  family?: string;
   file: File;
   name: string;
   brand: string;
@@ -145,6 +146,7 @@ function rowToLibraryItem(row: CustomGlbRow): WorkspaceLibraryItem {
   return {
     id: `db-glb-${row.slug}`,
     customModelId: row.id,
+    family: tags.find(t => t.startsWith('family:'))?.slice(7),
     ...(row.catalog_product_id ? { catalogProductId: row.catalog_product_id } : {}),
     name: row.name,
     shortLabel: row.short_label || row.name.slice(0, 26),
@@ -184,7 +186,12 @@ export async function inspectGlbFile(file: File): Promise<InspectedGlbResult> {
   let thumbnailBlob: Blob | null = null;
 
   try {
-    const loader = new GLTFLoader();
+    const manager = new THREE.LoadingManager();
+    manager.setURLModifier(url => {
+      if (!/^(blob:|data:)/i.test(url)) throw Error('GLB must embed all linked files.');
+      return url;
+    });
+    const loader = new GLTFLoader(manager);
     const gltf = await loader.parseAsync(buf, '');
     const root = gltf.scene || gltf.scenes?.[0];
     if (root) {
@@ -246,10 +253,11 @@ export async function inspectGlbFile(file: File): Promise<InspectedGlbResult> {
         }
       }
     }
-  } catch (err) {
-    console.warn('[CustomGlb] GLTF parse warning (keeping validated binary):', err);
+  } catch {
+    throw Error('Cannot read GLB geometry. Please export a self-contained model.');
   }
 
+  if (!meshCount) throw Error('No mesh geometry found.');
   return {
     fileBytes: file.size,
     dimensionsM,
@@ -439,10 +447,12 @@ export async function uploadCustomGlbModel(
   const cleanName = input.name.trim() || input.file.name.replace(/\.glb$/i, '') || 'Uploaded 3D Model';
   const shortLabel = cleanName.slice(0, 26);
   const brand = input.brand.trim() || 'Custom';
-  const slug = `${slugify(brand)}-${slugify(cleanName)}-${Date.now().toString(36)}`;
+  const family = input.family?.trim().slice(0,80);
+  const slug = [slugify(brand),slugify(family || input.category),slugify(cleanName),crypto.randomUUID()].join('-');
   const [w, h, d] = input.dimensionsM;
   const baseTags = [
     brand.toLowerCase(),
+    ...(family ? ['family:' + family] : []),
     input.category,
     ...(input.subtype ? [input.subtype.toLowerCase()] : []),
     ...(input.tags ?? []),
@@ -505,6 +515,7 @@ export async function uploadCustomGlbModel(
           .single();
 
         if (insErr || !inserted) {
+          await sb.storage.from(BUCKET).remove([glbPath, ...(thumbUrl ? ['thumbs/' + slug + '.png'] : [])]);
           throw new Error(`DB save failed: ${insErr?.message || 'unknown error'}`);
         }
 
@@ -532,6 +543,7 @@ export async function uploadCustomGlbModel(
   const blobUrl = registerManagedGlbBlob(rawBytes);
   const localItem: WorkspaceLibraryItem = {
     id: `local-glb-${slug}`,
+    family,
     ...(input.catalogProductId ? { catalogProductId: input.catalogProductId } : {}),
     name: cleanName,
     shortLabel,

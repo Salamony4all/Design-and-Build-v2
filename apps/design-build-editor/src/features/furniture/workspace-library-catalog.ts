@@ -70,6 +70,7 @@ export const PRELOAD_PRIORITY_GLB_SLUGS: readonly string[] = [
 ];
 
 export interface WorkspaceLibraryItem {
+  family?: string;
   id: string;
   name: string;
   shortLabel: string;
@@ -1851,7 +1852,16 @@ export function resolveCustomGlbForPiece(
     if (ratioLong < 0.52 || ratioLong > 1.95 || ratioShort < 0.52 || ratioShort > 1.95) continue;
 
     let score = exactSub ? 30 : 18;
-    if (prodBrand && itemBrand && prodBrand === itemBrand) score += 24;
+    if (item.family && product?.model) {
+      const family = normalizeMatchToken(item.family);
+      if (('-' + normalizeMatchToken(product.model) + '-').includes('-' + family + '-')) score += 40;
+    }
+    if (prodBrand && itemBrand && prodBrand === itemBrand) {
+      score += 24;
+      // Match complete model tokens (NOVA U must not match NOVA UNO).
+      const model = normalizeMatchToken(product?.model);
+      if (model.length >= 3 && ('-' + normalizeMatchToken(item.name) + '-').includes('-' + model + '-')) score += 20;
+    }
 
     const errLong = Math.abs(planLong - itemLong) / Math.max(planLong, itemLong);
     const errShort = Math.abs(planShort - itemShort) / Math.max(planShort, itemShort);
