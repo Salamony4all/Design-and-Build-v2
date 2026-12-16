@@ -1,5 +1,5 @@
 // features/boqflow/BoqFlowCard.tsx
-// The export suite's "Real products from BOQ Flow" card: the three budgets, each with its brand
+// The Furnish panel's "Real products from BOQ Flow" card: the three budgets, each with its brand
 // picker (BOQ Flow's multi-budget), and Value Engineered with BOQ Flow's Value Engineer choices
 // (1-Click Auto Detect, one brand, a brand per category). The option ticked furnishes the model
 // and goes into every export.
@@ -27,6 +27,7 @@ export interface BoqFlowOptionResult {
   declined: number;
   /** Products put on the model's pieces when the option is ticked. */
   placed: number;
+  linkedModels?: number;
   /** Lines given BOQ Flow's closest alternative (its catalogue has none of the item in the option). */
   near?: number;
   /** Value Engineered: lines whose brand the line names, BOQ Flow's AI detected, BOQ Flow's category partner gave, or the user chose. */
@@ -41,6 +42,7 @@ export interface BoqFlowMatchState {
   busy: false | 'budgets' | 've' | 'switching';
   /** The option that furnishes the model and goes into the exports. */
   active: MatchOption;
+  veMode?: VeMode;
   done?: number;
   total?: number;
   results: Partial<Record<MatchOption, BoqFlowOptionResult>>;
@@ -110,7 +112,8 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
   const [brands, setBrands] = useState<CatalogueBrand[]>([]);
 
   useEffect(() => {
-    setSaved(loadSaved());
+    const previous = loadSaved();
+    setSaved(state.veMode ? { ...previous, ve: { ...previous.ve, mode: state.veMode } } : previous);
     let live = true;
     void loadCatalogueBrands().then((list) => {
       if (live) setBrands(list);
@@ -202,33 +205,9 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
     <div id={anchorId} style={{ marginBottom: 10, padding: 8, borderRadius: 10, background: 'rgba(240,253,244,0.9)', border: '1px solid rgba(22,163,74,0.25)' }}>
       <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>Real products from BOQ Flow</div>
       <div style={{ fontSize: 10.5, color: '#475569', marginTop: 3 }}>
-        Brand, model, picture and price for each line from BOQ Flow. The option you tick furnishes the model and goes into every export.
+        Your selected option supplies the products and prices for the model and all exports.
       </div>
 
-      {BUDGET_TIERS.map((t) => (
-        <div key={t.tier}>
-          {radio(t.tier)}
-          {brandSelect(
-            saved.tiers[t.tier],
-            (v) => update({ ...saved, tiers: { ...saved.tiers, [t.tier]: v } }),
-            `${t.label} brand`,
-            byTier[t.tier].length ? `Any ${t.label.toLowerCase()} brand (${byTier[t.tier].length})` : `Any ${t.label.toLowerCase()} brand`,
-            byTier[t.tier],
-          )}
-        </div>
-      ))}
-      <button type="button" onClick={() => onMatchBudgets(brandsByTier())} disabled={disabled || busy} style={actionButton}>
-        {state.busy === 'budgets' ? <Loader2 size={14} className="db-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
-        <span>
-          {state.busy === 'budgets'
-            ? `Matching ${state.done ?? 0} of ${state.total ?? '…'} lines in three budgets…`
-            : anyBudget
-              ? 'Match the budgets again'
-              : 'Match the three budgets'}
-        </span>
-      </button>
-
-      <div style={{ borderTop: '1px solid rgba(22,163,74,0.2)', marginTop: 8 }} />
       {radio('ve')}
       <select
         aria-label="Value Engineered brands"
@@ -267,7 +246,7 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
         {state.busy === 've' ? <Loader2 size={14} className="db-spin" aria-hidden /> : <Zap size={14} aria-hidden />}
         <span>
           {state.busy === 've'
-            ? `Value engineering ${state.done ?? 0} of ${state.total ?? '…'} lines…`
+            ? state.total ? `Matching ${state.done ?? 0} of ${state.total} lines` : 'Preparing furniture matching…'
             : state.results.ve
               ? 'Value engineer again'
               : ve.mode === 'auto'
@@ -287,6 +266,9 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
       ) : active && !busy ? (
         <p role="status" style={{ margin: '5px 0 0', fontSize: 10.5, color: '#166534' }}>
           {optionLabel(state.active)}: {active.matched} of {active.total} lines matched · {active.placed} product{active.placed === 1 ? '' : 's'} on the model
+          {active.linkedModels !== undefined && active.placed > 0
+            ? ` · ${active.linkedModels} with product-specific 3D models, ${Math.max(0, active.placed - active.linkedModels)} with substitutes`
+            : ''}
           {state.active === 've' && (active.branded || active.detected || active.partner || active.chosen)
             ? ` · ${[
                 active.branded ? `${active.branded} in the brand the line names` : '',
@@ -302,6 +284,29 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
           {active.total - active.matched - active.declined > 0 ? ` · ${active.total - active.matched - active.declined} with nothing found` : ''}
         </p>
       ) : null}
+      <div style={{ borderTop: '1px solid rgba(22,163,74,0.2)', marginTop: 10 }} />
+      {BUDGET_TIERS.map((t) => (
+        <div key={t.tier}>
+          {radio(t.tier)}
+          {brandSelect(
+            saved.tiers[t.tier],
+            (v) => update({ ...saved, tiers: { ...saved.tiers, [t.tier]: v } }),
+            `${t.label} brand`,
+            byTier[t.tier].length ? `Any ${t.label.toLowerCase()} brand (${byTier[t.tier].length})` : `Any ${t.label.toLowerCase()} brand`,
+            byTier[t.tier],
+          )}
+        </div>
+      ))}
+      <button type="button" onClick={() => onMatchBudgets(brandsByTier())} disabled={disabled || busy} style={actionButton}>
+        {state.busy === 'budgets' ? <Loader2 size={14} className="db-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
+        <span>
+          {state.busy === 'budgets'
+            ? `Matching ${state.done ?? 0} of ${state.total ?? '…'} lines in three budgets…`
+            : anyBudget
+              ? 'Match the budgets again'
+              : 'Match the three budgets'}
+        </span>
+      </button>
     </div>
   );
 }

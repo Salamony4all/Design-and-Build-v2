@@ -50,7 +50,7 @@ export function applyRoomPaintScheme(pieces: readonly PaintPiece[]): WallPaint[]
     id: w.id,
     start: w.start!,
     end: w.end!,
-    skip: isGlassWall(w) || isHandFinished(w) || !!w.metadata?.podId,
+    skip: isGlassWall(w) || isHandFinished(w) || !!w.metadata?.podId || !!w.metadata?.workstationDivider,
     curved: Math.abs(w.curveOffset ?? 0) > 0.02,
     ...(glazed.has(w.id) ? { windows: true } : {}),
   }));

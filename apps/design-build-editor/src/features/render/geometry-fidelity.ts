@@ -13,6 +13,8 @@ export interface RgbaImage {
 }
 
 export interface FidelityReport {
+  /** Lowest aligned edge recall in a visible opening with sufficient evidence. */
+  openingRecall?: number;
   /**
    * 0..1 — share of the model's edges found in the render, reduced when the
    * render adds strong structure where the model has none (invented walls or rooms).
@@ -201,6 +203,7 @@ export function silhouetteMask(img: RgbaImage, tol = 14, r = 6): { mask: Uint8Ar
 }
 
 export interface FidelityOptions {
+  openings?: readonly { x0: number; y0: number; x1: number; y1: number }[];
   /** Fraction of strongest model-view gradients treated as edges. */
   modelKeep?: number;
   /** Fraction of strongest render gradients treated as edges. */
@@ -269,6 +272,23 @@ export function geometryFidelity(model: RgbaImage, render: RgbaImage, opts: Fide
   }
 
   const recallAligned = shiftedRecall(src, outD, w, h, 0, 0);
+  let openingRecall: number | undefined;
+  for (const rect of opts.openings ?? []) {
+    const x0 = Math.max(0, Math.floor(rect.x0 * w) - r);
+    const y0 = Math.max(0, Math.floor(rect.y0 * h) - r);
+    const x1 = Math.min(w, Math.ceil(rect.x1 * w) + r);
+    const y1 = Math.min(h, Math.ceil(rect.y1 * h) + r);
+    let edges = 0;
+    let hits = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y*w+x;
+      if (src[i]) {
+        edges++;
+        hits += outD[i];
+      }
+    }
+    if (edges >= 32) openingRecall = Math.min(openingRecall ?? 1, hits/edges);
+  }
   let best = { dx: 0, dy: 0, recall: recallAligned };
   for (let dy = -maxShift; dy <= maxShift; dy += step) {
     for (let dx = -maxShift; dx <= maxShift; dx += step) {
@@ -288,6 +308,7 @@ export function geometryFidelity(model: RgbaImage, render: RgbaImage, opts: Fide
   const score = recallAligned * (1 - addPenalty) * (1 - outPenalty) * (opts.aspectMismatch ? 0.85 : 1);
   return {
     score,
+    openingRecall,
     added,
     outside,
     recallAligned,
@@ -298,6 +319,23 @@ export function geometryFidelity(model: RgbaImage, render: RgbaImage, opts: Fide
     width: w,
     height: h,
   };
+}
+
+export function sceneLockFailure(report: FidelityReport, minScore = 0.72): string | null {
+  const pct = (n: number) => (n * 100).toFixed(1) + '%';
+  if (report.aspectMismatch) return 'The render changed the frame aspect ratio.';
+  if (report.modelEdgePixels < 64) return 'The capture has too few visible edges to verify geometry.';
+  if (report.outside > OUTSIDE_OK) return 'The render added structure outside the model.';
+  if (report.openingRecall !== undefined && report.openingRecall < 0.6) return `Only ${pct(report.openingRecall)} of edges near a door or window aligned. The minimum is 60%.`;
+  if (Math.hypot(report.shift.dx, report.shift.dy) >= Math.max(report.width, report.height) * 0.01) return 'The rendered view moved relative to the capture.';
+  if (report.recallAligned < 0.76) return `Only ${pct(report.recallAligned)} of the model edges aligned. The minimum is 76%.`;
+  if (report.score < minScore) {
+    const extra = report.added > ADDED_OK
+      ? ` ${pct(report.added)} of strong image edges appeared away from model edges. New objects, shadows or reflections can cause this.`
+      : '';
+    return `Geometry scored ${pct(report.score)} against a ${pct(minScore)} minimum.${extra}`;
+  }
+  return null;
 }
 
 /**
@@ -372,7 +410,7 @@ export function rasterize(img: CanvasImageSource & { width: number; height: numb
 export async function scoreRenderFidelity(
   modelUrl: string,
   renderUrl: string,
-  opts: { analysisLongSide?: number; furnished?: boolean; ignoreOutside?: boolean } = {},
+  opts: { analysisLongSide?: number; furnished?: boolean; ignoreOutside?: boolean; openings?: FidelityOptions['openings'] } = {},
 ): Promise<FidelityReport> {
   const analysisLongSide = opts.analysisLongSide ?? 384;
   const [a, b] = await Promise.all([loadImage(modelUrl), loadImage(renderUrl)]);
@@ -384,6 +422,7 @@ export async function scoreRenderFidelity(
     aspectMismatch: Math.abs(rb / ra - 1) > 0.02,
     furnished: opts.furnished,
     ignoreOutside: opts.ignoreOutside,
+    openings: opts.openings,
   });
 }
 

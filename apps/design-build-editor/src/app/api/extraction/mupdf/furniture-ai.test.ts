@@ -240,3 +240,92 @@ describe('AI furniture check in the extraction route', () => {
     expect(enhanceBlueprintContrast(blankPink, stride, 3, w, h)).toBeLessThan(MIN_CROP_INK);
   });
 });
+
+
+describe('room-first furniture names', () => {
+  it('sends a clean room and numbered key and preserves positions even for a rejected symbol', async () => {
+    const pieces = [deskPiece(), { ...deskPiece(), id: 'fp_2', center: {x:430,y:270}, outline:box(400,240,460,300),widthM:0.6, depthM:0.6 }];
+    const types = groupFurnitureTypes(pieces);
+    const runtime = fakeRuntime(async req => JSON.stringify(req.prompt.includes('Independently inventory') ?
+      {rooms:[{id:'r1',room:'office',items:[{label:'desk',cx:195/560,cy:180/310,w:200/560,h:90/310,confidence:0.98}]}]} : {items:[
+      {id:'c1',label:'desk',confidence:0.98},{id:'c2',label:'not-furniture',confidence:1},
+      {id:'c3',label:'bed',confidence:1}]}));
+    const out = await checkFurnitureWithAi({lib,mupdf,page:samplePage(),found:{pieces,types,
+      visionRooms:[{bounds:[30,100,540,360],label:'Office',pieceIds:['fp_1','fp_2']}]},
+      dropped:[],mPerPt:M_PER_PT,runtime,modelId:'test'});
+    expect(out.check.roomViews).toBe(1);
+    expect(runtime.requests[1].images).toHaveLength(1);
+    expect(runtime.requests[1].images![0].base64).toBe(runtime.requests[0].images![0].base64);
+    expect(runtime.requests[1].prompt).not.toContain('c1:');
+    expect(runtime.requests[0].prompt).not.toContain("reader's guess");
+    expect(out.pieces[0].room).toBe('office');
+    expect(runtime.requests[0].prompt).toContain('complete room');
+    expect(runtime.requests[0].images?.map(i=>i.label)).toEqual(['Room overview Office (c1, c2)','Room key c1, c2']);
+    expect(runtime.requests[0].images![0].base64).not.toEqual(runtime.requests[0].images![1].base64);
+    expect(out.pieces.map(p=>p.id)).toEqual(['fp_1','fp_2']);
+    expect(out.pieces[0]).toMatchObject({kind:'desk',center:pieces[0].center,outline:pieces[0].outline,angle:0,widthM:2,depthM:0.9});
+  });
+
+  it('allows different names for the same type in separate rooms',async()=>{
+    const pieces = [deskPiece(),{...deskPiece(),id:'fp_2',center:{x:430,y:270},outline:box(400,240,460,300)}];
+    const types = groupFurnitureTypes(pieces);
+    const runtime = fakeRuntime(async req=>JSON.stringify(req.prompt.includes('Independently inventory') ? {rooms:[
+      {id:'r1',room:'office',items:[{label:'desk',cx:175/330,cy:130/250,w:200/330,h:90/250,confidence:0.99}]},
+      {id:'r2',room:'lounge',items:[{label:'coffee-table',cx:105/200,cy:145/250,w:60/200,h:60/250,confidence:0.99}]}
+    ]} : {items:[
+      {id:'c1',label:'desk',confidence:0.99},{id:'c2',label:'coffee-table',confidence:0.99}]}));
+    const out=await checkFurnitureWithAi({lib,mupdf,page:samplePage(),found:{pieces,types,visionRooms:[
+      {bounds:[50,150,330,350],label:'Workspace',pieceIds:['fp_1']},
+      {bounds:[350,150,500,350],label:'Lounge',pieceIds:['fp_2']}]},dropped:[],mPerPt:M_PER_PT,runtime,modelId:'test'});
+    expect(out.pieces.map(p=>p.subtype)).toEqual(['desk','coffee-table']);
+    expect(out.check.roomViews).toBe(2);
+  });
+});
+
+describe('independent inventory and symbol placement', () => {
+  const reserve = {
+    ...deskPiece(), pen: 'unclassified', decision: null, verdict: { p: 0.05 }, angle: 0.2,
+  };
+  const room = { bounds: [25, 25, 475, 375] as [number, number, number, number], label: '', pieceIds: [], reserves: [reserve] };
+  const measured = { label: 'desk', cx: 0.41, cy: 0.65, w: 0.38, h: 0.23, confidence: 0.97 };
+  const read = async (items: unknown[], reserves = room.reserves, keyed = 'desk') => {
+    const runtime = fakeRuntime(async req => JSON.stringify(req.prompt.includes('Independently inventory')
+      ? {rooms: [{id: 'r1', room: 'office', items}]}
+      : {items: reserves.map((_, i) => ({ id: 'c' + (i+1), label: keyed, confidence: 0.98 }))}));
+    const out = await checkFurnitureWithAi({
+      lib, mupdf, page: samplePage(), found: { pieces: [], types: [], visionRooms: [{ ...room, reserves }] },
+      dropped: reserves, mPerPt: M_PER_PT, runtime, modelId: 'test',
+    });
+    expect(runtime.requests).toHaveLength(2);
+    return out;
+  };
+
+  it('recovers a previously empty room at the original vector anchor, ignoring an invented chair', async () => {
+    const out = await read([measured, {...measured, label: 'chair', cx: 0.86, w: 0.12, h: 0.15}]);
+    expect(out.pieces).toHaveLength(1);
+    expect(out.pieces[0]).toMatchObject({room: 'office', subtype:'desk', center: reserve.center,
+      outline: reserve.outline, angle: 0.2, widthM: 2, depthM: 0.9, vectorIds: ['v1']});
+    expect(out.check).toMatchObject({reservedSymbols: 1, unmatchedDetections: 1, inventoryViews: 1});
+    expect(out.types[0].pieceIds).toEqual([out.pieces[0].id]);
+  });
+
+  it('requires a unique anchor and independent agreement before creating an item', async () => {
+    expect((await read([measured], [reserve, {...reserve, vectorIds:['v2']}])).pieces).toEqual([]);
+    expect((await read([measured, measured])).pieces).toEqual([]);
+    expect((await read([{...measured, confidence: 0.68}])).pieces).toEqual([]);
+    expect((await read([measured], [reserve], 'sofa')).pieces).toEqual([]);
+    expect((await read([{...measured, cx: 1.4}])).pieces).toEqual([]);
+  });
+
+  it('does not use a numbered answer as an independent inventory', async () => {
+    const pieces = [deskPiece()];
+    const out = await checkFurnitureWithAi({
+      lib, mupdf, page:samplePage(), found:{pieces,types:groupFurnitureTypes(pieces),
+        visionRooms:[{...room,pieceIds:['fp_1'],reserves:[]}]},
+      dropped: [], mPerPt: M_PER_PT, modelId: 'test',
+      runtime: fakeRuntime(async () => JSON.stringify({items:[{id:'c1',label:'sofa',confidence:1}]})),
+    });
+    expect(out.check.skipped).toBe('failed');
+    expect(out.pieces[0].subtype).toBe('dining-table');
+  });
+});

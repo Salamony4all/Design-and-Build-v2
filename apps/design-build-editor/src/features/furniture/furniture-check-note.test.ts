@@ -55,3 +55,13 @@ describe('AI furniture check note', () => {
     expect(note).toBe('AI checked 13 furniture types: 2 chair → sink unit, 1 dining table removed (not furniture), 1 armchair added, 3 unknown → credenza, 4 sofa → armchair, and 1 more.');
   });
 });
+
+it('separates context coverage from partial answers and unchecked items', () => {
+  const note = describeFurnitureCheck({
+    asked: 9, answered: 6, changes: [], partial: 'failed',
+    contextualPieces: 7, roomViews: 2, uncheckedPieces: 3,
+  });
+  expect(note).toContain('2 context views covering 7 furniture items');
+  expect(note).toContain('6 of 9 questions');
+  expect(note).toContain('3 left unchecked');
+});

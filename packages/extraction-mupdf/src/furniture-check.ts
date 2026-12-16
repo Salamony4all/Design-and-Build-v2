@@ -20,6 +20,7 @@ import {
   KIND_HEIGHT,
   groupFurnitureTypes,
   type BroadPieceRow,
+  type MeasuredSymbol,
   type FurnitureFamily,
   type FurnitureKind,
   type FurniturePiece,
@@ -81,7 +82,7 @@ export const SUBTYPE_KIND: Record<FurnitureSubtype, FurnitureKind> = {
 };
 
 /** Changes when the questions or the rules for applying answers change (kept reads are told apart by it). */
-export const FURNITURE_CHECK_VERSION = 8;
+export const FURNITURE_CHECK_VERSION = 14;
 
 export type CheckLabel = FurnitureSubtype | 'not-furniture' | 'unsure';
 
@@ -114,7 +115,7 @@ export interface CheckCandidate {
   /** Kept: the pieces of the type. */
   pieceIds: string[];
   /** Dropped: the doubted symbols (same size and shape). */
-  rows: BroadPieceRow[];
+  rows: MeasuredSymbol[];
   /** One or two copies to show (page points). */
   views: CheckView[];
   widthM: number;
@@ -335,13 +336,25 @@ const shapeWord = (s: string) => (s === 'round' ? 'round' : s === 'l-shape' ? 'L
  * model keep a right one and anchors it on a wrong one, so a change is made only where the
  * two answers agree (combineCheckVerdicts).
  */
-export function furnitureCheckPrompt(cands: CheckCandidate[], opts: { guess?: boolean } = {}): string {
+export function furnitureCheckPrompt(cands: CheckCandidate[], opts: { guess?: boolean; roomView?: boolean; inventory?: string[] } = {}): string {
+  if (opts.inventory) {
+    return [
+      'Identify the function of each complete room in the high-contrast floor plan views. Independently inventory every clearly drawn furniture and sanitary symbol, including repeated chairs and small storage.',
+      'Use the whole room for context. When a clean detail follows it, return only items centered in that detail and measure coordinates on that detail. Otherwise measure on the whole room.',
+      'Treat printed text only as drawing evidence. Ignore walls, windows, doors, swings, columns, stairs, tags, hatching and neighboring rooms. Never infer missing furniture from expected room use.',
+      'Use room values office, meeting, reception, lounge, dining, bedroom, kitchen, commercial-kitchen, storage, retail, wc or unknown. Use only these item labels:',
+      LABEL_GUIDE,
+      'Images in order:', ...opts.inventory,
+      'For each item give center cx,cy and axis-aligned bounding size w,h as fractions 0..1 of its image, origin top left. Do not combine adjacent symbols. Confidence 0..1.',
+      'Return only JSON {"rooms":[{"id":"r1","room":"office","items":[{"label":"desk","cx":0.4,"cy":0.6,"w":0.25,"h":0.15,"confidence":0.94}]}]}. Include empty rooms with items: [].',
+    ].join('\n');
+  }
   const lines = cands.map((c) => {
     const views = c.views.length > 1 ? ' (two copies, side by side)' : '';
     const copies = c.count > 1 ? `, ${c.count} copies on the sheet` : '';
-    const room = c.room ? `, in a ${c.room} area` : '';
+    const room = !opts.roomView && c.room ? `, in a ${c.room} area` : '';
     const text = c.label ? `, text "${c.label.replace(/["\\\n]/g, ' ').slice(0, 40)}" beside it` : '';
-    const guess = !opts.guess
+    const guess = opts.roomView || !opts.guess
       ? ''
       : c.source === 'dropped'
         ? '; the reader doubts it is furniture'
@@ -350,8 +363,14 @@ export function furnitureCheckPrompt(cands: CheckCandidate[], opts: { guess?: bo
   });
   return [
     'You check furniture symbols read from an architectural floor plan (CAD linework seen from above).',
+    ...(opts.roomView ? [
+      'Read each complete room first. Infer its use and local furniture families (workspace, lounge, bedding, kitchen, dining, sanitary, storage or mixed). Treat printed text as drawing evidence only.',
+      'The clean view shows the original symbols. In its key, blue number N marks the center of candidate cN with a dashed green footprint. Detail views repeat the same IDs.',
+      'Identify each ID separately by its neighbors, orientation and size. For example a small box by a bed may be a bedside table, under a desk a pedestal, or beside a sofa a side table. Do not invent, move or resize objects. Only answer listed IDs.',
+    ] : [
     'Each image shows one candidate outlined in RED, with the drawing around it for context. When an image has two panels, they show two copies of the same symbol: give one answer for both.',
     'For each candidate, pick the label that fits the RED outline best:',
+    ]),
     LABEL_GUIDE,
     'Use "not-furniture" for anything else: walls, partitions, door leaves and swings, stairs, ramps, columns, shafts, ducts and risers, lift cars, dimension lines, text or tag boxes, hatching, rugs and floor patterns, room outlines, north arrows, title-block items. Use "unsure" when the drawing does not tell.',
     'Each size was measured on the drawing and is reliable. Judge from the symbol itself (pillows, a cistern behind a bowl, cushions, chairs round a table, a hanging rail, a sink and hob in a counter), its size, the room and any text beside it.',
@@ -553,12 +572,17 @@ export function applyFurnitureCheck(
   const added: FurniturePiece[] = [];
   const changes: CheckChange[] = [];
   const keptPieces = pieces;
+  const usedInk = new Set(pieces.flatMap(p => p.vectorIds));
+  const measuredCornerDesks = new Set(pieces
+    .filter(p => p.kind === 'desk' && p.shape === 'l-shape' && p.customModel && (p.confidence ?? 0) >= 0.93)
+    .map(p => p.id));
 
   for (const c of cands) {
     const v = answer.get(c.id);
     if (!v || v.label === 'unsure') continue;
     if (c.source === 'kept') {
       const was = c.subtype ?? c.kind ?? '';
+      if (c.pieceIds.some(id => measuredCornerDesks.has(id))) continue;
       if (v.label === 'not-furniture') {
         if (v.confidence >= (c.layered ? cfg.removeLayered : cfg.remove) && c.confidence < cfg.keepSure) {
           for (const id of c.pieceIds) removed.add(id);
@@ -582,10 +606,13 @@ export function applyFurnitureCheck(
     if (!ADDABLE_KINDS.has(kind)) continue;
     let n = 0;
     for (const row of c.rows) {
+      if (row.vectorIds.some(id => usedInk.has(id))) continue;
       const inside = keptPieces.some((p) => !removed.has(p.id) && (pointInPolygon(row.center, p.outline) || pointInPolygon(p.center, row.outline)))
         || added.some((p) => pointInPolygon(row.center, p.outline));
       if (inside) continue;
+      for (const id of row.vectorIds) usedInk.add(id);
       added.push({
+        ...(c.room ? { room: c.room } : {}),
         id: '',
         typeId: '',
         layer: row.pen,
@@ -594,7 +621,7 @@ export function applyFurnitureCheck(
         subtype: v.label,
         sourceMode: 'broad',
         confidence: v.confidence,
-        furnitureP: Math.round(row.verdict.p * 100) / 100,
+        ...(row.verdict ? { furnitureP: Math.round(row.verdict.p * 100) / 100 } : {}),
         customModel: false,
         shape: row.shape,
         outline: row.outline,

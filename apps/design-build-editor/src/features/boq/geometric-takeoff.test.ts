@@ -236,6 +236,24 @@ describe('synthesizeStandaloneBoqFromTakeoff', () => {
   const boq = synthesizeStandaloneBoqFromTakeoff(t);
   const byModel = (m: string) => boq.filter((r) => r.model === m);
 
+  it('keeps measured corner desks separate from straight desk types of similar size', () => {
+    const view = computeSceneGeometricTakeoff(items([
+      { typeId: 'office-l', kind: 'desk', subtype: 'desk', shape: 'l-shape', size: [1.8, 1.63], n: 6 },
+      { typeId: 'straight', kind: 'desk', subtype: 'desk', shape: 'rect', size: [1.8, 1.6], n: 2 },
+    ]));
+    const rows = synthesizeStandaloneBoqFromTakeoff(view);
+    expect(rows.find(r => r.model === 'L-Shaped Office Desk')).toMatchObject({ qty: 6, tagKeys: ['type:office-l'] });
+    expect(rows.find(r => r.model === 'Office Desk')).toMatchObject({ qty: 2, tagKeys: ['type:straight'] });
+  });
+
+  it('sizes an armchair with a curved back by width and depth', () => {
+    const view = computeSceneGeometricTakeoff(items([
+      { typeId: 'curved', kind: 'seat', subtype: 'armchair', shape: 'round', size: [0.72, 0.70], n: 8 },
+    ]));
+    const line = synthesizeStandaloneBoqFromTakeoff(view).find(r => r.model === 'Lounge Armchair');
+    expect(line?.description).toMatch(/720.*700 mm/);
+  });
+
   it('counts bathtubs as bathtubs, not wash basins', () => {
     expect(t.sanitaryCounts).toMatchObject({ wc: 4, basin: 7, bathtub: 2, shower: 0, urinal: 0 });
     expect(boq.find((r) => r.code === 'MEP-SAN-03')?.qty).toBe(7);

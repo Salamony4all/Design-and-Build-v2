@@ -32,9 +32,10 @@ import {
   rasterize,
   type RgbaImage,
 } from './geometry-fidelity';
-import { hideProductPads, isProductCardMesh } from '../furniture/product-cards';
+import { hideProductCardsForCapture, hideProductPads, isProductCardMesh } from '../furniture/product-cards';
 import { getActiveArchitecturalFeatures } from '../furniture/architectural-features';
 import type { ProductFinish } from '../furniture/product-refs';
+import { captureCeilingMaterial, contactShadowMap, stageFloor, type FloorFinish, type SurfaceNode } from './interior-finishes';
 
 export interface PreparedView {
   /** JPEG data URL of the cropped view (what the model receives as image 1). */
@@ -458,21 +459,20 @@ function buildingExtents(): { box: THREE.Box3; wallTop: number | null } | null {
  * model has no ceilings, and asking the image model to invent one made it
  * redraw the walls under it; with the room closed it only re-skins it.
  */
-function addCaptureCeiling(scene: THREE.Scene): (() => void) | null {
+function addCaptureCeiling(scene: THREE.Scene, camera: THREE.Camera): (() => void) | null {
   const ext = buildingExtents();
-  if (!ext || ext.wallTop === null) return null;
+  if (!ext || ext.wallTop === null || camera.getWorldPosition(new THREE.Vector3()).y >= ext.wallTop - 0.05) return null;
+  const { useScene, sceneRegistry } = getPascalStores() as unknown as {
+    useScene: { getState: () => { nodes: Record<string, SurfaceNode> } };
+    sceneRegistry: { nodes: Map<string, THREE.Object3D> };
+  };
+  const covered = Object.values(useScene.getState().nodes).some(n =>
+    (n.type === 'ceiling' || n.type === 'roof') && n.visible !== false && sceneRegistry.nodes.get(n.id)?.visible);
+  if (covered) return null;
   const size = ext.box.getSize(new THREE.Vector3());
   const centre = ext.box.getCenter(new THREE.Vector3());
   const geo = new THREE.PlaneGeometry(size.x + 2, size.z + 2);
-  // Subtle directional + warm bounce response separates ceiling from vertical walls without turning dark.
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xf1efe9,
-    roughness: 0.9,
-    metalness: 0.0,
-    emissive: 0x8e8b84,
-    emissiveIntensity: 0.28,
-    side: THREE.DoubleSide,
-  });
+  const mat = captureCeilingMaterial(size.x + 2, size.z + 2);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'db-capture-ceiling';
   mesh.rotation.x = Math.PI / 2; // facing down
@@ -484,6 +484,7 @@ function addCaptureCeiling(scene: THREE.Scene): (() => void) | null {
   return () => {
     scene.remove(mesh);
     geo.dispose();
+    mat.map?.dispose();
     mat.dispose();
   };
 }
@@ -497,6 +498,7 @@ function addCaptureDepthRig(v: LiveViewer): () => void {
   const added: THREE.Object3D[] = [];
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
+  const shadow = contactShadowMap();
   let cleaned = false;
 
   try {
@@ -527,8 +529,8 @@ function addCaptureDepthRig(v: LiveViewer): () => void {
     // Soft grounded contact shadows under freestanding kiosks, columns & plan furniture
     const shadowGroup = new THREE.Group();
     shadowGroup.name = 'db-contact-shadows';
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0x181c24, transparent: true, opacity: 0.22, depthWrite: false });
-    const haloMat = new THREE.MeshBasicMaterial({ color: 0x181c24, transparent: true, opacity: 0.09, depthWrite: false });
+    const coreMat = new THREE.MeshBasicMaterial({ map: shadow, color: 0x181c24, transparent: true, opacity: 0.32, depthWrite: false });
+    const haloMat = new THREE.MeshBasicMaterial({ map: shadow, color: 0x181c24, transparent: true, opacity: 0.16, depthWrite: false });
     mats.push(coreMat, haloMat);
 
     const { useScene, sceneRegistry } = getPascalStores() as unknown as {
@@ -578,6 +580,7 @@ function addCaptureDepthRig(v: LiveViewer): () => void {
   return () => {
     if (cleaned) return;
     cleaned = true;
+    shadow.dispose();
     for (const obj of added) v.scene.remove(obj);
     for (const g of geos) g.dispose();
     for (const m of mats) m.dispose();
@@ -728,7 +731,7 @@ function buildSpatialMeshFrame(v: LiveViewer): { lines: THREE.LineSegments; disp
  * Four flat GPU passes of the same view: surface orientation (normals), object
  * identity (ids), linear camera-space metric Z-depth, and Z-occluded 3D perspective mesh framing.
  */
-function captureModelPasses(v: LiveViewer): ModelPasses | null {
+function captureModelPasses(v: LiveViewer, lockFurniture: boolean): ModelPasses | null {
   const scene = v.scene;
   const swaps: Array<{ mesh: THREE.Mesh; material: THREE.Mesh['material'] }> = [];
   const hidden: THREE.Object3D[] = [];
@@ -748,7 +751,7 @@ function captureModelPasses(v: LiveViewer): ModelPasses | null {
         sceneRegistry: { nodes: Map<string, THREE.Object3D> };
       };
       for (const n of Object.values(useScene.getState().nodes ?? {})) {
-        if (n?.type === 'item' && n.metadata?.source === 'plan-furniture' && n.metadata?.architecturalLock !== true) {
+        if (!lockFurniture && n?.type === 'item' && n.metadata?.source === 'plan-furniture' && n.metadata?.architecturalLock !== true) {
           const obj = sceneRegistry.nodes.get(n.id);
           if (obj) excludedRoots.add(obj);
         }
@@ -1347,8 +1350,10 @@ export function captureBeautyPass(
     subject?: NormRect | null;
     /** Close the rooms with a plain ceiling for the capture (inside views). */
     ceiling?: boolean;
+    floor?: FloorFinish;
     /** Also render the flat passes for the model's own edges. */
     modelLines?: boolean;
+    lockFurniture?: boolean;
     /** Also list the doors and windows in view. */
     openings?: boolean;
     /** Also list the furniture stand-ins in view. */
@@ -1365,9 +1370,10 @@ export function captureBeautyPass(
   const focus = opts.subject ?? (opts.frameBuilding === false ? null : buildingScreenRect(v));
   const restoreNodes = hideNonModelNodes(v.scene);
   // The pads are a code for the 3D model; a render would draw them as coloured rugs.
-  const restorePads = opts.pads === false ? hideProductPads() : null;
-  const removeCeiling = opts.ceiling ? addCaptureCeiling(v.scene) : null;
-  const removeDepthRig = addCaptureDepthRig(v);
+  const restorePads = opts.lockFurniture ? hideProductCardsForCapture() : opts.pads === false ? hideProductPads() : null;
+  let removeCeiling: (() => void) | null = null;
+  let removeDepthRig: () => void = () => {};
+  let floor: ReturnType<typeof stageFloor> | undefined;
   const prevRatio = v.gl.getPixelRatio?.();
   let dataUrl = '';
   const extras: CaptureExtras = {
@@ -1376,10 +1382,22 @@ export function captureBeautyPass(
     furniture: null,
     architectural: null,
     camera: cameraFacts(v),
-    ceilingInView: !!removeCeiling,
+    ceilingInView: false,
     parallel: (v.camera as THREE.OrthographicCamera).isOrthographicCamera === true,
   };
   try {
+    if (opts.ceiling) removeCeiling = addCaptureCeiling(v.scene, v.camera);
+    extras.ceilingInView = !!removeCeiling;
+    if (opts.floor && opts.floor !== 'model') {
+      const { useScene, sceneRegistry } = getPascalStores() as unknown as {
+        useScene: { getState: () => { nodes: Record<string, SurfaceNode> } };
+        sceneRegistry: { nodes: Map<string, THREE.Object3D> };
+      };
+      const assigned = getActiveArchitecturalFeatures().slabFinishes ?? [];
+      floor = stageFloor(opts.floor, Object.values(useScene.getState().nodes), sceneRegistry.nodes,
+        new Set(assigned.map(s => s.slabId)));
+    }
+    removeDepthRig = addCaptureDepthRig(v);
     const cssW = Math.max(canvas.clientWidth, 1);
     const cssH = Math.max(canvas.clientHeight, 1);
     // Resolution goes where the building is: a small building on screen gets a
@@ -1396,6 +1414,7 @@ export function captureBeautyPass(
     }
     v.gl.render(v.scene, v.camera);
     dataUrl = canvas.toDataURL('image/png');
+    floor?.restore();
     removeDepthRig();
     if (opts.modelLines) {
       // Lines need ~1280 px across, not the beauty pass's resolution.
@@ -1407,14 +1426,23 @@ export function captureBeautyPass(
           /* keep the current ratio */
         }
       }
-      extras.passes = captureModelPasses(v);
+      extras.passes = captureModelPasses(v, opts.lockFurniture === true);
     }
     if (opts.openings) extras.openings = visibleOpenings(v);
     if (opts.furniture) {
       extras.furniture = visibleFurniture(v);
       extras.architectural = visibleArchitectural(v);
+      if (floor?.preset) {
+        const { label, description, colourHex } = floor.preset;
+        const arch = extras.architectural ?? { ceilings: [], wallCladdings: [], glazingExecutions: [] };
+        extras.architectural = {
+          ...arch,
+          slabFinishes: [...(arch.slabFinishes ?? []), { slabId: 'render-floor', label, description, colourHex }].slice(0, 8),
+        };
+      }
     }
   } finally {
+    floor?.restore();
     removeDepthRig();
     if (prevRatio && v.gl.setPixelRatio && v.gl.getPixelRatio?.() !== prevRatio) {
       try {
@@ -1698,6 +1726,8 @@ export async function captureViewForRender(
     viewKind?: ViewKind;
     lensMm?: number;
     ceiling?: boolean;
+    floor?: FloorFinish;
+    lockFurniture?: boolean;
     /** Keep the coloured pads under product photos (views for the export suite). */
     pads?: boolean;
   } = {},
@@ -1712,8 +1742,10 @@ export async function captureViewForRender(
     frameBuilding,
     subject: frame?.rect ?? null,
     ceiling: interior && opts.ceiling !== false,
+    floor: interior ? opts.floor : undefined,
     modelLines: true,
-    openings: interior,
+    lockFurniture: opts.lockFurniture,
+    openings: true,
     furniture: true,
     pads: opts.pads === true,
   });

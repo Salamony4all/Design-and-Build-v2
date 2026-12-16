@@ -8,6 +8,13 @@ export interface FurnitureCheckNoteInput {
   model?: string;
   asked: number;
   answered: number;
+  contextualPieces?: number;
+  roomViews?: number;
+  inventoryViews?: number;
+  reservedSymbols?: number;
+  uncheckedCandidates?: number;
+  unmatchedDetections?: number;
+  uncheckedPieces?: number;
   changes: { action: string; from?: string; to?: string; count: number }[];
   skipped?: string;
   partial?: string;
@@ -33,6 +40,19 @@ export function describeFurnitureCheck(r?: FurnitureCheckNoteInput | null): stri
   if (!r || r.skipped === 'nothing to ask') return null;
   if (r.skipped === 'timed out') return `The AI furniture check took too long, ${KEEP}`;
   if (r.skipped || r.answered === 0) return (r.refused && REFUSED[r.refused]) || `The AI furniture check did not answer, ${KEEP}`;
+  if (r.roomViews && (r.contextualPieces || r.reservedSymbols)) {
+    const views = r.roomViews === 1 ? 'view' : 'views';
+    const pieces = r.contextualPieces === 1 ? 'item' : 'items';
+    const reserves = r.reservedSymbols ? ` and ${r.reservedSymbols} candidate symbols` : '';
+    const unmatched = r.unmatchedDetections ? ` ${r.unmatchedDetections} observations could not be matched to a single symbol. Overlapping views can repeat the same item.` : '';
+    const missed = (r.uncheckedPieces ? ` ${r.uncheckedPieces} left unchecked.` : '') +
+      (r.uncheckedCandidates ? ` ${r.uncheckedCandidates} additional candidate symbols were outside the review limit.` : '');
+    const changes = r.changes.length
+      ? r.changes.slice(0, 5).map(c => `${c.count} ${c.action === 'added' ? 'added' : words(c.from) + ' →'} ${words(c.to)}`).join(', ') +
+        (r.changes.length > 5 ? `, plus ${r.changes.length - 5} more.` : '.')
+      : 'No changes made.';
+    return `AI received ${r.roomViews} context ${views} covering ${r.contextualPieces ?? 0} furniture ${pieces}${reserves} and answered ${r.answered} of ${r.asked} questions.${missed}${unmatched} ${changes}`;
+  }
   const n = r.partial ? r.answered : r.asked;
   const types = `${n} furniture ${n === 1 ? 'type' : 'types'}${r.partial ? ` of ${r.asked}` : ''}`;
   if (!r.changes.length) {

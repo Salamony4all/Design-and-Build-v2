@@ -1,10 +1,9 @@
 // features/render/render-client.ts
-// Browser orchestration of one photoreal render: send the prepared view to
-// /api/render, score the result against the model's edges, and re-render once
-// with a stricter lock (plus the edge guide) when the geometry drifted.
+// A render always uses the geometry guides. Alignment is an advisory measurement.
 
 import { RENDER_TIERS, getRenderStyle, referencePlan, spotsWhere, whereInView, type RenderStyleId, type RenderTierId } from './render-presets';
-import { OUTSIDE_OK, fidelityGrade, loadImage, scoreRenderFidelity, type FidelityReport } from './geometry-fidelity';
+import { loadImage, scoreRenderFidelity, type FidelityReport } from './geometry-fidelity';
+import { modelProfile, type ImageModel, type OutputSize } from './image-models';
 import type { PreparedView } from './capture-view';
 import { providerRequestHeaders } from '@/features/providers/browser-provider-store';
 import { productRef } from '@/features/furniture/product-refs';
@@ -12,7 +11,7 @@ import { productRef } from '@/features/furniture/product-refs';
 /** Window event fired after each finished render (detail: RenderJobResult). */
 export const RENDER_COMPLETE_EVENT = 'db:render-complete';
 
-export type RenderStageKey = 'capture' | 'send' | 'render' | 'check' | 'retry' | 'done';
+export type RenderStageKey = 'capture' | 'send' | 'render' | 'check' | 'done';
 
 export interface RenderStage {
   key: RenderStageKey;
@@ -22,26 +21,17 @@ export interface RenderStage {
 }
 
 export interface RenderJobOptions {
+  model?: ImageModel;
+  imageSize?: OutputSize;
   style: RenderStyleId;
   tier: RenderTierId;
-  furnish: boolean;
   note?: string;
-  /**
-   * Floor-plan reference (sent only when furnishing). Not used by the app: an
-   * unaligned whole plan made the model add rooms that are outside the view.
-   */
-  planDataUrl?: string;
-  /** Send the edge map with the first attempt too (the retry always sends it). */
-  edgeGuideFirst?: boolean;
-  autoRetry?: boolean;
-  /** Below this score the render is retried once. */
-  minScore?: number;
+  /** Explicit tighter pass on a previously captured view. */
+  strict?: boolean;
   signal?: AbortSignal;
   onStage?: (s: RenderStage) => void;
   /** Dev only: the server keeps input/output under .data/render-debug. */
   debugSave?: boolean;
-  /** Interior views: close the open-top rooms with a plain ceiling (default on). */
-  ceiling?: boolean;
   /**
    * Look references (JPEG data URLs): pictures whose materials, colours and mood the
    * render follows. As many go as the tier takes; product pictures fill the rest.
@@ -54,15 +44,15 @@ export interface RenderJobResult {
   imageUrl: string;
   mimeType: string;
   view: PreparedView;
-  planDataUrl?: string;
   model: string;
   modelLabel: string;
   tier: RenderTierId;
   style: RenderStyleId;
-  fidelity: FidelityReport;
+  fidelity?: FidelityReport;
   attempts: number;
   elapsedMs: number;
-  approxUsd: number;
+  imageSize?: OutputSize;
+  approxUsd?: number;
   /** BOQ Flow products shown in the view (their stand-ins were rendered as them). */
   products?: { id: string; label: string; colour: string; count: number; withPicture: boolean }[];
   /** Look references sent with the render. */
@@ -190,9 +180,9 @@ function productPicture(url: string | undefined): Promise<string | undefined> {
  * `maxSide` px (enough for materials and mood; keeps the request small). Null when
  * the file is not a readable picture.
  */
-export async function lookReference(file: Blob, maxSide = 768): Promise<string | null> {
-  if (!file.type.startsWith('image/')) return null;
-  const url = URL.createObjectURL(file);
+export async function lookReference(file: Blob | string, maxSide = 768): Promise<string | null> {
+  if (typeof file === 'string' ? !file.startsWith('data:image/') : !file.type.startsWith('image/')) return null;
+  const url = typeof file === 'string' ? file : URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
     const scale = Math.min(1, maxSide / Math.max(img.width, img.height, 1));
@@ -208,7 +198,7 @@ export async function lookReference(file: Blob, maxSide = 768): Promise<string |
   } catch {
     return null;
   } finally {
-    URL.revokeObjectURL(url);
+    if (typeof file !== 'string') URL.revokeObjectURL(url);
   }
 }
 
@@ -232,7 +222,9 @@ async function furnitureForRender(
     if (!ref) continue;
     const image = pictures < maxPictures ? await productPicture(ref.imageUrl) : undefined;
     if (image) pictures++;
-    const where = (g.spots?.length ? spotsWhere(g.spots, g.count) : whereInView(g)).slice(0, 240);
+    // Projected spots may be behind other objects. Describe locations without
+    // telling the image model how many pieces to make visible in each zone.
+    const where = (g.spots?.length ? spotsWhere(g.spots, null) : whereInView(g)).slice(0, 240);
     request.products.push({
       label: ref.label,
       colour: ref.colour.name,
@@ -342,6 +334,7 @@ export class RenderRequestError extends Error {
 }
 
 interface ApiOk {
+  imageSize?: OutputSize;
   ok: true;
   renderId: string;
   image: string;
@@ -357,13 +350,23 @@ interface ApiErr {
   error: string;
 }
 
-export async function renderStatus(): Promise<{ ready: boolean; providerLabel: string | null }> {
+export interface RenderStatus {
+  ready: boolean;
+  providerLabel: string | null;
+  models: ImageModel[];
+  error?: string;
+}
+
+export async function renderStatus(signal?: AbortSignal): Promise<RenderStatus> {
+  if (devDryRun()) {
+    return { ready: true, providerLabel: 'Local test', models: [{ id: 'dry-run', label: 'Dry run' }] };
+  }
   try {
-    const r = await fetch('/api/render', { cache: 'no-store', headers: providerRequestHeaders('render') });
-    const j = (await r.json()) as { ready?: boolean; providerLabel?: string | null };
-    return { ready: !!j.ready, providerLabel: j.providerLabel ?? null };
+    const r = await fetch('/api/render', { cache: 'no-store', headers: providerRequestHeaders('render'), signal });
+    const j = (await r.json()) as Partial<RenderStatus>;
+    return { ready: !!j.ready, providerLabel: j.providerLabel ?? null, models: j.models ?? [], error: j.error };
   } catch {
-    return { ready: false, providerLabel: null };
+    return { ready: false, providerLabel: null, models: [], error: 'Could not load image models.' };
   }
 }
 
@@ -407,39 +410,38 @@ async function postRender(
   o: RenderJobOptions,
   attempt: number,
   strict: boolean,
-  withEdges: boolean,
   furniture: RenderFurniture | undefined,
   architectural: RenderArchitectural | undefined,
   looks: readonly string[],
+  providerHeaders: Record<string, string>,
 ): Promise<ApiOk> {
   const res = await fetch('/api/render', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...providerRequestHeaders('render') },
+    headers: { 'content-type': 'application/json', ...providerHeaders },
     signal: o.signal,
     body: JSON.stringify({
       image: view.dataUrl,
-      ...(withEdges ? { edgeGuide: view.edgeGuideUrl } : {}),
-      ...(withEdges && view.depthGuideUrl ? { depthGuide: view.depthGuideUrl } : {}),
-      ...(o.furnish && o.planDataUrl ? { plan: o.planDataUrl } : {}),
+      edgeGuide: view.edgeGuideUrl,
+      depthGuide: view.depthGuideUrl,
       style: o.style,
       tier: o.tier,
+      model: o.model?.id,
+      imageSize: o.imageSize,
       aspectRatio: view.aspect.label,
       viewKind: view.viewKind,
+      ...(view.openings ? { openings: view.openings } : {}),
       ...(view.viewKind === 'interior'
         ? {
             lensMm: view.lensMm,
-            ceiling: o.ceiling !== false,
             ceilingInView: !!view.ceilingInView,
-            ...(view.openings ? { openings: view.openings } : {}),
             ...(view.fovDeg ? { fovDeg: view.fovDeg } : {}),
             ...(typeof view.pitchDeg === 'number' ? { pitchDeg: view.pitchDeg } : {}),
           }
         : {}),
-      ...(withEdges && view.lineGuide ? { lineGuide: true } : {}),
-      ...(withEdges && view.meshFramedGuide ? { meshFramedGuide: true } : {}),
-      ...(withEdges && view.depthRangeM ? { depthRangeM: view.depthRangeM } : {}),
+      lineGuide: view.lineGuide,
+      meshFramedGuide: view.meshFramedGuide,
+      depthRangeM: view.depthRangeM,
       ...(view.parallel ? { parallel: true } : {}),
-      furnish: o.furnish,
       ...(furniture ? { furniture } : {}),
       ...(architectural ? { architectural } : {}),
       ...(looks.length ? { looks } : {}),
@@ -473,79 +475,52 @@ function pacer(o: RenderJobOptions, from: number, cap: number, etaSec: number, l
 export async function renderPhotoreal(view: PreparedView, o: RenderJobOptions): Promise<RenderJobResult> {
   const tier = RENDER_TIERS[o.tier];
   const t0 = performance.now();
-  const minScore = o.minScore ?? 0.6;
-  let attempts = 0;
-  let best: { api: ApiOk; fidelity: FidelityReport } | null = null;
+  const modelLabel = o.model?.label || 'the active image model';
+  const providerHeaders = providerRequestHeaders('render');
+  const strict = o.strict ?? false;
   // Each tier takes so many reference pictures: the client's looks first, then products.
   // A white presentation model takes no looks.
   const lookUrls = getRenderStyle(o.style).materials ? [] : (o.looks ?? []).filter((u) => /^data:image\/(png|jpeg|webp);base64,/i.test(u));
   const productsInView = view.furniture?.products.length ?? 0;
-  const plan = referencePlan(o.tier, lookUrls.length, productsInView);
+  const plan = referencePlan(o.tier, lookUrls.length, strict ? 0 : productsInView);
   const looks = lookUrls.slice(0, plan.looks);
   const furniture = await furnitureForRender(view, plan.products);
   const usedFurniturePics = furniture?.shown.filter((s) => s.withPicture).length ?? 0;
   const architectural = await architecturalForRender(view, Math.max(0, plan.products - usedFurniturePics));
 
-  const run = async (strict: boolean, withEdges: boolean, base: number, cap: number) => {
-    attempts++;
-    o.onStage?.({ key: 'send', label: `Sending your exact view to ${tier.modelLabel}…`, progress: base });
-    const stop = pacer(o, base, cap, tier.etaSec, strict ? 'Re-rendering with a stricter geometry lock…' : `Rendering photoreal with ${tier.modelLabel}…`);
-    let api: ApiOk;
-    try {
-      api = await postRender(view, o, attempts, strict, withEdges, furniture?.request, architectural, looks);
-    } finally {
-      stop();
-    }
-    o.onStage?.({ key: 'check', label: 'Checking walls, doors and windows against your model…', progress: cap + 0.03 });
-    // Inside a room a ceiling (and its lights) may close the open top: looser
-    // limit for new edges, and no empty background to guard.
-    const interior = view.viewKind === 'interior';
-    const fidelity = await scoreRenderFidelity(view.dataUrl, api.image, { furnished: o.furnish || interior || !!furniture, ignoreOutside: interior });
-    if (!best || fidelity.score > best.fidelity.score) best = { api, fidelity };
-    return fidelity;
-  };
-
-  // The model's own line drawing goes from the start, for every view: its lines are the
-  // clay model's true edges (wall corners, tops, openings), which the image model must
-  // trace. A picture's edge map (no model lines) only goes with the stricter retry.
-  const first = await run(false, !!o.edgeGuideFirst || !!view.lineGuide, 0.1, 0.78);
-  // Structure outside the model is a hard geometry error, whatever the score.
-  if ((o.autoRetry ?? true) && (first.score < minScore || first.outside > OUTSIDE_OK) && !o.signal?.aborted) {
-    o.onStage?.({
-      key: 'retry',
-      label:
-        first.outside > OUTSIDE_OK
-          ? 'The render added structure outside your model — re-rendering with a stricter lock…'
-          : `Geometry match ${Math.round(first.score * 100)}% — re-rendering with a stricter lock…`,
-      progress: 0.82,
-    });
-    try {
-      await run(true, true, 0.82, 0.95);
-    } catch (e) {
-      // Keep the first result if the retry fails for any reason other than a cancel.
-      if (o.signal?.aborted) throw e;
-    }
+  o.onStage?.({ key: 'send', label: `Sending the captured view to ${modelLabel}.`, progress: 0.1 });
+  const stop = pacer(o, 0.1, 0.9, tier.etaSec, `Rendering with ${modelLabel}.`);
+  let api: ApiOk;
+  try {
+    api = await postRender(view, o, 1, strict, furniture?.request, architectural, looks, providerHeaders);
+  } finally {
+    stop();
   }
-
-  const b = best as unknown as { api: ApiOk; fidelity: FidelityReport };
-  o.onStage?.({ key: 'done', label: `Done — geometry match ${Math.round(b.fidelity.score * 100)}% (${fidelityGrade(b.fidelity.score)})`, progress: 1 });
+  if (!api.image) throw new RenderRequestError('The provider returned no image.', 'RENDER_EMPTY', 502);
+  o.onStage?.({ key: 'check', label: 'Comparing the image with your model.', progress: 0.94 });
+  // Once an image has arrived, even a failed comparison must leave it available.
+  const fidelity = await scoreRenderFidelity(view.dataUrl, api.image, {
+    ignoreOutside: view.viewKind === 'interior', openings: view.openings,
+  }).catch(() => undefined);
+  const price = api.imageSize && modelProfile(api.model).prices?.[api.imageSize];
   const result: RenderJobResult = {
-    renderId: b.api.renderId,
-    imageUrl: b.api.image,
-    mimeType: b.api.mimeType,
+    renderId: api.renderId,
+    imageUrl: api.image,
+    mimeType: api.mimeType,
     view,
-    planDataUrl: o.furnish ? o.planDataUrl : undefined,
-    model: b.api.model,
-    modelLabel: b.api.modelLabel,
+    model: api.model,
+    modelLabel: api.modelLabel,
     tier: o.tier,
     style: o.style,
-    fidelity: b.fidelity,
-    attempts,
+    fidelity,
+    attempts: 1,
     elapsedMs: Math.round(performance.now() - t0),
-    approxUsd: b.api.model === 'dry-run' ? 0 : tier.approxUsd * attempts,
+    imageSize: api.imageSize,
+    ...(price != null ? { approxUsd: price } : {}),
     ...(furniture?.shown.length ? { products: furniture.shown } : {}),
     ...(looks.length ? { looks: looks.length } : {}),
   };
+  o.onStage?.({ key: 'done', label: 'Render ready.', progress: 1 });
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(RENDER_COMPLETE_EVENT, { detail: result }));
   return result;
 }

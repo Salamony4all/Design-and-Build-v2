@@ -1228,6 +1228,7 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
           : Math.max(1.2, recipe.heightM || 1.24);
     const oakMat = stdMat(look.body, 0.54, 0.04);
     const feltMat = stdMat(look.secondary, 0.88, 0.02);
+    feltMat.name = 'workstation-acoustic-felt';
     const trimMat = stdMat('#b4bcc4', 0.32, 0.72);
     const screenMat = stdMat('#1c2026', 0.28, 0.35);
     const revealMat = stdMat('#707882', 0.62, 0.14);
@@ -1799,6 +1800,32 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
   }
 
   if (recipe.kind === 'desk' || subtype === 'desk' || subtype === 'reception-counter') {
+    if (recipe.shape === 'l-shape' && subtype !== 'reception-counter' && clean.length >= 6) {
+      const height = recipe.heightM > 0.55 ? recipe.heightM : 0.75;
+      const top = safeExtrude(clean, recipe.centerM, height - 0.032, height, bodyMat);
+      if (top) {
+        group.add(top);
+        const area = clean.reduce((sum, p, i) => {
+          const next = clean[(i + 1) % clean.length];
+          return sum + p.x * next.y - p.y * next.x;
+        }, 0);
+        const supports: { x: number; y: number }[] = [];
+        for (let i = 0; i < clean.length; i++) {
+          const p = clean[i], a = clean[(i + clean.length - 1) % clean.length], b = clean[(i + 1) % clean.length];
+          const ax = a.x - p.x, ay = a.y - p.y, bx = b.x - p.x, by = b.y - p.y;
+          const al = Math.hypot(ax, ay), bl = Math.hypot(bx, by);
+          if (Math.min(al, bl) < 0.21 || (ax * by - ay * bx) * area >= 0) continue;
+          const leg = { x: p.x + 0.095 * (ax / al + bx / bl), y: p.y + 0.095 * (ay / al + by / bl) };
+          if (supports.some(q => Math.hypot(leg.x - q.x, leg.y - q.y) < 0.28)) continue;
+          supports.push(leg);
+          const support = new THREE.Mesh(new THREE.BoxGeometry(0.045, height - 0.032, 0.045), accentMat);
+          support.position.set(leg.x - recipe.centerM.x, (height - 0.032) / 2, leg.y - recipe.centerM.y);
+          support.rotation.y = -recipe.angle;
+          group.add(support);
+        }
+        return group;
+      }
+    }
     const isReception = subtype === 'reception-counter' || recipe.widthM > 2.4;
     if (isReception) {
       const plinth = safeExtrude(clean, recipe.centerM, 0, 0.08, accentMat) ?? fallbackBox(recipe, 0, 0.08, accentMat);

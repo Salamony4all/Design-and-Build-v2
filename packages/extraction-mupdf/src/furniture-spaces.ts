@@ -433,7 +433,7 @@ function ownerAt(r: Raster, p: Vec2): number {
 }
 
 /** Each named space as the plan region its label stands in. */
-function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; workstations: boolean }[], walls: readonly SpaceWall[], within: Bounds, pt: (m: number) => number, cfg: typeof SPACE_DEFAULTS): { spaces: ReadSpace[]; raster: Raster } {
+function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; workstations: boolean }[], walls: readonly SpaceWall[], within: Bounds, pt: (m: number) => number, cfg: typeof SPACE_DEFAULTS, closed?: Bounds[]): { spaces: ReadSpace[]; raster: Raster } {
   const pad = pt(1);
   const x0 = within[0] - pad, y0 = within[1] - pad, x1 = within[2] + pad, y1 = within[3] + pad;
   const areaPt2 = (x1 - x0) * (y1 - y0);
@@ -524,6 +524,30 @@ function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; works
     }
     heap[cost] = undefined as never;
   }
+  // Optional AI-only pass. Use the same door closing and wall raster as the
+  // deterministic reader, even on sheets with no room text. Reject the exterior.
+  if (closed) {
+    const seen = new Uint8Array(N);
+    const queue = new Int32Array(N);
+    for (let start = 0; start < N && closed.length < 4096; start++) {
+      if (seen[start] || !core(start)) continue;
+      let end = 1, exterior = false;
+      seen[start] = 1;
+      queue[0] = start;
+      for (let head = 0; head < end; head++) {
+        const k = queue[head], i = k % W;
+        if (!i || i === W - 1 || k < W || k >= N - W) exterior = true;
+        for (const n of [k - W, k + W, k - 1, k + 1]) {
+          if (n < 0 || n >= N || seen[n] || !core(n) || Math.abs(n % W - i) > 1) continue;
+          seen[n] = 1;
+          queue[end++] = n;
+        }
+      }
+      if (exterior || end < 4) continue;
+      for (let i = 0; i < end; i++) owner[queue[i]] = closed.length;
+      closed.push([Infinity, Infinity, -Infinity, -Infinity]);
+    }
+  }
   // Grow each space back to its walls (the closing took a band off every wall face), into
   // the corners too (diagonal steps).
   let frontier: number[] = [];
@@ -550,6 +574,12 @@ function mapSpaces(phrases: readonly { text: string; at: Vec2; room: Room; works
     const o = owner[k];
     if (o < 0) continue;
     const s = spaces[o];
+    if (closed) {
+      const b = closed[o], x = x0 + (k % W) * cell, y = y0 + Math.floor(k / W) * cell;
+      b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y);
+      b[2] = Math.max(b[2], x + cell); b[3] = Math.max(b[3], y + cell);
+      continue;
+    }
     s.areaM2 += cellM2;
     const i = k % W, j = (k / W) | 0;
     const bx = x0 + i * cell, by = y0 + j * cell;
@@ -2030,4 +2060,45 @@ function readOneSpace(
     });
     taken.push(c.outline);
   }
+}
+
+/** Each footprint belongs to at most one connected interior, even for L-shaped rooms. */
+export function closedFurnitureRooms(walls: readonly SpaceWall[], within: Bounds, mPerPt: number,
+  pieces: readonly { id: string; center: Vec2 }[], labels: readonly ReadSpace[]) {
+  const bounds: Bounds[] = [];
+  const { raster } = mapSpaces([], walls, within, m => m / mPerPt, SPACE_DEFAULTS, bounds);
+  const rooms = bounds.map((b, i) => ({
+    bounds: b, pieceIds: [] as string[],
+    label: labels.filter(l => ownerAt(raster, l.at) === i).map(l => l.label).join(' / '),
+  }));
+  for (const piece of pieces) rooms[ownerAt(raster, piece.center)]?.pieceIds.push(piece.id);
+  return rooms.filter(r => r.pieceIds.length);
+}
+
+/** Context windows for open areas without reliable closures or room labels.
+ * These never create architectural rooms or authorize new furniture. */
+export function openFurnitureZones(pieces: readonly {id:string; center:Vec2; outline:Vec2[]}[],
+    covered: Set<string>, mPerPt: number) {
+  const remaining = pieces.filter(p => !covered.has(p.id));
+  const result: {bounds: Bounds; pieceIds: string[]; label: string}[] = [];
+  const radius = 4 / mPerPt, pad = 1.35 / mPerPt;
+  const used = new Set<string>();
+  for (const seed of remaining) {
+    if (used.has(seed.id)) continue;
+    const near = remaining.filter(p => !used.has(p.id) &&
+      Math.abs(p.center.x-seed.center.x) <= radius && Math.abs(p.center.y-seed.center.y) <= radius);
+    if (near.length < 2) continue;
+    const bounds: Bounds = [Infinity,Infinity,-Infinity,-Infinity];
+    for (const p of near) {
+      used.add(p.id);
+      for (const q of [p.center,...p.outline]) {
+        bounds[0] = Math.min(bounds[0],q.x-pad);
+        bounds[1] = Math.min(bounds[1],q.y-pad);
+        bounds[2] = Math.max(bounds[2],q.x+pad);
+        bounds[3] = Math.max(bounds[3],q.y+pad);
+      }
+    }
+    result.push({bounds,pieceIds:near.map(p=>p.id),label:'Local context, respect visible partitions'});
+  }
+  return result;
 }

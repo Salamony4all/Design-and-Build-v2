@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageChooser, roughPdfPageCount, type SheetList } from '@/features/conversation/PageChooser';
+import { PlacementReview } from '@/features/furniture/PlacementReview';
 
 // Temporary development feature flag (Change Set 2, §8). Default stays frozen
 // until live Pascal parity is fully verified. After green gates, flip to
@@ -55,7 +56,9 @@ import { validateStructuralScene, type StructuralValidationResult } from '@/harn
 import { projectLabelFromFiles } from '@/components/dynamic-project-label';
 import { validateEvent } from 'design-build-extraction-ai';
 import type { BuildStage, ProgressiveBuildEvent, FurnitureCandidate } from 'design-build-extraction-ai';
-import { ExportRail, filterCommercialNodes, type BoqFlowMatchState, type ExportProjectMeta } from '@/features/project-export/ExportRail';
+import { FurnishRail } from '@/features/boqflow/FurnishRail';
+import type { BoqFlowMatchState } from '@/features/boqflow/BoqFlowCard';
+import { ExportRail, filterCommercialNodes, type ExportProjectMeta } from '@/features/project-export/ExportRail';
 import {
   applyMatch as applyBoqFlowMatch,
   batchRows as boqFlowBatchRows,
@@ -367,6 +370,8 @@ export default function Home() {
   // Precise reads: the user's AI key checks the furniture names (on unless turned off).
   const [furnitureCheck, setFurnitureCheck] = useState(true);
   const furnitureCheckRef = useRef(true);
+  const extendedReviewRef = useRef(false);
+  const [extendedReview, setExtendedReview] = useState(false);
   useEffect(() => {
     const on = readFurnitureCheckPref();
     furnitureCheckRef.current = on;
@@ -597,6 +602,9 @@ export default function Home() {
   // Furniture read from the drawing's furniture layers (route stage 'stage-furniture').
   const planFurnitureRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
   const [planFurnitureTick, setPlanFurnitureTick] = useState(0);
+  const furnitureInstalledRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  const [failedPlacement, setFailedPlacement] = useState<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  const [placementRevision, setPlacementRevision] = useState(0);
   const applyLiveGuide = useCallback(() => {
     const { nodeId, url } = liveGuideRef.current;
     if (!nodeId || !url) return;
@@ -2329,9 +2337,8 @@ export default function Home() {
       const providerHeaders = providerRequestHeaders('extraction', 'scale-recognition');
       const checkFurniture = furnitureCheckRef.current && Object.keys(providerHeaders).length > 0;
       const res = await fetchDrawingRead({
-        // Furniture placement is part of the plan import. The geometric reader fixes
-        // each footprint to the drawing; the optional AI check only verifies its name.
-        request: (signal) => fetch(`/api/extraction/mupdf?stream=true&furniture=on${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}`, {
+        // The AI inventory and numbered read must agree on a measured symbol before adding it.
+        request: (signal) => fetch(`/api/extraction/mupdf?stream=true&furniture=on${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}${checkFurniture && extendedReviewRef.current ? '&roomReview=extended' : ''}`, {
           method: 'POST',
           headers: {
             ...providerHeaders,
@@ -2393,7 +2400,10 @@ export default function Home() {
                 }
               } else if (chunk.type === 'stage-progress') {
                 // where the read is, between its long steps
-                if (!extractedResult && typeof chunk.message === 'string' && chunk.message) {
+                if (extractedResult && chunk.stage === 'furniture' && typeof chunk.message === 'string') {
+                  setExtractionProgress(prev => ({ ...prev, stageText: chunk.message, progressPercent: Math.max(85, prev.progressPercent) }));
+                  embedPostRef.current('progress', { stage: chunk.message, state: 'building', committed: 0, total: 0 });
+                } else if (!extractedResult && typeof chunk.message === 'string' && chunk.message) {
                   const message: string = chunk.message;
                   setExtractionProgress((prev) => ({ ...prev, stageText: `${message}…`, progressPercent: Math.min(32, Math.max(prev.progressPercent, 18) + 3) }));
                   embedPostRef.current('progress', { stage: message, state: 'building', committed: 0, total: 0 });
@@ -2401,6 +2411,13 @@ export default function Home() {
               } else if (chunk.type === 'stage-walls') {
                 wallsArrived = true;
                 planFurnitureRef.current = null;
+                furnitureInstalledRef.current = null;
+                // Type IDs are local to this import, even if the file name repeats.
+                if (boqFlowRef.current) {
+                  boqFlowRef.current = null;
+                  embedProductsRef.current = [];
+                  setBoqFlowState({ busy: false, active: 'mid', results: {} });
+                }
                 extractedResult = chunk.result;
                 extractedCompletionWalls = chunk.completionWalls || [];
                 const extractedCurvedWalls: any[] = chunk.curvedWalls || [];
@@ -3774,10 +3791,10 @@ export default function Home() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   // RIGHT-SIDE PANEL EXCLUSIVITY: exactly ONE expanded right rail at a time.
   // 'progress' during construction / compact summary after completion;
-  // 'export' only when the user explicitly opens the export suite.
+  // Furnish manages products and prices. Export only lists downloads.
   const exportDispatchRef = useRef<((kind: StandaloneExportKind) => Promise<void>) | null>(null);
-  const [rightRail, setRightRail] = useState<'progress' | 'export'>('progress');
-  // Opening or closing the export suite: re-centre the model in the space left.
+  const [rightRail, setRightRail] = useState<'progress' | 'furnish' | 'export'>('progress');
+  // Opening or closing a side panel: re-centre the model in the space left.
   useEffect(() => {
     const t = window.setTimeout(() => window.dispatchEvent(new Event('db:layout')), 60);
     return () => window.clearTimeout(t);
@@ -3808,6 +3825,7 @@ export default function Home() {
   // BOQ Flow's matches for this plan's BOQ lines (by line id) for each option (the three budgets and
   // Value Engineered), and the option that furnishes the model and goes into the exports.
   const boqFlowRef = useRef<{ plan: string; active: MatchOption; results: Partial<Record<MatchOption, Map<string, BoqFlowLineMatch>>> } | null>(null);
+  const matchingRef = useRef(false);
   const [boqFlowState, setBoqFlowState] = useState<BoqFlowMatchState>({ busy: false, active: 'mid', results: {} });
   const [boqFlowTotals, setBoqFlowTotals] = useState<Partial<Record<MatchOption, number>>>({});
   const [exportBusy, setExportBusy] = useState(false);
@@ -3870,7 +3888,10 @@ export default function Home() {
   // Single authoritative completion selector — never derived from a stale
   // event or stage index. Build Complete appears ONLY when all walls are
   // committed, dirty is drained, and the tree is valid.
+  const pendingPlacement = !!planFurnitureRef.current?.pieces.length && furnitureInstalledRef.current !== planFurnitureRef.current;
+  const placementFailed = !!failedPlacement && failedPlacement === planFurnitureRef.current;
   const isBuildComplete =
+    !extractionBusy && !pendingPlacement && !placementFailed &&
     DIAG.importState === 'completed' &&
     DIAG.committedWalls === DIAG.expectedWalls &&
     DIAG.importOk &&
@@ -4083,19 +4104,31 @@ export default function Home() {
     embedPost('progress', { stage: buildProgress.stage, state: buildProgress.terminalState, committed: buildProgress.committed, total: buildProgress.total });
   }, [embedded, embedPlanName, embedPost, buildProgress.stage, buildProgress.terminalState, buildProgress.committed, buildProgress.total]);
   useEffect(() => {
-    if (!embedded || !modelReady) return;
-    const nodes = (getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, unknown> }).nodes;
-    void import('@/features/boq/geometric-takeoff').then(({ computeSceneGeometricTakeoff }) => {
+    if (!modelReady) return;
+    // Furniture can arrive before opening hosts and adjoining walls in a streamed plan.
+    // Reconcile the screens against the complete architecture before reporting quantities.
+    const plan = furnitureInstalledRef.current;
+    let cancelled = false;
+    void (async () => {
+      if (plan) {
+        const { syncWorkstationDividers } = await import('@/features/furniture/plan-furniture');
+        if (cancelled || plan !== furnitureInstalledRef.current) return;
+        syncWorkstationDividers(plan);
+      }
+      if (!embedded) return;
+      const { computeSceneGeometricTakeoff } = await import('@/features/boq/geometric-takeoff');
+      if (cancelled || plan !== furnitureInstalledRef.current) return;
+      const nodes = (getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, unknown> }).nodes;
       embedPost('model-ready', {
         planName: embedPlanNameRef.current,
         counts: countSceneNodes(nodes),
-        takeoff: computeSceneGeometricTakeoff(nodes, furnitureInstalledRef.current),
+        takeoff: computeSceneGeometricTakeoff(nodes, plan),
       });
-    });
-  }, [embedded, embedPost, modelReady]);
+    })();
+    return () => { cancelled = true; };
+  }, [embedded, embedPost, modelReady, planFurnitureTick]);
   // Furniture goes in as soon as walls exist; BOQ Flow products can then attach to
   // those drawing-anchored pieces whenever a match is selected.
-  const furnitureInstalledRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
   const furnitureInstallRequestedRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
   const furnitureInstallQueueRef = useRef<Promise<void>>(Promise.resolve());
   // Products are on the pieces: an empty list then takes them off again (an option with none matched).
@@ -4106,7 +4139,18 @@ export default function Home() {
     if (!f || (!items.length && !productsAppliedRef.current)) return;
     try {
       const mod = await import('@/features/furniture/plan-furniture');
-      const res = await mod.applyProducts(f, items);
+      const res = await mod.applyProducts(f, items, { openingsPending: () => DIAG.importState === 'importing' });
+      if (furnitureInstalledRef.current !== f || embedProductsRef.current !== items) return;
+      setPlacementRevision(v => v+1);
+      if (boqFlowRef.current) {
+        const option = boqFlowRef.current.active;
+        setBoqFlowState(state => {
+          const stats = state.results[option];
+          if (!stats) return state;
+          const placed = res.match.products.filter(p => p.placed > 0).length;
+          return { ...state, results: { ...state.results, [option]: { ...stats, placed, linkedModels: res.linkedModels } } };
+        });
+      }
       productsAppliedRef.current = items.length > 0;
       // Real BOQ product photos stand on their thin colour pads when available; Pascal .glb & custom joinery handle the rest.
       const cards = await import('@/features/furniture/product-cards');
@@ -4141,11 +4185,18 @@ export default function Home() {
     if (!sceneHasWalls || !f || furnitureInstalledRef.current === f || furnitureInstallRequestedRef.current === f) return;
     furnitureInstallRequestedRef.current = f;
     const queued = furnitureInstallQueueRef.current.then(async () => {
-      if (furnitureInstalledRef.current === f) return;
+      if (furnitureInstalledRef.current === f || planFurnitureRef.current !== f) return;
       try {
         const mod = await import('@/features/furniture/plan-furniture');
-        const r = await mod.installPlanFurniture(f);
+        const r = await mod.installPlanFurniture(f, {
+          isCurrent: () => planFurnitureRef.current === f,
+          deferDividers: DIAG.importState === 'importing',
+        });
+        if (planFurnitureRef.current !== f) return;
+        if (f.pieces.length && !r.installed) throw new Error('No furniture was placed.');
+        setFailedPlacement(null);
         furnitureInstalledRef.current = f;
+        setPlacementRevision(v => v+1);
         console.log(`[plan-furniture] ${r.installed} pieces placed from the drawing.`);
         if (extractMethod === 'ai') {
           setProgStages((prev) => {
@@ -4190,13 +4241,16 @@ export default function Home() {
         });
         await furnishWithProducts();
       } catch (e) {
+        if (planFurnitureRef.current !== f) return;
+        setFailedPlacement(f);
+        push({ type: 'error', message: 'Furniture placement failed. The drawing and walls are still available.' });
         console.warn('[plan-furniture] could not place the furniture:', e);
       }
     }).finally(() => {
       if (furnitureInstallRequestedRef.current === f) furnitureInstallRequestedRef.current = null;
     });
     furnitureInstallQueueRef.current = queued;
-  }, [sceneHasWalls, extractMethod, planFurnitureTick, furnishWithProducts]);
+  }, [sceneHasWalls, extractMethod, planFurnitureTick, furnishWithProducts, push]);
   // Each finished render is kept locally for standalone exports and sent to BOQ Flow when embedded.
   useEffect(() => {
     const onRender = (e: Event) => {
@@ -4223,7 +4277,7 @@ export default function Home() {
         style: r.style,
         tier: r.tier,
         modelLabel: r.modelLabel,
-        score: r.fidelity.score,
+        score: r.fidelity?.score,
         products: r.products ?? [],
       });
     };
@@ -4335,8 +4389,16 @@ export default function Home() {
    * sign-in opened when that is what is missing).
    */
   const startBoqFlowRun = useCallback(async () => {
+    const anchors = planFurnitureRef.current;
+    if (extractionBusy || importing || (anchors?.pieces.length && anchors !== furnitureInstalledRef.current)) {
+      setBoqFlowState(s => ({ ...s, busy: false, error: 'Wait for furniture placement to finish before matching products.' }));
+      return null;
+    }
     const current = currentStandaloneBoq();
-    if (!current) return null;
+    if (!current) {
+      setBoqFlowState(s => ({ ...s, busy: false, error: 'The BOQ is not ready. Wait for the model to finish building.' }));
+      return null;
+    }
     // each furniture line says the item drawn (task chair, round meeting table …): BOQ Flow keeps to it
     const { linesWithProducts } = await import('@/features/project-export/line-pictures');
     const sceneNodes = filterCommercialNodes((getPascalStores().useScene.getState().nodes ?? {}) as Record<string, unknown>);
@@ -4355,8 +4417,8 @@ export default function Home() {
     const { geminiKey, boqFlowAiHeaders } = await import('@/features/providers/browser-provider-store');
     const plan = String(DIAG.uploadedFileName ?? '');
     const prev = boqFlowRef.current?.plan === plan ? boqFlowRef.current : null;
-    return { current, rows, token, geminiKey: geminiKey(), aiHeaders: boqFlowAiHeaders(), plan, prev };
-  }, [currentStandaloneBoq]);
+    return { current, rows, token, anchors, geminiKey: geminiKey(), aiHeaders: boqFlowAiHeaders(), plan, prev };
+  }, [currentStandaloneBoq, extractionBusy, importing]);
 
   const boqFlowFailed = useCallback(async (e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);
@@ -4375,12 +4437,14 @@ export default function Home() {
    * runs on the user's own Gemini key when kept here.
    */
   const handleBoqFlowMatchBudgets = useCallback(async (brandsByTier: BrandsByTier) => {
-    if (boqFlowState.busy) return;
-    const run = await startBoqFlowRun();
-    if (!run) return;
-    const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
-    setBoqFlowState((s) => ({ ...s, busy: 'budgets', done: 0, total: rows.length, error: null }));
+    if (boqFlowState.busy || matchingRef.current) return;
+    matchingRef.current = true;
+    setBoqFlowState(s => ({ ...s, busy: 'budgets', done: 0, total: undefined, error: null }));
     try {
+      const run = await startBoqFlowRun();
+      if (!run) return;
+      const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
+      setBoqFlowState(s => ({ ...s, total: rows.length }));
       const byTier = await matchWithBoqFlow(rows, {
         brandsByTier,
         token,
@@ -4398,6 +4462,10 @@ export default function Home() {
         const near = [...matches.values()].filter((m) => m.itemFit === 'near').length;
         stats[tier] = { matched: matches.size, total: rows.length, declined, near, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length };
       }
+      if (planFurnitureRef.current !== run.anchors || plan !== String(DIAG.uploadedFileName ?? '')) {
+        setBoqFlowState(s => ({ ...s, busy: false, error: 'The drawing changed. Match the budgets again.' }));
+        return;
+      }
       // the budget ticked last stays ticked (Mid the first time)
       const active: BudgetTier = prev && prev.active !== 've' ? prev.active : 'mid';
       boqFlowRef.current = { plan, active, results };
@@ -4406,6 +4474,8 @@ export default function Home() {
       setBoqFlowState((s) => ({ ...s, busy: false }));
     } catch (e) {
       await boqFlowFailed(e);
+    } finally {
+      matchingRef.current = false;
     }
   }, [boqFlowState.busy, startBoqFlowRun, keepFittingMatches, furnishBoqFlowOption, boqFlowFailed]);
 
@@ -4415,12 +4485,14 @@ export default function Home() {
    * furniture or per category. Same checks, model and documents as the budgets.
    */
   const handleBoqFlowValueEngineer = useCallback(async (choice: VeChoice) => {
-    if (boqFlowState.busy) return;
-    const run = await startBoqFlowRun();
-    if (!run) return;
-    const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
-    setBoqFlowState((s) => ({ ...s, busy: 've', done: 0, total: rows.length, error: null }));
+    if (boqFlowState.busy || matchingRef.current) return;
+    matchingRef.current = true;
+    setBoqFlowState(s => ({ ...s, busy: 've', done: 0, total: undefined, error: null, veMode: choice.mode }));
     try {
+      const run = await startBoqFlowRun();
+      if (!run) return;
+      const { current, rows, token, geminiKey, aiHeaders, plan, prev } = run;
+      setBoqFlowState(s => ({ ...s, total: rows.length }));
       const matches = await valueEngineerWithBoqFlow(rows, choice, {
         token,
         geminiKey,
@@ -4428,18 +4500,25 @@ export default function Home() {
         onProgress: (done, total) => setBoqFlowState((s) => ({ ...s, done, total })),
       });
       const declined = await keepFittingMatches(current.rows, matches);
-      const { resolveCatalogueIds } = await import('@/features/project-export/brand-catalogue');
+      const { resolveCatalogueIds, resolveCatalogueModels } = await import('@/features/project-export/brand-catalogue');
       await resolveCatalogueIds(matches);
+      await resolveCatalogueModels(matches);
+      if (planFurnitureRef.current !== run.anchors || plan !== String(DIAG.uploadedFileName ?? '')) {
+        setBoqFlowState(s => ({ ...s, busy: false, error: 'The drawing changed. Run Value Engineer again for the current furniture.' }));
+        return;
+      }
       const lanes = { branded: 0, detected: 0, partner: 0, chosen: 0 };
       for (const m of matches.values()) if (m.lane) lanes[m.lane]++;
       boqFlowRef.current = { plan, active: 've', results: { ...(prev?.results ?? {}), ve: matches } };
       const near = [...matches.values()].filter((m) => m.itemFit === 'near').length;
       const stats = { matched: matches.size, total: rows.length, declined, near, placed: boqFlowFurnishProducts(current.rows, matches, window.location.origin).length, ...lanes };
-      setBoqFlowState((s) => ({ busy: 'switching', active: 've', results: { ...(prev ? s.results : {}), ve: stats }, error: null }));
+      setBoqFlowState((s) => ({ busy: 'switching', active: 've', veMode: choice.mode, results: { ...(prev ? s.results : {}), ve: stats }, error: null }));
       await furnishBoqFlowOption();
       setBoqFlowState((s) => ({ ...s, busy: false }));
     } catch (e) {
       await boqFlowFailed(e);
+    } finally {
+      matchingRef.current = false;
     }
   }, [boqFlowState.busy, startBoqFlowRun, keepFittingMatches, furnishBoqFlowOption, boqFlowFailed]);
 
@@ -4458,27 +4537,34 @@ export default function Home() {
   }, [boqFlowState.busy, furnishBoqFlowOption]);
 
   const openProductMatching = useCallback(() => {
-    computeAndSyncStandaloneTakeoff();
+    if (rightRail === 'furnish') {
+      setRightRail('progress');
+      return;
+    }
     setRenderStudioOpen(false);
-    setRightRail('export');
-    window.setTimeout(() => {
-      document.getElementById('db-boqflow-matching')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 180);
-  }, [computeAndSyncStandaloneTakeoff]);
+    computeAndSyncStandaloneTakeoff();
+    setRightRail('furnish');
+    // The first click starts VE. Reopening a furnished plan keeps the selected
+    // option and never repeats a paid match just to show its results.
+    const existing = boqFlowRef.current;
+    if (!exportBusy && !boqFlowState.busy && (!existing || existing.plan !== String(DIAG.uploadedFileName ?? '') || !existing.results.ve)) {
+      void handleBoqFlowValueEngineer({ mode: 'auto' });
+    }
+  }, [rightRail, computeAndSyncStandaloneTakeoff, exportBusy, boqFlowState.busy, handleBoqFlowValueEngineer]);
 
-  // The open export panel follows the model while it is still being built (doors, windows and
+  // The open Furnish panel follows the model while it is still being built (doors, windows and
   // furniture arrive after the walls).
-  const exportSceneCount = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
-    (s) => (rightRail === 'export' ? Object.keys(s.nodes ?? {}).length : 0),
+  const furnishSceneCount = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
+    (s) => (rightRail === 'furnish' ? Object.keys(s.nodes ?? {}).length : 0),
   );
   useEffect(() => {
-    if (rightRail !== 'export' || !exportSceneCount) return;
+    if (rightRail !== 'furnish' || !furnishSceneCount) return;
     const t = window.setTimeout(computeAndSyncStandaloneTakeoff, 700);
     return () => window.clearTimeout(t);
-  }, [rightRail, exportSceneCount, computeAndSyncStandaloneTakeoff]);
+  }, [rightRail, furnishSceneCount, computeAndSyncStandaloneTakeoff]);
 
   const handleStandaloneExport = useCallback(async (kind: StandaloneExportKind) => {
-    if (exportBusy) return;
+    if (exportBusy || matchingRef.current || boqFlowState.busy) return;
     setExportBusy(true);
     setExportError(null);
     setExportStatus(`Preparing ${kind}…`);
@@ -4510,7 +4596,7 @@ export default function Home() {
     } finally {
       setExportBusy(false);
     }
-  }, [exportBusy, projectMeta, standaloneBoq, standaloneTakeoff, standaloneRenders, currentStandaloneBoq]);
+  }, [exportBusy, boqFlowState.busy, projectMeta, standaloneBoq, standaloneTakeoff, standaloneRenders, currentStandaloneBoq]);
   exportDispatchRef.current = handleStandaloneExport;
   // What the user is doing here, for BOQ Flow's modal: it tucks its status away
   // while the user chats, types a prompt or watches a render come in.
@@ -5236,13 +5322,15 @@ export default function Home() {
         doorDiagnosticReviewCount={DIAG.doorDiagnosticReviewCount}
         title="Geometric Build"
         fileName={extractionProgress.fileName}
-        detail={extractionProgress.isExtracting ? extractionProgress.stageText : undefined}
+        detail={placementFailed ? 'Could not place the furniture.'
+          : pendingPlacement ? 'Placing the furniture from the plan.'
+          : extractionBusy && DIAG.importState === 'completed' ? 'Checking furniture against the drawing.'
+          : extractionBusy ? extractionProgress.stageText : undefined}
         percent={extractionProgress.isExtracting ? extractionProgress.progressPercent : undefined}
         done={isBuildComplete}
-        failed={DIAG.importState === 'failed' || DIAG.importState === 'stalled'}
+        failed={placementFailed || DIAG.importState === 'failed' || DIAG.importState === 'stalled'}
         onRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
         onExport={!embedded && (isBuildComplete || sceneHasWalls) ? () => {
-          computeAndSyncStandaloneTakeoff();
           setRightRail('export');
         } : undefined}
         onMatchProducts={!embedded && sceneHasWalls ? openProductMatching : undefined}
@@ -5284,11 +5372,10 @@ export default function Home() {
         detail={extractionProgress.isExtracting ? extractionProgress.stageText : undefined}
         onRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
         onExport={!embedded && sceneHasWalls ? () => {
-          computeAndSyncStandaloneTakeoff();
           setRightRail('export');
         } : undefined}
         onMatchProducts={!embedded && sceneHasWalls ? openProductMatching : undefined}
-        hidden={renderStudioOpen}
+        hidden={renderStudioOpen || rightRail !== 'progress'}
       />
       )}
 
@@ -5297,9 +5384,18 @@ export default function Home() {
         visible={(isBuildComplete || aiSettled || sceneHasWalls) && rightRail === 'export' && !renderStudioOpen}
         onExport={handleStandaloneExport}
         onClose={() => setRightRail('progress')}
-        projectMeta={projectMeta}
-        onProjectMetaChange={setProjectMeta}
-        onOpenProjectSettings={openProjectSettings}
+        exportStatus={exportStatus}
+        exportError={exportError}
+        busy={exportBusy}
+        disabled={!!boqFlowState.busy}
+      />
+      )}
+
+      {!embedded && !proMode && !proMounting && sceneHasWalls && !renderStudioOpen && rightRail === 'furnish' && (
+      <FurnishRail
+        onClose={() => setRightRail('progress')}
+        disabled={exportBusy}
+        currency={projectMeta.currency || 'OMR'}
         takeoff={standaloneTakeoff}
         boqRows={standaloneBoq}
         onBoqRowChange={(id, patch) => {
@@ -5314,9 +5410,6 @@ export default function Home() {
             }),
           );
         }}
-        exportStatus={exportStatus}
-        exportError={exportError}
-        busy={exportBusy}
         boqFlow={boqFlowState}
         boqFlowTotals={boqFlowTotals}
         onBoqFlowMatchBudgets={(brands) => void handleBoqFlowMatchBudgets(brands)}
@@ -5332,14 +5425,19 @@ export default function Home() {
           method={extractMethod}
           onMethodChange={setExtractMethod}
           furnitureCheck={furnitureCheck}
+          extendedReview={extendedReview}
+          onExtendedReview={on => { extendedReviewRef.current = on; setExtendedReview(on); }}
           onFurnitureCheckChange={changeFurnitureCheck}
           onStartPro={startCleanProProject}
           onStartImport={() => onCommand({ type: 'start-frozen-import' } as any)}
           onTakeSnapshot={handleTakeSnapshot}
+          onFurnish={!embedded && sceneHasWalls ? openProductMatching : undefined}
           onQuickRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
+          furnitureReview={sceneHasWalls && furnitureInstalledRef.current?.pieces.length
+            ? <PlacementReview key={planFurnitureTick} plan={furnitureInstalledRef.current} revision={placementRevision} />
+            : undefined}
           onOpenExport={!embedded && sceneHasWalls ? () => {
             if (rightRail === 'export') { setRightRail('progress'); return; }
-            computeAndSyncStandaloneTakeoff();
             setRenderStudioOpen(false);
             setRightRail('export');
           } : undefined}

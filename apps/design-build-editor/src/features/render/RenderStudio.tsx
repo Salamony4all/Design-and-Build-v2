@@ -7,8 +7,7 @@
 // the view in the camera, or refines the last render's view. Prompts typed in
 // the main prompt bar come here too (`request`). A fixed frame (16:9, 3:2, …)
 // shows a viewfinder over the 3D view, and the render is exactly what is inside
-// it; inside views (walk mode) tell the model the lens and let it close the
-// open-top rooms with a ceiling.
+// it. Inside views can capture a temporary ceiling at the measured wall tops.
 'use client';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ViewerHandle } from 'design-build-simplified-viewer-shell';
@@ -17,21 +16,22 @@ import {
   REFERENCE_BUDGET,
   RENDER_FRAMES,
   RENDER_STYLES,
-  RENDER_TIERS,
   frameAspect,
-  furnishFromText,
   getRenderStyle,
   isRenderFrame,
   styleFromText,
   viewfinderRect,
   type RenderFrameId,
   type RenderStyleId,
-  type RenderTierId,
 } from './render-presets';
 import { captureViewForRender, furnitureSummary, hasRenderableScene, type FrameCrop, type PreparedView } from './capture-view';
 import type { ViewArea } from '../viewer-interaction/view-navigator';
-import { lookReference, renderPhotoreal, renderStatus, RenderRequestError, type RenderJobResult, type RenderStage } from './render-client';
-import { OUTSIDE_OK, fidelityGrade } from './geometry-fidelity';
+import { lookReference, renderPhotoreal, renderStatus, RenderRequestError, type RenderJobResult, type RenderStage, type RenderStatus } from './render-client';
+import { modelProfile, outputSizeFor, OUTPUT_SIZES, qualityLabel, type OutputSize } from './image-models';
+import { RenderQuality } from './RenderQuality';
+import { FLOOR_OPTIONS, isFloorFinish, type FloorFinish } from './interior-finishes';
+import { PROVIDERS_CHANGED_EVENT, STORAGE_KEY } from '@/features/providers/browser-provider-store';
+import { sceneLockFailure } from './geometry-fidelity';
 import { CompareSlider } from './CompareSlider';
 import styles from './RenderStudio.module.css';
 
@@ -77,7 +77,7 @@ interface Turn {
   id: string;
   prompt: string;
   style: RenderStyleId;
-  tier: RenderTierId;
+  quality: string;
   /** Rendered from an earlier render's view (a variation or a refinement). */
   sameView: boolean;
   status: TurnStatus;
@@ -90,22 +90,19 @@ interface Turn {
   again: { reuseView?: PreparedView; style: RenderStyleId; prompt: string };
 }
 
-type SettingsKey = 'look' | 'frame' | 'quality' | 'refs' | 'more';
+type SettingsKey = 'look' | 'frame' | 'refs' | 'more';
 
 const PREFS_KEY = 'db.render.prefs.v1';
-/** Renders kept in the thread (each holds its images). */
-const MAX_TURNS = 12;
-
 interface Prefs {
   style: RenderStyleId;
-  tier: RenderTierId;
-  furnish: boolean;
+  size?: OutputSize;
+  floor: FloorFinish;
+  ceiling: boolean;
+  model?: string;
   /** Crop to the building (more pixels on walls and openings) instead of the full frame. */
   frameBuilding: boolean;
   /** Render format: the screen's shape, or a fixed frame shown as a viewfinder. */
   frame: RenderFrameId;
-  /** Inside views: close the open-top rooms with a plain ceiling. */
-  ceiling: boolean;
 }
 
 export function loadRenderPrefs(): Prefs {
@@ -113,14 +110,15 @@ export function loadRenderPrefs(): Prefs {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<Prefs>;
     return {
       style: RENDER_STYLES.some((s) => s.id === p.style) ? (p.style as RenderStyleId) : 'daylight',
-      tier: p.tier && p.tier in RENDER_TIERS ? p.tier : 'fast',
-      furnish: !!p.furnish,
+      size: p.size && OUTPUT_SIZES.includes(p.size) ? p.size : undefined,
+      floor: isFloorFinish(p.floor) ? p.floor : 'oak',
+      ceiling: p.ceiling !== false,
+      model: typeof p.model === 'string' ? p.model : undefined,
       frameBuilding: p.frameBuilding !== false,
       frame: isRenderFrame(p.frame) ? p.frame : 'screen',
-      ceiling: p.ceiling !== false,
     };
   } catch {
-    return { style: 'daylight', tier: 'fast', furnish: false, frameBuilding: true, frame: 'screen', ceiling: true };
+    return { style: 'daylight', floor: 'oak', ceiling: true, frameBuilding: true, frame: 'screen' };
   }
 }
 
@@ -187,7 +185,8 @@ export function RenderStudio({
   onFoldChange,
 }: RenderStudioProps) {
   const setOpen = onOpenChange;
-  const [prefs, setPrefs] = useState<Prefs>({ style: 'daylight', tier: 'fast', furnish: false, frameBuilding: true, frame: 'screen', ceiling: true });
+  const [prefs, setPrefs] = useState<Prefs>({ style: 'daylight', floor: 'oak', ceiling: true, frameBuilding: true, frame: 'screen' });
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [viewCtx, setViewCtx] = useState<{ interior: boolean; lensMm: number }>({ interior: false, lensMm: 0 });
   const [projection, setProjection] = useState<Projection>('perspective');
   /** Folded to a bar (header and composer) so the viewfinder gets the screen. */
@@ -199,7 +198,11 @@ export function RenderStudio({
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const [note, setNote] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [status, setStatus] = useState<{ ready: boolean; providerLabel: string | null } | null>(null);
+  const [status, setStatus] = useState<RenderStatus | null>(null);
+  const [catalogRevision, refreshCatalog] = useState(0);
+  const selectedModel = prefs.model ? status?.models.find(m => m.id === prefs.model) : status?.models[0];
+  const imageSize = selectedModel && outputSizeFor(selectedModel.id, prefs.size);
+  const tierId = selectedModel ? modelProfile(selectedModel.id).tier : 'fast';
   const [settings, setSettings] = useState<SettingsKey | null>(null);
   /** The render shown large, with either model lines or the depth+mesh overlay active. */
   const [large, setLarge] = useState<{ id: string; overlay: 'none' | 'lines' | 'depth-mesh' } | null>(null);
@@ -244,8 +247,50 @@ export function RenderStudio({
     if (added.length) setLooks((old) => [...old, ...added].slice(0, MAX_LOOK_REFERENCES));
   }, [looks.length]);
 
-  useEffect(() => setPrefs(loadRenderPrefs()), []);
-  useEffect(() => savePrefs(prefs), [prefs]);
+  // Keep the original output at full resolution for download. Reuse only a small
+  // look reference so even the lowest tier has room for the geometry guides.
+  const useRenderLook = async (r: RenderJobResult) => {
+    const id = 'render-' + r.renderId;
+    setSettings('refs');
+    setLookError(null);
+    if (looks.length >= MAX_LOOK_REFERENCES && !looks.some(l => l.id === id)) {
+      setLookError('Remove a reference before adding another.');
+      return;
+    }
+    const url = await lookReference(r.imageUrl);
+    if (!url) {
+      setLookError('Could not prepare this image as a reference. The original is still available to download.');
+      return;
+    }
+    setLooks(old => [{ id, url, name: r.modelLabel + ' render' }, ...old.filter(l => l.id !== id)].slice(0, MAX_LOOK_REFERENCES));
+  };
+
+  useEffect(() => { setPrefs(loadRenderPrefs()); setPrefsLoaded(true); }, []);
+  useEffect(() => { if (prefsLoaded) savePrefs(prefs); }, [prefs, prefsLoaded]);
+  useEffect(() => {
+    if (!open) return;
+    let controller: AbortController;
+    const refresh = () => {
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      setStatus(null);
+      void renderStatus(request.signal).then((next) => {
+        if (!request.signal.aborted) setStatus(next);
+      });
+    };
+    refresh();
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === STORAGE_KEY) refresh();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    return () => {
+      controller?.abort();
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+    };
+  }, [open, catalogRevision]);
 
   useEffect(() => {
     if (!open) return;
@@ -253,7 +298,6 @@ export function RenderStudio({
     if (loadRenderPrefs().frame !== 'screen' && isPhone()) fold(true);
     setNoScene(!hasRenderableScene(getViewerHandle()));
     setDrawn(furnitureSummary());
-    void renderStatus().then(setStatus);
     setViewCtx(getViewContext?.() ?? { interior: false, lensMm: 0 });
     setProjection(getProjection?.() ?? 'perspective');
     const id = window.setInterval(() => {
@@ -371,13 +415,12 @@ export function RenderStudio({
   }, [scrollKey, folded]);
 
   const run = useCallback(
-    async (opts: { reuseView?: PreparedView; style?: RenderStyleId; prompt?: string } = {}) => {
-      if (abortRef.current) return;
+    async (opts: { reuseView?: PreparedView; style?: RenderStyleId; prompt?: string; strict?: boolean } = {}) => {
+      if (abortRef.current || !selectedModel) return;
       const prompt = (opts.prompt ?? '').trim();
       const style = opts.style ?? lookFromPrompt(prompt) ?? prefs.style;
       if (style !== prefs.style) setPrefs((p) => ({ ...p, style }));
-      const tierId = prefs.tier;
-      const tier = RENDER_TIERS[tierId];
+      const label = qualityLabel(selectedModel);
       const id = turnId();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -392,18 +435,18 @@ export function RenderStudio({
             id,
             prompt,
             style,
-            tier: tierId,
+            quality: [label, imageSize].filter(Boolean).join(' · '),
             sameView: !!opts.reuseView,
             status: 'running' as const,
             stage: first,
             snapshotUrl: opts.reuseView?.dataUrl,
             again: { reuseView: opts.reuseView, style, prompt },
           },
-        ].slice(-MAX_TURNS),
+        ],
       );
       const report = (s: RenderStage, snapshotUrl?: string) => {
         patch(snapshotUrl ? { stage: s, snapshotUrl } : { stage: s });
-        onRenderProgress?.({ active: true, stage: s, snapshotUrl, modelLabel: tier.modelLabel });
+        onRenderProgress?.({ active: true, stage: s, snapshotUrl, modelLabel: label });
       };
       try {
         report(first, opts.reuseView?.dataUrl);
@@ -415,20 +458,23 @@ export function RenderStudio({
             frame: frameCrop(),
             viewKind: ctx.interior ? 'interior' : undefined,
             lensMm: ctx.interior ? ctx.lensMm : undefined,
-            ceiling: ctx.interior ? prefs.ceiling : undefined,
+            ceiling: prefs.ceiling,
+            floor: style === 'clay' ? 'model' : prefs.floor,
+            lockFurniture: true,
           });
           lastPoseRef.current = poseKey(getViewerHandle());
           setMoved(false);
         }
         const captured = view;
+        patch({ again: { reuseView: captured, style, prompt } });
         report({ key: 'capture', label: 'Your view is captured', progress: 0.06 }, captured.dataUrl);
         const res = await renderPhotoreal(captured, {
           style,
           tier: tierId,
-          // Drawn furniture is rendered as it stands; the AI adds none of its own.
-          furnish: (prefs.furnish || furnishFromText(prompt)) && furnitureSummary().pieces === 0,
-          ceiling: prefs.ceiling,
+          model: { ...selectedModel, label },
+          imageSize,
           note: prompt,
+          strict: opts.strict,
           looks: looks.map((l) => l.url),
           signal: ac.signal,
           onStage: (s) => report(s, captured.dataUrl),
@@ -458,10 +504,10 @@ export function RenderStudio({
         onRenderProgress?.({ active: false });
       }
     },
-    [prefs, looks, getViewerHandle, onRenderProgress, onRenderComplete, getViewContext, frameCrop, onFoldChange],
+    [prefs, selectedModel, tierId, imageSize, looks, getViewerHandle, onRenderProgress, onRenderComplete, getViewContext, frameCrop, onFoldChange],
   );
 
-  const blocked = noScene || (status ? !status.ready : false);
+  const blocked = noScene || !selectedModel || !status?.ready;
   /** What a prompt renders now: the user's pick, else the last render's view unless the camera has moved since. */
   const targetNow = (): 'last' | 'current' => {
     if (!lastDone) return 'current';
@@ -493,27 +539,18 @@ export function RenderStudio({
     void run({ prompt: request.text, reuseView: targetNowRef.current() === 'last' && lastDone ? lastDone.view : undefined });
   }, [open, request, run, blocked, lastDone]);
 
-  const tier = RENDER_TIERS[prefs.tier];
   const look = getRenderStyle(prefs.style);
   const frame = RENDER_FRAMES.find((f) => f.id === prefs.frame) ?? RENDER_FRAMES[0];
   const lensLabel = viewCtx.interior && viewCtx.lensMm ? `${Math.round(viewCtx.lensMm)} mm` : null;
-  const budget = REFERENCE_BUDGET[prefs.tier];
+  const budget = REFERENCE_BUDGET[tierId];
   const clayLook = !!look.materials;
-  const moreLooks = Object.values(RENDER_TIERS)
-    .filter((t) => REFERENCE_BUDGET[t.id].looks > budget.looks)
-    .map((t) => `${t.label} takes ${REFERENCE_BUDGET[t.id].looks}`)
-    .join(', ');
-  const lookNote = !looks.length
-    ? null
-    : clayLook
-      ? 'Not used for the white Clay model.'
-      : looks.length > budget.looks
-        ? `${tier.label} uses the first ${budget.looks === 1 ? 'one' : budget.looks}${moreLooks ? `; ${moreLooks}` : ''}.`
-        : null;
+  const lookNote = !looks.length ? null : clayLook ? 'Not used for the white Clay model.'
+    : looks.length > budget.looks ? `This model uses the first ${budget.looks} look reference${budget.looks === 1 ? '' : 's'}.` : null;
   const doneCount = turns.filter((t) => t.status === 'done').length;
   const runningTurn = turns.find((t) => t.status === 'running') ?? null;
   const runningPct = Math.round((runningTurn?.stage?.progress ?? 0) * 100);
-  const largeTurn = large ? turns.find((t) => t.id === large.id && t.result) ?? null : null;
+  const largeTurn = large ? turns.find((t) => t.id === large.id) : undefined;
+  const comparison = largeTurn?.result;
   const placeholder = lastDone ? (target === 'last' ? 'Change it, e.g. oak floor' : 'Describe this view') : 'Describe it, e.g. oak floor';
 
   const chip = (key: SettingsKey, label: React.ReactNode, title: string) => (
@@ -616,7 +653,8 @@ export function RenderStudio({
                   turn={t}
                   busy={running}
                   onCancel={() => abortRef.current?.abort()}
-                  onAgain={() => void run(t.again)}
+                  onAgain={() => void run({ ...t.again, strict: !!t.result?.fidelity && !!sceneLockFailure(t.result.fidelity) })}
+                  onReference={() => t.result && void useRenderLook(t.result)}
                   onLook={(style) => t.result && void run({ reuseView: t.result.view, style, prompt: t.prompt })}
                   onEnlarge={() => setLarge({ id: t.id, overlay: 'none' })}
                   onOpenSettings={onOpenSettings}
@@ -629,10 +667,10 @@ export function RenderStudio({
             {noScene && <p className={styles.warn}>Build a model first: the 3D view is empty.</p>}
             {status && !status.ready && (
               <p className={styles.warn}>
-                Rendering uses your own Gemini key.{' '}
+                {status.error ?? 'Connect a Gemini render provider.'}{' '}
                 {onOpenSettings && (
                   <button type="button" className={styles.linkBtn} onClick={onOpenSettings}>
-                    Add it in AI Studio
+                    Open AI Studio
                   </button>
                 )}
               </p>
@@ -687,40 +725,6 @@ export function RenderStudio({
                   </>
                 )}
 
-                {settings === 'quality' && (
-                  <>
-                    <div className={styles.segment} role="radiogroup" aria-label="Quality">
-                      {Object.values(RENDER_TIERS).map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={prefs.tier === t.id}
-                          className={`${styles.segBtn} ${prefs.tier === t.id ? styles.active : ''}`}
-                          onClick={() => setPrefs((p) => ({ ...p, tier: t.id }))}
-                          title={`${t.modelLabel} · ${t.imageSize ?? ''}`}
-                        >
-                          <span>{t.label}</span>
-                          <small>~${t.approxUsd.toFixed(2)}</small>
-                        </button>
-                      ))}
-                    </div>
-                    {prefs.tier === 'fast' && drawn.products > 0 && (
-                      <p className={styles.hint}>
-                        Products render truest on{' '}
-                        <button type="button" className={styles.linkBtn} onClick={() => setPrefs((p) => ({ ...p, tier: 'balanced' }))}>
-                          Balanced
-                        </button>
-                        : it takes up to {REFERENCE_BUDGET.balanced.products} product photos (Fast {REFERENCE_BUDGET.fast.products}).
-                      </p>
-                    )}
-                    <p className={styles.meta}>
-                      {tier.modelLabel} · {tier.imageSize} · about {tier.etaSec}s · ~${tier.approxUsd.toFixed(2)}
-                      {status?.providerLabel ? ` · ${status.providerLabel}` : ''}
-                    </p>
-                  </>
-                )}
-
                 {settings === 'refs' && (
                   <>
                     <p className={styles.hint}>Pictures of materials and mood the render follows, never their layout.</p>
@@ -763,24 +767,7 @@ export function RenderStudio({
                           <small>({drawn.pieces} pieces, rendered where the drawing places them)</small>
                         </span>
                       </p>
-                    ) : (
-                      <label className={styles.toggle}>
-                        <input type="checkbox" checked={prefs.furnish} onChange={(e) => setPrefs((p) => ({ ...p, furnish: e.target.checked }))} />
-                        <span className={styles.switch} aria-hidden />
-                        <span>
-                          Furnish rooms <small>(AI-placed furniture; walls stay locked)</small>
-                        </span>
-                      </label>
-                    )}
-                    {viewCtx.interior && (
-                      <label className={styles.toggle}>
-                        <input type="checkbox" checked={prefs.ceiling} onChange={(e) => setPrefs((p) => ({ ...p, ceiling: e.target.checked }))} />
-                        <span className={styles.switch} aria-hidden />
-                        <span>
-                          Add a ceiling <small>(plain, on top of the walls: the model has none)</small>
-                        </span>
-                      </label>
-                    )}
+                    ) : null}
                     {!viewCtx.interior && prefs.frame === 'screen' && (
                       <label className={styles.toggle}>
                         <input
@@ -799,10 +786,39 @@ export function RenderStudio({
               </div>
             )}
 
+            <RenderQuality status={status} model={selectedModel} size={imageSize} running={running}
+              onRefresh={() => refreshCatalog(n => n + 1)}
+              onChoose={m => setPrefs(p => ({ ...p, model: m.id, size: outputSizeFor(m.id, p.size) }))}
+              onSize={size => setPrefs(p => ({ ...p, size }))} />
+            {viewCtx.interior && (
+              <div className={styles.interiorRow}>
+                <label title="Applies to unfinished slabs in this render. Project finishes take precedence.">
+                  Floor
+                  <select aria-label="Interior floor finish" disabled={running || clayLook}
+                    value={clayLook ? 'model' : prefs.floor}
+                    onChange={e => {
+                      const floor = e.target.value as FloorFinish;
+                      setPrefs(p => ({ ...p, floor }));
+                      setTargetPick('current');
+                    }}>
+                    {FLOOR_OPTIONS.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+                  </select>
+                </label>
+                <label title="Cover open wall tops for the render only. Existing ceilings stay in place.">
+                  <input type="checkbox" checked={prefs.ceiling} disabled={running}
+                    onChange={e => {
+                      const ceiling = e.target.checked;
+                      setPrefs(p => ({ ...p, ceiling }));
+                      setTargetPick('current');
+                    }} />
+                  Render ceiling
+                </label>
+              </div>
+            )}
+
             <div className={styles.chips} role="toolbar" aria-label="Render settings">
               {chip('look', <><span aria-hidden>{look.icon}</span> {look.label}</>, 'Look: light and mood')}
               {chip('frame', <>⛶ {frame.label}</>, 'Frame: the shape of the render')}
-              {chip('quality', <>{tier.label} · ~${tier.approxUsd.toFixed(2)}</>, `Quality: ${tier.modelLabel}`)}
               {onProjectionChange && !viewCtx.interior && (
                 <button
                   type="button"
@@ -819,7 +835,7 @@ export function RenderStudio({
                 </button>
               )}
               {chip('refs', <>🖼 {looks.length ? `${looks.length} reference${looks.length === 1 ? '' : 's'}` : 'References'}</>, 'Look references: materials and mood')}
-              {chip('more', <>⚙ More</>, 'Furnishing, ceiling and framing')}
+              {chip('more', <>⚙ More</>, 'Furniture and framing')}
             </div>
 
             {lastDone && (
@@ -898,21 +914,22 @@ export function RenderStudio({
         </section>
       )}
 
-      {largeTurn?.result && large && (
+      {comparison && largeTurn && large && (
         <div className={styles.lightbox} role="dialog" aria-label="Render comparison" onClick={() => setLarge(null)}>
           <div className={styles.lightboxInner} onClick={(e) => e.stopPropagation()}>
             <CompareSlider
-              before={largeTurn.result.view.dataUrl}
-              after={largeTurn.result.imageUrl}
+              before={comparison.view.dataUrl}
+              after={comparison.imageUrl}
+              afterLabel="Photoreal"
               overlay={
-                large.overlay === 'depth-mesh' && largeTurn.result.view.depthMeshOverlayUrl
-                  ? largeTurn.result.view.depthMeshOverlayUrl
-                  : largeTurn.result.view.edgeOverlayUrl
+                large.overlay === 'depth-mesh' && comparison.view.depthMeshOverlayUrl
+                  ? comparison.view.depthMeshOverlayUrl
+                  : comparison.view.edgeOverlayUrl
               }
               showOverlay={large.overlay !== 'none'}
-              aspect={`${largeTurn.result.view.width} / ${largeTurn.result.view.height}`}
+              aspect={`${comparison.view.width} / ${comparison.view.height}`}
               className={styles.compareLarge}
-              frameStyle={{ width: `min(100%, calc((100vh - 140px) * ${(largeTurn.result.view.width / largeTurn.result.view.height).toFixed(4)}))` }}
+              frameStyle={{ width: `min(100%, calc((100vh - 140px) * ${(comparison.view.width / comparison.view.height).toFixed(4)}))` }}
             />
             <div className={styles.lightboxBar}>
               <div className={styles.row}>
@@ -924,7 +941,7 @@ export function RenderStudio({
                   />
                   Show model lines
                 </label>
-                {largeTurn.result.view.depthMeshOverlayUrl && (
+                {comparison.view.depthMeshOverlayUrl && (
                   <label className={styles.inlineToggle}>
                     <input
                       type="checkbox"
@@ -939,10 +956,7 @@ export function RenderStudio({
                 <button
                   type="button"
                   className={styles.primary}
-                  onClick={() => {
-                    const r = largeTurn.result;
-                    if (r) downloadDataUrl(r.imageUrl, r.mimeType, `photoreal-${r.style}-${r.renderId}`);
-                  }}
+                  onClick={() => downloadDataUrl(comparison.imageUrl, comparison.mimeType, `photoreal-${comparison.style}-${comparison.renderId}`)}
                 >
                   Download
                 </button>
@@ -964,6 +978,7 @@ function TurnCard({
   busy,
   onCancel,
   onAgain,
+  onReference,
   onLook,
   onEnlarge,
   onOpenSettings,
@@ -972,15 +987,14 @@ function TurnCard({
   busy: boolean;
   onCancel: () => void;
   onAgain: () => void;
+  onReference: () => void;
   onLook: (style: RenderStyleId) => void;
   onEnlarge: () => void;
   onOpenSettings?: () => void;
 }) {
   const look = getRenderStyle(t.style);
-  const tier = RENDER_TIERS[t.tier];
   const r = t.result;
   const pct = Math.round((t.stage?.progress ?? 0) * 100);
-  const grade = r ? fidelityGrade(r.fidelity.score) : null;
   const settingsHint = t.error && /PROVIDER_NOT_CONFIGURED|RATE_LIMIT|AUTH|MODEL_UNAVAILABLE/.test(t.error.code);
   return (
     <article className={styles.turn}>
@@ -988,15 +1002,12 @@ function TurnCard({
       <div className={styles.card}>
         <div className={styles.cardHead}>
           <span>
-            {look.icon} {look.label} · {tier.label}
+            {look.icon} {look.label} · {t.quality}
             {t.sameView ? ' · same view' : ''}
           </span>
-          {r && (
-            <span
-              className={`${styles.badge} ${grade === 'good' ? styles.good : grade === 'fair' ? styles.fair : styles.poor}`}
-              title="Share of your model's wall, door and window edges found in the same place in the render"
-            >
-              {Math.round(r.fidelity.score * 100)}% match
+          {r?.fidelity && (
+            <span className={styles.badge} title="Approximate edge alignment. Compare the render with the model to check details.">
+              {Math.round(r.fidelity.score * 100)}% alignment
             </span>
           )}
         </div>
@@ -1032,13 +1043,9 @@ function TurnCard({
           <>
             <button type="button" className={styles.shot} onClick={onEnlarge} aria-label="Enlarge and compare with the 3D model">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={r.imageUrl} alt={`Render: ${look.label}`} style={{ aspectRatio: `${r.view.width} / ${r.view.height}` }} />
+              <img loading="lazy" src={r.imageUrl} alt={`Render: ${look.label}`} style={{ aspectRatio: `${r.view.width} / ${r.view.height}` }} />
               <span className={styles.shotHint} aria-hidden>⤢ Compare</span>
             </button>
-            {r.fidelity.outside > OUTSIDE_OK && <p className={styles.warn}>This render added structure outside your model: try again for a clean match.</p>}
-            {(r.fidelity.shift.dx !== 0 || r.fidelity.shift.dy !== 0) && (
-              <p className={styles.warn}>The camera shifted slightly in this render: try again for a tighter match.</p>
-            )}
             <div className={styles.cardActions}>
               <button
                 type="button"
@@ -1053,6 +1060,10 @@ function TurnCard({
               <button type="button" className={styles.secondary} onClick={onAgain} disabled={busy} title="Render this view again with the same look">
                 Again
               </button>
+              <button type="button" className={styles.secondary} onClick={onReference} disabled={busy}
+                title="Use the materials and mood of this image in your next render">
+                Use as reference
+              </button>
             </div>
             <div className={styles.variations} role="group" aria-label="Other looks of this view">
               {RENDER_STYLES.filter((s) => s.id !== t.style).map((s) => (
@@ -1063,7 +1074,6 @@ function TurnCard({
             </div>
             <p className={styles.meta}>
               {r.modelLabel} · {(r.elapsedMs / 1000).toFixed(1)}s
-              {r.attempts > 1 ? ` · ${r.attempts} attempts` : ''} · ~${r.approxUsd.toFixed(2)}
               {r.looks ? ` · ${r.looks} look reference${r.looks === 1 ? '' : 's'}` : ''}
             </p>
           </>

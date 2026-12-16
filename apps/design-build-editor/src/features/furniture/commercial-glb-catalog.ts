@@ -418,6 +418,7 @@ export function pickCommercialGlbEntry(
     // Prevent specialized IT/AV/pantry models (server rack, microwave, monitors, printers) from
     // matching generic 'cabinet', 'equipment', 'appliance', or 'screen' pieces unintentionally.
     if (subtype === 'cabinet' && m.slug === 'server-rack-lan') return false;
+    if (subtype === 'coffee-table' && (shape === 'round' || shape === 'rectangular') && !m.shapes.includes(shape)) return false;
     return m.subtypes.includes(subtype);
   });
   if (!candidates.length) return null;

@@ -204,8 +204,10 @@ export function readMatch(rowId: string, option: MatchOption, entry: unknown): B
   if (!model) return null;
   const price = Number(p.price);
   const picture = text(p.imageUrl, 2000) ? unproxied(text(p.imageUrl, 2000)!) : undefined;
+  const productId = p.productId ?? p.product_id ?? p.id;
+  const modelUrl = text(p.modelGlbUrl, 2000) || text(p.model_glb_url, 2000);
   const product: BoqFlowProduct = {
-    ...(typeof p.productId === 'string' && UUID.test(p.productId) ? { productId: p.productId } : {}),
+    ...(typeof productId === 'string' && UUID.test(productId) ? { productId } : {}),
     ...(text(p.brand) ? { brand: text(p.brand) } : {}),
     ...(text(p.manufacturer) ? { manufacturer: text(p.manufacturer) } : {}),
     model,
@@ -217,7 +219,7 @@ export function readMatch(rowId: string, option: MatchOption, entry: unknown): B
     ...(text(p.currency, 8) ? { currency: text(p.currency, 8)!.toUpperCase() } : {}),
     ...(text(p.priceSource, 60) ? { priceSource: text(p.priceSource, 60) } : {}),
     ...(text(p.productUrl, 2000) && /^https?:\/\//i.test(String(p.productUrl)) ? { productUrl: text(p.productUrl, 2000) } : {}),
-    ...(text(p.modelGlbUrl, 2000) && /^https?:\/\//i.test(String(p.modelGlbUrl)) ? { modelGlbUrl: text(p.modelGlbUrl, 2000) } : {}),
+    ...(modelUrl && /^https?:\/\//i.test(modelUrl) ? { modelGlbUrl: modelUrl } : {}),
     ...(Array.isArray(p.modelGlbDimensionsM) && p.modelGlbDimensionsM.length === 3 && p.modelGlbDimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0.05 && n < 30)
       ? { modelGlbDimensionsM: [p.modelGlbDimensionsM[0], p.modelGlbDimensionsM[1], p.modelGlbDimensionsM[2]] as [number, number, number] }
       : {}),

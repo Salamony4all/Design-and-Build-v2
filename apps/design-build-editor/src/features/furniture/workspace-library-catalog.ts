@@ -1820,12 +1820,15 @@ export function resolveCustomGlbForPiece(
   if (product?.id) {
     const exactLink = pool.find((m) => m.catalogProductId && m.catalogProductId === product.id);
     if (exactLink) return exactLink;
+    // A fuzzy subtype match must never supersede a supplied manufacturer model.
+    if (product.modelGlbUrl && /^https?:\/\//i.test(product.modelGlbUrl) &&
+        !/\/(?:api\/models|items\/commercial)\//i.test(product.modelGlbUrl)) return null;
   }
 
   const pieceSub = normalizeMatchToken(product?.subtype || piece.subtype || piece.kind);
   const prodBrand = normalizeMatchToken(product?.brand);
   const planLong = Math.max(piece.widthM, piece.depthM, 0.2);
-  const planShort = Math.min(piece.widthM, piece.depthM, 0.2);
+  const planShort = Math.max(0.2, Math.min(piece.widthM, piece.depthM));
 
   let best: WorkspaceLibraryItem | null = null;
   let bestScore = -Infinity;
@@ -1835,20 +1838,20 @@ export function resolveCustomGlbForPiece(
     const itemCat = normalizeMatchToken(item.category);
     const itemBrand = normalizeMatchToken(item.brand);
 
+    if (prodBrand && itemBrand && itemBrand !== 'custom' && itemBrand !== prodBrand) continue;
     const exactSub = Boolean(pieceSub && itemSub === pieceSub);
     const compatSub = exactSub || customGlbSubtypesCompatible(pieceSub, itemSub, itemCat, item.tags);
     if (!compatSub) continue;
 
     const [iw, , id] = item.dimensionsM;
     const itemLong = Math.max(iw, id, 0.2);
-    const itemShort = Math.min(iw, id, 0.2);
+    const itemShort = Math.max(0.2, Math.min(iw, id));
     const ratioLong = planLong / itemLong;
     const ratioShort = planShort / itemShort;
     if (ratioLong < 0.52 || ratioLong > 1.95 || ratioShort < 0.52 || ratioShort > 1.95) continue;
 
     let score = exactSub ? 30 : 18;
     if (prodBrand && itemBrand && prodBrand === itemBrand) score += 24;
-    else if (prodBrand && itemBrand && itemBrand !== 'custom' && prodBrand !== itemBrand) score -= 8;
 
     const errLong = Math.abs(planLong - itemLong) / Math.max(planLong, itemLong);
     const errShort = Math.abs(planShort - itemShort) / Math.max(planShort, itemShort);

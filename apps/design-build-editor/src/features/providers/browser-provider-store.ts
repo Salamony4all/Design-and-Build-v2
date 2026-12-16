@@ -334,7 +334,11 @@ export async function providerFetch(url: string, init?: RequestInit): Promise<Re
       // A local dev server's provider: that server keeps the selection, as before.
       const res = await fetch(url, init);
       if (!res.ok) return res;
-      next[slotKey(body.slot)] = null;
+      // A server render key must take precedence over an unrelated browser key.
+      // Only remember its ID. Its credentials stay on that server.
+      next[slotKey(body.slot)] = body.slot === 'render'
+        ? { providerId: String(body.providerId), modelId: String(body.modelId) }
+        : null;
     }
     saveBrowserRegistry(next);
     const v = await mergedView();
@@ -457,12 +461,16 @@ export function providerRequestHeaders(slot: ProviderKind, task?: AutoModelTask)
   };
   let payload: RequestProviderPayload | null = null;
   if (slot === 'render') {
-    // Render needs a Gemini key: the render pick, then the extraction pick,
-    // then any other Gemini provider kept in this browser.
-    const p = [byId(st.activeRenderProvider?.providerId), byId(st.activeExtractionModel?.providerId), ...st.providers].find(
-      (x): x is StoredProvider => !!x && x.enabled && x.providerType === 'gemini' && apiKeyOf(x).length > 0,
-    );
-    if (p) payload = pick(p);
+    const selected = st.activeRenderProvider?.providerId;
+    if (selected) {
+      const p = byId(selected);
+      payload = p ? pick(p) : { providerId: selected, providerType: 'gemini' };
+    } else {
+      const p = [byId(st.activeExtractionModel?.providerId), ...st.providers].find(
+        (x): x is StoredProvider => !!x && x.enabled && x.providerType === 'gemini' && apiKeyOf(x).length > 0,
+      );
+      if (p) payload = pick(p);
+    }
   } else {
     const ref = slot === 'chat' ? st.activeChatModel ?? st.activeExtractionModel : st.activeExtractionModel;
     const p = byId(ref?.providerId);

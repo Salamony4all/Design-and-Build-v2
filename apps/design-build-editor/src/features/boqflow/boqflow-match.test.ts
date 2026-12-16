@@ -200,6 +200,18 @@ describe('prices and lines', () => {
 });
 
 describe('furnishing the model', () => {
+  it('maps a VE database model back to the drawing type that requested it', async () => {
+    const lines = [row('a','furniture','Task Chair',{tagKeys:['type:ft_3']})];
+    const url = 'https://brand.example/exact.glb';
+    const matches = await valueEngineerWithBoqFlow(batchRows(lines), {mode:'auto'}, {
+      token:'test', fetchImpl: async () => new Response(JSON.stringify({status:'success',
+        product:{product_id:ID, model:'Task Chair', model_glb_url:url,brand:'Test brand'}})),
+    });
+    expect(furnishProducts(lines,matches,'https://editor.example')).toMatchObject([
+      {id:ID, typeIds:['ft_3'], modelGlbUrl:url, brand:'Test brand'},
+    ]);
+  });
+
   it('puts each matched product on its line types, with a picture the app can read', () => {
     const rows = [
       row('std_a', 'furniture', 'Lounge Armchair', { tagKeys: ['type:ft_1', 'type:ft_2'] }),

@@ -232,6 +232,7 @@ function runPdfFurniture(relPath: string) {
     .filter((w) => w?.centerline?.a && w?.centerline?.b)
     .map((w) => ({ a: w.centerline.a, b: w.centerline.b, t: w.thickness }));
   const result = detectFurniture({
+    roomVision: true,
     vectors: cap.vectors,
     scaleMmPerPt: pure.scaleMmPerPt,
     within,
@@ -239,6 +240,10 @@ function runPdfFurniture(relPath: string) {
     walls,
     claimedVectorIds: claimed,
   });
+  const assigned = result.visionRooms?.flatMap(r => r.pieceIds) ?? [];
+  if (result.pieces.length > 10 && walls.length >= 4) expect(assigned.length).toBeGreaterThan(0);
+  expect(new Set(assigned).size).toBe(assigned.length);
+  expect(assigned.every(id => result.pieces.some(p => p.id === id))).toBe(true);
   page.destroy();
   doc.destroy();
   return result;

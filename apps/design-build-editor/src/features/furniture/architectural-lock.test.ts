@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const mockState = vi.hoisted(() => {
   const nodes: Record<string, any> = {};
@@ -9,8 +10,13 @@ const mockState = vi.hoisted(() => {
   return { nodes, updates, dirtyCalls, registryNodes };
 });
 
+vi.mock('./product-cards', () => ({
+  disposeProductCutouts: vi.fn(), loadProductCutouts: vi.fn(), hasProductPhoto: () => true,
+}));
+vi.mock('./custom-glb-store', () => ({ ensureCustomGlbModelsLoaded: async () => [] }));
+
 vi.mock('@pascal-app/core', () => ({
-  ItemNode: { parse: (v: unknown) => v },
+  ItemNode: { parse: (v: object) => ({ ...v, type: 'item' }) },
 }));
 
 vi.mock('@/harness/ai-scene-install/helpers', () => ({
@@ -22,6 +28,12 @@ vi.mock('design-build-simplified-viewer-shell', () => ({
     useScene: {
       getState: () => ({
         nodes: mockState.nodes,
+        createNodes: (ops: { node: { id: string } }[]) => {
+          for (const { node } of ops) mockState.nodes[node.id] = node;
+        },
+        deleteNodes: (ids: string[]) => {
+          for (const id of ids) delete mockState.nodes[id];
+        },
         updateNode: (id: string, patch: Record<string, unknown>) => {
           mockState.updates.push({ id, patch });
           mockState.nodes[id] = { ...(mockState.nodes[id] ?? {}), ...patch };
@@ -58,7 +70,10 @@ import {
   updateSlabPropertiesLive,
   updateWallPropertiesLive,
 } from './architectural-features';
-import { isArchitectural3DLockedPiece } from './plan-furniture';
+import {
+  applyProducts, disposePlanFurnitureAssets, installPlanFurniture, isArchitectural3DLockedPiece,
+  planFurnitureNodes, removePlanFurniture, syncWorkstationDividers, type PlanFurniturePiece,
+} from './plan-furniture';
 
 describe('3D architectural lock for kiosks, slats, ceilings & wall/glazing treatments', () => {
   it('builds full-height 3D retail kiosk with vitrine, central fluted column, and open slat screen (never flat 2D pads)', () => {
@@ -599,4 +614,120 @@ describe('3D architectural lock for kiosks, slats, ceilings & wall/glazing treat
     expect(getManualSlabTreatment('slab_main')).toEqual({});
     expect(getActiveArchitecturalFeatures().slabFinishes).toHaveLength(0);
   });
+});
+
+it('measures an already installed workstation once and protects a later opening on its second side', () => {
+  const desk: PlanFurniturePiece = {
+    id: 'desk', typeId: 'ws', family: 'furniture', layer: 'TABLE', kind: 'desk',
+    subtype: 'workstation', shape: 'l-shape', widthM: 1.64, depthM: 1.64, heightM: 1.1,
+    areaM2: 1.8, angle: 0, centerM: { x: 0.82, y: 0.82 },
+    outlineM: [[0, 0], [1.64, 0], [1.64, 0.72], [0.7, 0.72], [0.7, 1.64], [0, 1.64]].map(([x, y]) => ({ x, y })),
+  };
+  const original = { ...mockState.nodes };
+  try {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    const wall = { type: 'wall', parentId: 'level', start: [0, 0], height: 3, thickness: 0.05 };
+    Object.assign(mockState.nodes, {
+      screen: { ...wall, id: 'screen', start: [0.2, 0], end: [1.64, 0], metadata: { physicalWallId: 'A', manualWallTreatment: { paintAuto: true } } },
+      partition: { ...wall, id: 'partition', end: [0, 1.64], metadata: { physicalWallId: 'B' } },
+      desk: { id: 'desk', type: 'item', parentId: 'level', metadata: {
+        source: 'plan-furniture', pieceId: desk.id, geometrySpec: { ...desk, subtype: 'workstation-l-modern', v: 1 },
+      } },
+      opening: { type: 'window', parentId: 'partition' },
+    });
+    syncWorkstationDividers({ pieces: [desk] });
+    expect(mockState.nodes.screen.visible).toBe(false);
+    expect(mockState.nodes.screen.metadata.manualWallTreatment).toBeUndefined();
+    expect(mockState.nodes.partition.height).toBe(3);
+    expect(mockState.nodes.partition.metadata.workstationDivider).toBeUndefined();
+    const updates = mockState.updates.length;
+    syncWorkstationDividers({ pieces: [desk] });
+    expect(mockState.updates).toHaveLength(updates);
+  } finally {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    Object.assign(mockState.nodes, original);
+  }
+});
+
+it('keeps the six plan corners in the installed GLB through an L-desk product match', async () => {
+  // GLTFExporter uses FileReader in its binary export path, including in Node.
+  vi.stubGlobal('FileReader', class {
+    result?: ArrayBuffer;
+    onloadend?: () => void;
+    async readAsArrayBuffer(blob: Blob) {
+      this.result = await blob.arrayBuffer();
+      this.onloadend?.();
+    }
+  });
+  const desk: PlanFurniturePiece = {
+    id: 'office-desk', typeId: 'corner', family: 'furniture', layer: 'TABLE', kind: 'desk',
+    subtype: 'desk', customModel: true, shape: 'l-shape', widthM: 1.8, depthM: 1.63, heightM: 0.75,
+    areaM2: 1.855, angle: 0, centerM: { x: 2.755, y: 3.218 },
+    outlineM: [[3.8, 3], [3.8, 3.8], [2, 3.8], [2, 2.17], [2.5, 2.17], [2.5, 3]].map(([x, y]) => ({ x, y })),
+  };
+  const plan = { pieces: [desk] };
+  const checkCorners = async () => {
+    const node = planFurnitureNodes().get(desk.id)?.node;
+    expect(node).toMatchObject({
+      position: [desk.centerM.x, 0, desk.centerM.y], rotation: [0, 0, 0],
+      metadata: { architecturalLock: true }, asset: { src: expect.stringMatching(/^blob:/) },
+    });
+    const src = (node!.asset as { src: string }).src;
+    const { scene } = await new GLTFLoader().parseAsync(await (await fetch(src)).arrayBuffer(), '');
+    const top: THREE.Vector3[] = [];
+    scene.updateMatrixWorld(true);
+    scene.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const positions = obj.geometry.getAttribute('position');
+      for (let i = 0; i < positions.count; i++) {
+        const v = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(obj.matrixWorld);
+        if (v.y > 0.74) top.push(v);
+      }
+    });
+    for (const { x, y } of desk.outlineM) {
+      expect(top.some(v => Math.hypot(v.x + desk.centerM.x - x, v.z + desk.centerM.y - y) < 0.001)).toBe(true);
+    }
+  };
+  try {
+    mockState.nodes.officeLevel = { type: 'level' };
+    expect(await installPlanFurniture(plan)).toEqual({ installed: 1 });
+    await checkCorners();
+    const result = await applyProducts(plan, [{
+      id: 'l-desk', description: 'L-shaped office desk', typeIds: [desk.typeId], brand: 'Example', qty: 1,
+      imageUrl: 'https://brand.example/desk.jpg', modelGlbUrl: 'https://brand.example/desk.glb',
+    }]);
+    expect(result).toMatchObject({ placed: 1, withPhotos: 0 });
+    await checkCorners();
+    await applyProducts(plan, []);
+    expect(planFurnitureNodes().get(desk.id)?.node.name).toBe('L-Shaped Office Desk');
+  } finally {
+    removePlanFurniture();
+    delete mockState.nodes.officeLevel;
+    disposePlanFurnitureAssets();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('fits the VE manufacturer model to the measured anchor without a photo overlay', async () => {
+  const node = 've_chair';
+  const position = [3, 0, 7];
+  mockState.nodes[node] = {
+    type: 'item', position, rotation: [0, 0, 0], asset: { src: 'fallback.glb' },
+    metadata: { source: 'plan-furniture', pieceId: 'fp_1', typeId: 'ft_1', kind: 'seat' },
+  };
+  const url = 'https://brand.example/real-chair.glb';
+  const result = await applyProducts({pieces:[{
+    id:'fp_1',typeId:'ft_1', family:'furniture',layer:'pen',kind:'seat',subtype:'task-chair',
+    shape:'rect',widthM:0.6,depthM:0.55,heightM:1,areaM2:0.33,angle:0,facing:Math.PI/2,
+    centerM:{x:3,y:7},outlineM:[{x:2.7,y:6.725},{x:3.3,y:6.725},{x:3.3,y:7.275},{x:2.7,y:7.275}],
+  }]}, [{
+    id:'ve-model',description:'Task chair',typeIds:['ft_1'],brand:'Example',qty:1,
+    imageUrl:'https://brand.example/photo.jpg',modelGlbUrl:url,modelGlbDimensionsM:[0.5,1,0.5],
+  }]);
+  expect(result).toMatchObject({ placed: 1, linkedModels: 1, withPhotos: 0 });
+  expect(mockState.nodes[node]).toMatchObject({
+    position, rotation:[0,0,0], asset:{src:url,scale:[1.2,1,1.1]},
+    metadata:{pieceId:'fp_1',product:{photo:false},modelSource:{provider:'Manufacturer product'}},
+  });
+  delete mockState.nodes[node];
 });

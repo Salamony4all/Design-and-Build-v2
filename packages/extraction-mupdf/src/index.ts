@@ -108,7 +108,7 @@ export {
   SUBTYPE_KIND,
 } from './furniture-check';
 export type { CheckCandidate, CheckChange, CheckLabel, CheckOutcome, CheckVerdict, CheckView, CropOptions, EmptyInkedSpace, FurnitureCheckConfig, SpaceRegionLike } from './furniture-check';
-export type { BroadPieceRow, FurnitureProbe } from './furniture-blocks';
+export type { BroadPieceRow, FurnitureProbe, MeasuredSymbol } from './furniture-blocks';
 export type { ArchitecturalZone, FurnitureConfig, FurnitureFamily, FurnitureKind, FurniturePiece, FurnitureResult, FurnitureShape, FurnitureText, FurnitureType } from './furniture-blocks';
 export {
   acceptBroadCandidate,

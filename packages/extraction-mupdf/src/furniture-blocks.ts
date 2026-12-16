@@ -28,6 +28,8 @@
  * Coordinates are MuPDF page points (y down).
  */
 import type { Bounds, MuVector, Vec2 } from './vector-device';
+import { labelledShowerTrays } from './shower-trays';
+import { closedCornerLinework, pairedCornerPanels, readCornerTop } from './corner-desk';
 import { fitCircle } from './curved-walls';
 import { pieceFacings, type FacingCue, type FacingWall } from './furniture-facing';
 import {
@@ -56,7 +58,7 @@ import {
   type SymbolVerdict,
 } from './furniture-symbol-reader';
 import { SYMBOL_MODEL } from './furniture-symbol-model';
-import { readSpaceFurniture, type ReadSpace } from './furniture-spaces';
+import { closedFurnitureRooms, openFurnitureZones, readSpaceFurniture, type ReadSpace } from './furniture-spaces';
 import { cupboardFixes, cupboardsWithDoors } from './furniture-cupboards';
 import { basinsTakenForWcs } from './furniture-sanitary';
 
@@ -190,6 +192,13 @@ export interface FurnitureResult {
   zones?: ArchitecturalZone[];
   /** Named architectural room regions detected by space-first reading (used for AI empty-room recovery). */
   spaces?: ReadSpace[];
+  visionRooms?: Array<{
+    bounds: Bounds;
+    label: string;
+    pieceIds: string[];
+    /** Measured symbols reserved before classification, never placed without agreement. */
+    reserves?: MeasuredSymbol[];
+  }>;
   /** Furniture-type layers found in the drawing. */
   layers: string[];
   diagnostics: {
@@ -209,6 +218,11 @@ export interface FurnitureResult {
     cupboards?: number;
   };
 }
+
+/** Only measured page geometry can become a new piece. An unused path has no classifier score. */
+export type MeasuredSymbol = Pick<BroadPieceRow,
+  'center' | 'outline' | 'widthM' | 'depthM' | 'shape' | 'angle' | 'pen' | 'vectorIds' | 'label'
+> & { verdict?: Pick<SymbolVerdict, 'p'> };
 
 /** One piece traced in broad mode, with the evidence for and against it (training data, audits). */
 export interface BroadPieceRow {
@@ -392,6 +406,40 @@ export function minAreaRect(hull: Vec2[]): { w: number; d: number; angle: number
   return { w: best.w, d: best.d, angle };
 }
 
+/** Search only independent, solid-line closed paths. Unlabelled sheets need a
+ * matching measured block elsewhere on the page before vision sees a candidate. */
+export function* unusedFurnitureOutlines(
+  vectors: readonly MuVector[], excluded: ReadonlySet<string>,
+  pieces: readonly Pick<FurniturePiece, 'widthM' | 'depthM' | 'kind'>[],
+  mPerPt: number, within?: Bounds,
+): Generator<MeasuredSymbol> {
+  const sizes = pieces.filter(p => ['seat', 'sofa', 'desk', 'table', 'side-table', 'bed', 'storage'].includes(p.kind));
+  for (const v of vectors) {
+    if (v.sourceRootId || excluded.has(v.id.split(':')[0]) || v.operation !== 'stroke-path' ||
+        v.subpaths?.length !== 1 || v.dashes?.length || (v.alpha ?? 1) < 0.5 ||
+        NOT_FURNITURE_LAYER_RE.test(v.layer ?? '')) continue;
+    const explicit = isFurnitureLayer(v.layer);
+    const points = v.subpaths[0];
+    if (points.length < 4 || points.length > 160 || (!explicit && points.length < 6)) continue;
+    const closed = dist(points[0], points[points.length - 1]) * mPerPt < 0.002;
+    if (!closed && v.commands?.[v.commands.length - 1]?.op !== 'Z') continue;
+    const outline = closed ? points.slice(0, -1) : points.slice();
+    if (outline.length < 4 || !outline.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) continue;
+    const [x,y,r,b] = v.bounds;
+    if (Math.min(r-x,b-y) * mPerPt < 0.24 || Math.max(r-x,b-y) * mPerPt > 4.5 ||
+        (within && (x < within[0] || y < within[1] || r > within[2] || b > within[3]))) continue;
+    const { w, d, angle } = minAreaRect(convexHull(outline));
+    const widthM = w * mPerPt, depthM = d * mPerPt;
+    const fill = polygonArea(outline) / (w * d);
+    if (!(depthM >= 0.24 && widthM >= 0.32 && widthM <= 4.5 && depthM <= 2.5 && fill >= 0.65 && fill <= 1.01)) continue;
+    if (!explicit && !sizes.some(p => Math.abs(p.widthM - widthM) < 0.018 && Math.abs(p.depthM - depthM) < 0.018)) continue;
+    const center = polygonCentroid(outline);
+    if (!pointInPolygon(center, outline)) continue;
+    yield { center, outline, widthM, depthM, angle, pen: v.layer || 'CAD',
+      vectorIds: [v.id], shape: fill > 0.95 ? 'rect' : 'free' };
+  }
+}
+
 function simplify(pts: Vec2[], tol: number): Vec2[] {
   if (pts.length < 4) return pts;
   const keep = new Uint8Array(pts.length);
@@ -428,6 +476,59 @@ interface Stroke {
   curves: { p0: Vec2; p1: Vec2; p2: Vec2; p3: Vec2 }[];
   bb: Bounds;
   len: number;
+}
+
+/**
+ * The normal 30 mm join bridges the narrow gaps between adjacent seats.
+ * Split only along real breaks in the ink, and only when the independent
+ * components have repeated seat-sized, detailed, curved outlines. An outer
+ * frame across cushions (a sofa) prevents the split.
+ */
+function separateSeatRun(group: number[], strokes: Stroke[], mPerPt: number): number[][] | null {
+  if (group.length < 24 || group.length > 3000) return null;
+  const bounds = (ids: number[]) => {
+    const b: Bounds = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const id of ids) {
+      const box = strokes[id].bb;
+      for (const k of [0, 1]) {
+        b[k] = Math.min(b[k], box[k]);
+        b[k+2] = Math.max(b[k+2], box[k+2]);
+      }
+    }
+    return b;
+  };
+  const b = bounds(group);
+  const axis = b[2]-b[0] > b[3]-b[1] ? 0 : 1;
+  const across = 1-axis;
+  const depth = (b[across+2]-b[across])*mPerPt;
+  if (depth < 0.38 || depth > 0.98 || (b[axis+2]-b[axis])*mPerPt < 0.76) return null;
+  const parts: number[][] = [];
+  let end = -Infinity;
+  for (const i of [...group].sort((i,j) => strokes[i].bb[axis]-strokes[j].bb[axis])) {
+    const box = strokes[i].bb;
+    if ((box[axis]-end)*mPerPt > 0.003) parts.push([]);
+    parts[parts.length-1].push(i);
+    end = Math.max(end, box[axis+2]);
+  }
+  if (parts.length < 2) return null;
+  const pitch = (end-b[axis])*mPerPt / parts.length;
+  if (pitch < 0.38 || pitch > 0.98 || Math.max(depth/pitch,pitch/depth) > 1.4) return null;
+  const avg = group.length / parts.length;
+  for (const ids of parts) {
+    if (ids.length < 12 || Math.abs(ids.length-avg) > avg*0.18) return null;
+    const box = bounds(ids);
+    if (Math.abs((box[axis+2]-box[axis])*mPerPt-pitch) > 0.04 ||
+        (box[across]-b[across])*mPerPt > 0.04 || (b[across+2]-box[across+2])*mPerPt > 0.04) return null;
+    const slopes = new Set<number>();
+    for (const id of ids) for (const line of strokes[id].lines) {
+      for (let j=1; j<line.length; j++) {
+        const dx = line[j].x-line[j-1].x, dy = line[j].y-line[j-1].y;
+        if (Math.hypot(dx,dy)*mPerPt > 0.015) slopes.add(Math.round(Math.atan2(Math.abs(dy), Math.abs(dx))*8));
+      }
+    }
+    if (slopes.size < 5) return null;
+  }
+  return parts;
 }
 
 interface Arc { s: number; c: Vec2; r: number; from: number; sweep: number }
@@ -788,6 +889,7 @@ export function detectFurniture(
      * 'broad' modes (training data, audits) read as before.
      */
     spaces?: boolean;
+    roomVision?: boolean;
   },
   cfg: FurnitureConfig = FURNITURE_DEFAULTS,
   probe?: FurnitureProbe,
@@ -1095,9 +1197,17 @@ export function detectFurniture(
   const splitTopSet = new Set<number[]>();
   const splitTopPoly = new Map<number[], Vec2[]>();
   const splitChairSet = new Set<number[]>();
+  const repeatedSeats = new Set<number[]>();
   const topsByStroke = new Map<number, number>();
   tableTops.forEach((t, i) => t.strokes.forEach((s) => topsByStroke.set(s, i)));
   for (const g of groups.values()) {
+    const seats = separateSeatRun(g, strokes, mPerPt);
+    if (seats) {
+      splitSets++;
+      for (const ids of seats) repeatedSeats.add(ids);
+      pieces.push(...seats);
+      continue;
+    }
     const tops = [...new Set(g.map((s) => topsByStroke.get(s)).filter((t): t is number => t !== undefined))];
     if (!tops.length || g.length < 3) {
       const rectSplit = findRectTableTops(g, strokes, edges, n, mPerPt);
@@ -1355,6 +1465,7 @@ export function detectFurniture(
   if (scene) {
     const broad = geos.filter((g) => g.m.sourceMode === 'broad');
     const symbols: SymbolPiece[] = broad.map((g) => ({
+      repeatedSeat: repeatedSeats.has(g.m.ids),
       outline: g.m.outline, hull: g.hull, center: g.center, widthM: g.widthM, depthM: g.depthM, angle: g.angle,
       areaM2: g.m.areaM2, perimM: g.m.perimM, inkM: g.m.inkM, fill: g.fill, solidity: g.solidity, circularity: g.circularity,
       corners: g.corners, busy: g.busy, bandM: g.bandM, shape: g.shape, isTop: g.m.isTop,
@@ -1414,7 +1525,7 @@ export function detectFurniture(
       const labelled = !!label && FURNITURE_WORD_RE.test(label);
       const thin = depthM < 0.15 || bandM < 0.12;
       const decision = decideBroadPiece({ verdict, classified: !!cls, grammar, named: labelled, thin }, readerCfg);
-      if (probe?.broadPieces) {
+      if (input.roomVision || probe?.broadPieces) {
         const kindByFamily: BroadPieceRow['kindByFamily'] = {};
         for (const fam of ['furniture', 'plant', 'sanitary', 'equipment', 'joinery'] as const) {
           const k = verdict.rejected ? null : nameOf(g, fam);
@@ -1765,6 +1876,146 @@ export function detectFurniture(
     }
   }
 
+  // A repeated desk run can be split between the symbol and room readers.
+  // Only correct a matching adjacent bay in an explicitly labelled workspace.
+  for (const sp of detectedSpaces ?? []) {
+    if (!sp.workstations) continue;
+    const [x,y,r,b] = sp.bounds;
+    const local = out.filter(({center:c}) => c.x >= x && c.x <= r && c.y >= y && c.y <= b);
+    const desks = local.filter(q => q.subtype === 'workstation');
+    for (const p of local) {
+      if (p.sourceMode !== 'broad' || p.subtype !== 'dining-table' || p.shape === 'round') continue;
+      if (!local.some(q => q.subtype === 'task-chair' && dist(q.center,p.center)*mPerPt < 1.1)) continue;
+      const peer = desks.some(q => {
+        const dx = Math.abs(q.center.x-p.center.x)*mPerPt;
+        const dy = Math.abs(q.center.y-p.center.y)*mPerPt;
+        return Math.abs(p.widthM-q.widthM) < 0.06 && Math.abs(p.depthM-q.depthM) < 0.06 &&
+          Math.min(dx,dy) < 0.08 && Math.abs(Math.max(dx,dy)-Math.max(p.widthM,p.depthM)) < 0.12;
+      });
+      if (peer) {
+        p.kind = 'desk';
+        p.subtype = 'workstation';
+        p.room = 'office';
+      }
+    }
+  }
+  // A shallow L can lose its concavity when the raster reader joins it to a
+  // chair, return pedestal, or nearby partition. Read the closed worktop itself.
+  if (readable) {
+    const deskWords = /\b(?:desk|workstation|work station|cubicle)\b/i;
+    const recovered: FurniturePiece[] = [];
+    const addCornerTop = (points: readonly Vec2[], vectorIds: string[], layer?: string, paired = false) => {
+      if (NOT_FURNITURE_LAYER_RE.test(layer ?? '') || vectorIds.some(id => roots?.has(id.split(':')[0]))) return;
+      const top = readCornerTop(points, mPerPt);
+      if (!top || distinctWallsCrossed([[...top.outline, top.outline[0]]])) return;
+      const { outline, angle, areaM2, widthM, depthM } = top;
+      const center = polygonCentroid(outline);
+      if (within && !outline.every(p => p.x >= within[0] && p.x <= within[2] && p.y >= within[1] && p.y <= within[3])) return;
+      if (recovered.some(p => dist(p.center, center) * mPerPt < 0.2)) return;
+      const local = textsInRoom(center);
+      const room = inferRoomContext(center, local, mPerPt, 4, input.walls);
+      // A cubicle has similar panels, but its workstation model carries the
+      // divider screens. Do not convert open-plan bays into private desks.
+      if (paired && (detectedSpaces?.some(sp => sp.workstations &&
+        center.x >= sp.bounds[0] && center.x <= sp.bounds[2] && center.y >= sp.bounds[1] && center.y <= sp.bounds[3]) ||
+        out.some(p => p.subtype === 'workstation' && p.vectorIds.some(id => vectorIds.includes(id))))) return;
+      const deskLabel = local.find(t => deskWords.test(t.text) && dist(center,{x:t.x+t.w/2,y:t.y+t.h/2}) * mPerPt <= 1.3);
+      const explicit = deskWords.test(layer ?? '') || !!deskLabel;
+      const inReturn = (p: FurniturePiece) => top.hasChairInReturn(p.center) && !segCrossesWall(center, p.center);
+      const chair = out.find(p => p.kind === 'seat' && inReturn(p));
+      // A dense keyboard and screen block on the worktop can be classified
+      // as a chair, while the actual swivel chair in the cutout reads as a table.
+      const consoleBlock = paired && room === 'office' ? out.find(p =>
+        (p.kind === 'seat' || p.kind === 'equipment') && p.widthM >= 0.65 && p.widthM <= 0.92 &&
+        p.depthM >= 0.28 && p.depthM <= 0.46 && p.metrics.busy >= 3 &&
+        p.outline.every(q => pointInPolygon(q, outline))) : undefined;
+      const swivel = consoleBlock && !chair ? out.find(p =>
+        p.subtype === 'dining-table' && p.shape === 'free' && p.widthM <= 0.88 && p.depthM >= 0.5 &&
+        p.metrics.busy >= 1.8 && p.vectorIds.length >= 20 && inReturn(p)) : undefined;
+      if (!explicit && !(room === 'office' && (chair || swivel))) return;
+      if (swivel) Object.assign(swivel, { kind: 'seat', subtype: 'task-chair', heightM: 0.45, customModel: false });
+      if (consoleBlock) Object.assign(consoleBlock, {
+        family: 'equipment', kind: 'equipment', subtype: 'equipment', label: 'Desktop monitor & keyboard',
+        heightM: 0.42, customModel: false,
+      });
+      const ids = new Set(vectorIds);
+      const isSameDesk = (p: FurniturePiece) => {
+        if (!['desk','sofa','table','unknown','storage'].includes(p.kind)) return false;
+        const inside = p.outline.filter(q => pointInPolygon(q, outline) || outline.some(v => dist(v,q)*mPerPt < 0.05)).length;
+        return p.vectorIds.some(id => ids.has(id)) || (p.kind !== 'storage' && inside >= p.outline.length * 0.75);
+      };
+      for (let i = out.length-1; i >= 0; i--) {
+        if (!isSameDesk(out[i])) continue;
+        out.splice(i, 1);
+        outLines.splice(i, 1);
+      }
+      const p: FurniturePiece = {
+        id: '', typeId: '', layer: layer || BROAD_LAYER, family: 'furniture', kind: 'desk', subtype: 'desk',
+        room: 'office', shape: 'l-shape', outline, center, angle,
+        widthM: Math.round(widthM * 1000) / 1000, depthM: Math.round(depthM * 1000) / 1000,
+        areaM2: Math.round(areaM2 * 1000) / 1000, heightM: 0.75, customModel: true, vectorIds,
+        ...(deskLabel ? { label: deskLabel.text } : {}),
+        sourceMode: isFurnitureLayer(layer) ? 'layer' : 'broad',
+        confidence: 0.93, furnitureP: 0.93,
+        metrics: { busy: 1, fill: r2(areaM2/(widthM*depthM)), solidity: 0.8, circularity: 0.5, corners: 6, bandM: 0.5 },
+      };
+      if (paired && (chair || swivel)) {
+        // On a paired top, the first edge runs from the user's side to
+        // the visitor side. A visitor chair must not flip the desktop PC.
+        const facing = Math.atan2(outline[0].y - outline[1].y, outline[0].x - outline[1].x);
+        p.facing = facing;
+        p.facingBy = 'chair';
+        if (consoleBlock) {
+          consoleBlock.facing = facing;
+          consoleBlock.facingBy = 'chair';
+        }
+        // In a single office a second plain rectangle may be storage. Require
+        // the cabinet door diagonal across a closed panel, not just proximity.
+        const singleOffice = local.find(t => /\bsingle\s+office\b/i.test(t.text));
+        if (singleOffice) {
+          out.forEach((other, index) => {
+            if (other.subtype !== 'desk' || other.shape !== 'rect' || other.label ||
+                other.widthM > 1.6 || other.depthM > 0.7 || other.vectorIds.length > 12 ||
+                dist(other.center, center) * mPerPt > 4 || segCrossesWall(center, other.center) ||
+                !textsInRoom(other.center).includes(singleOffice)) return;
+            const lines = outLines[index];
+            const near = (a: Vec2, b: Vec2) => dist(a, b) * mPerPt < 0.015;
+            const panel = lines.some(q => q.length === 5 && near(q[0], q[4]) &&
+              lines.some(l => l.length === 2 && dist(l[0], l[1]) * mPerPt > 0.6 &&
+                q.slice(0, 4).some((v, j) => near(v, l[0]) && near(q[(j + 2) % 4], l[1]))));
+            if (panel) Object.assign(other, { kind: 'storage', subtype: 'credenza', heightM: 0.75 });
+          });
+        }
+      }
+      recovered.push(p);
+      out.push(p);
+      outLines.push([[...outline, outline[0]]]);
+    };
+    for (const v of input.vectors) {
+      if (v.sourceRootId || v.operation !== 'stroke-path' || v.dashes?.length || v.subpaths?.length !== 1) continue;
+      const points = v.subpaths[0];
+      if (points.length < 6 || (v.commands.at(-1)?.op !== 'Z' && dist(points[0], points[points.length - 1]) * mPerPt > 0.012)) continue;
+      if (v.commands.some(c => c.op === 'C')) continue;
+      addCornerTop(points, [v.id], v.layer);
+    }
+    const freeVectors = input.vectors.filter(v => !v.sourceRootId &&
+      !NOT_FURNITURE_LAYER_RE.test(v.layer ?? '') && !roots?.has(v.id.split(':')[0]));
+    for (const top of pairedCornerPanels(freeVectors, mPerPt)) {
+      addCornerTop(top.points, top.vectorIds, top.layer, true);
+    }
+    for (const top of closedCornerLinework(freeVectors, mPerPt)) {
+      addCornerTop(top.points, top.vectorIds, top.layer);
+    }
+    // A group traced from several separate CAD strokes can still retain the
+    // real return. Apply the same worktop check to its measured outline.
+    for (const g of geos) {
+      if (g.widthM < 1.25 || g.widthM > 3.2 || g.depthM < 0.95 || g.corners < 5) continue;
+      const vectorIds = [...new Set(g.memberStrokes.map(st => (st.v as Partial<ResidualVector>).sourceVectorId ?? st.v.id))];
+      addCornerTop(g.m.outline, vectorIds, g.m.cadLayer ?? g.m.layer);
+    }
+    if (recovered.length) out.forEach((p,i) => { p.id = 'fp_' + (i + 1); });
+  }
+
   // 5e. Prune redundant overlapping desks/workstations/sofas/storage footprints so stacked CAD sub-blocks
   //     (e.g. a cubicle desk outline plus an interior return rectangle) never spawn two colliding 3D desks.
   {
@@ -1842,6 +2093,42 @@ export function detectFurniture(
     }
   }
 
+  if (mode === 'auto' && readable) {
+    const used = new Set(out.flatMap(p=>p.vectorIds));
+    for (const tray of labelledShowerTrays(input.vectors, texts, mPerPt, roots, within)) {
+      if (tray.vectorIds.some(id=>used.has(id)) ||
+          out.some(p=>pointInPolygon(p.center,tray.outline) || pointInPolygon(tray.center,p.outline)) ||
+          distinctWallsCrossed([[...tray.outline,tray.outline[0]]])) continue;
+      tray.id = 'fp_' + (out.length+1);
+      out.push(tray);
+      outLines.push([tray.outline]);
+      tray.vectorIds.forEach(id=>used.add(id));
+    }
+    // A detailed fixture in a labelled housekeeping / janitor cubicle in
+    // a washroom is a service basin. The abbreviation alone is ambiguous.
+    for (const p of out) {
+      if (p.kind !== 'seat' || p.sourceMode !== 'broad' || !/^(HSK|JR|JANITOR|HOUSEKEEPING)$/i.test(p.label?.trim()??'') ||
+          p.widthM < 0.45 || p.widthM > 0.9 || p.depthM < 0.3 || p.metrics.busy < 2 ||
+          !out.some(q=>q.subtype==='shower' && dist(q.center,p.center)*mPerPt<2.2) ||
+          !out.some(q=>q.subtype==='basin' && dist(q.center,p.center)*mPerPt<3)) continue;
+      Object.assign(p, { kind:'sanitary', subtype:'basin', family:'sanitary', room:'wc', heightM:0.85, customModel:true });
+    }
+  }
+  for (const p of out) {
+    // Raster area can exceed the fitted rectangle and make a square score
+    // as circular. Check the measured outline itself for straight tables.
+    if ((p.kind==='table' || p.kind==='side-table') && p.shape==='round' &&
+        polygonArea(p.outline)*mPerPt*mPerPt > 0.93*p.widthM*p.depthM) p.shape='rect';
+    // An open bed frame with a pillow has its ink centroid near the head.
+    // Use the midpoint of the two measured axes for its 3D anchor.
+    if (p.kind==='bed' && p.outline.length>=4 && p.metrics.fill<0.75) {
+      const c=Math.cos(p.angle), s=Math.sin(p.angle);
+      const u=p.outline.map(q=>c*q.x+s*q.y), v=p.outline.map(q=>-s*q.x+c*q.y);
+      const a=(Math.min(...u)+Math.max(...u))/2, b=(Math.min(...v)+Math.max(...v))/2;
+      p.center={x:c*a-s*b, y:s*a+c*b};
+    }
+  }
+
   // 5f. Deterministic Chair-Ring Table Recovery:
   //     When >= 4 chairs form opposing parallel rows or a circular huddle ring enclosing an empty
   //     table-sized interior with no existing table/desk (e.g. a 20-pax diagonal boardroom where the
@@ -1864,7 +2151,7 @@ export function detectFurniture(
   );
   out.forEach((p, i) => {
     const f = facings[i];
-    if (f) {
+    if (f && p.facingBy !== 'chair') {
       p.facing = Math.round(f.angle * 1000) / 1000;
       p.facingBy = f.by;
     }
@@ -2039,10 +2326,73 @@ export function detectFurniture(
     }
   }
 
+  let visionRooms: FurnitureResult['visionRooms'];
+  if (input.roomVision && mPerPt > 0) {
+    try {
+      // Keep a separate set of unused symbols, including ones pruned after the
+      // initial read. A room with only these symbols still gets a vision pass.
+      const occupied = new Set(out.flatMap(p => p.vectorIds));
+      const reserves = new Map<string, MeasuredSymbol>();
+      for (const row of broadRows) {
+        const { center, outline, widthM, depthM, vectorIds } = row;
+        if (row.thin || row.verdict.rejected || !vectorIds.length || outline.length < 3 ||
+            Math.min(widthM, depthM) < 0.2 || Math.max(widthM, depthM) < 0.3 ||
+            Math.max(widthM, depthM) > 9.5 || vectorIds.some(id => occupied.has(id) || roots?.has(id.split(':')[0]))) continue;
+        if (within && (center.x < within[0] || center.x > within[2] || center.y < within[1] || center.y > within[3])) continue;
+        if (out.some(p => dist(p.center, center) * mPerPt < 0.18) ||
+            distinctWallsCrossed([[...outline, outline[0]]]) > 0) continue;
+        reserves.set('reserve_' + reserves.size, row);
+      }
+      // A symbol can disappear before the broad classifier, e.g. a single block
+      // adjacent to a run of chairs. Keep its actual closed path for BOTH reads.
+      const excluded = new Set([...occupied, ...broadRows.flatMap(row => row.vectorIds)]
+        .map(id => id.split(':')[0]));
+      for (const root of roots ?? []) excluded.add(root);
+      const existing = [...out, ...reserves.values()];
+      for (const row of unusedFurnitureOutlines(input.vectors, excluded, out, mPerPt, within ?? undefined)) {
+        if (distinctWallsCrossed([[...row.outline, row.outline[0]]]) ||
+            existing.some(p => dist(p.center, row.center) * mPerPt < 0.18 ||
+              pointInPolygon(row.center, p.outline) || pointInPolygon(p.center, row.outline))) continue;
+        reserves.set('reserve_' + reserves.size, row);
+      }
+      const anchors = [...out, ...Array.from(reserves, ([id, row]) => ({ id, center: row.center, outline: row.outline }))];
+      const regions = within && input.walls?.length
+        ? closedFurnitureRooms(input.walls, within, mPerPt, anchors, detectedSpaces ?? []) : [];
+      const covered = new Set(regions.flatMap(r => r.pieceIds));
+      for (const sp of detectedSpaces ?? []) {
+        const [x,y,r,b] = sp.bounds;
+        const pieceIds = anchors.filter(p => !covered.has(p.id) && p.center.x >= x && p.center.x <= r &&
+          p.center.y >= y && p.center.y <= b).map(p=>p.id);
+        if (!pieceIds.length) continue;
+        regions.push({bounds:sp.bounds, label:sp.label, pieceIds});
+        pieceIds.forEach(id=>covered.add(id));
+      }
+      const open = openFurnitureZones(anchors, covered, mPerPt);
+      regions.push(...open);
+      for (const zone of open) for (const id of zone.pieceIds) covered.add(id);
+      // A single symbol on an open plan still needs neighboring linework for context.
+      for (const p of out) {
+        if (covered.has(p.id)) continue;
+        const radius = pt(Math.max(3, Math.max(p.widthM, p.depthM) / 2 + 1));
+        regions.push({ bounds: [p.center.x - radius, p.center.y - radius, p.center.x + radius, p.center.y + radius],
+          label: 'Local context', pieceIds: [p.id] });
+      }
+      // Give enclosed rooms and known pieces priority over isolated spare ink.
+      visionRooms = regions.map(region => ({
+        ...region,
+        pieceIds: region.pieceIds.filter(id => !reserves.has(id)),
+        reserves: region.pieceIds.flatMap(id => reserves.get(id) ?? []),
+      })).sort((x, y) => Number(!x.pieceIds.length) - Number(!y.pieceIds.length));
+    } catch {
+      // Context generation may fail independently of the measured drawing.
+      visionRooms = undefined;
+    }
+  }
   return {
     pieces: out,
     types,
     ...(zones.length ? { zones } : {}),
+    ...(visionRooms ? { visionRooms } : {}),
     ...(detectedSpaces?.length ? { spaces: detectedSpaces } : {}),
     layers: [...layers],
     diagnostics: {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
 import {
   brandCatalogue,
+  resolveCatalogueModels,
   catalogueImageUrl,
   cleanModel,
   fabricationSkuFor,
@@ -37,6 +38,7 @@ describe('pickProduct', () => {
   });
 
   it('prefers a round table for a round line and the seat count a sofa line names', () => {
+    expect(productFitsLine({model:'Round coffee table', itemShape:'round'}, trait('coffee-table','rect','table'), 'exact')).toBe(false);
     const tables = [product(1, 'Rectangular dining table', { hybrid_score: 0.6 }), product(2, 'Round dining table', { hybrid_score: 0.4 })];
     expect(pickProduct(tables, trait('dining-table', 'round', 'table'), row('1.02', 'Round Dining Table'))?.product_id).toBe(ID(2));
     expect(pickProduct(tables, trait('dining-table', 'rect', 'table'), row('1.02', 'Dining Table'))?.product_id).toBe(ID(1));
@@ -157,6 +159,28 @@ describe('brandCatalogue', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it('uses the selected catalogue product model and never inherits dimensions from the proxy', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://db.example.co/');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'public-key');
+    const proxy = 'https://boq.example/api/models/glb/chair.glb';
+    const exact = 'https://brand.example/task-chair.glb';
+    const mock = vi.fn(async () => new Response(JSON.stringify([
+      { id:ID(1), model_glb_url:exact },
+      { id:ID(2), model_glb_url:proxy },
+      { id:ID(3), model_glb_url:'https://other.example/ignore.glb' },
+    ])));
+    vi.stubGlobal('fetch',mock);
+    const products = [1,2,3].map(n => ({product:{
+      productId:ID(n),modelGlbUrl:n===3 ? exact : proxy,modelGlbDimensionsM:[1,2,3] as [number,number,number],
+    }}));
+    await resolveCatalogueModels(new Map(products.map((m,i)=>[String(i),m])));
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(products[0].product.modelGlbUrl).toBe(exact);
+    expect(products[0].product.modelGlbDimensionsM).toBeUndefined();
+    expect(products[1].product.modelGlbUrl).toBe(proxy);
+    expect(products[2].product.modelGlbUrl).toBe(exact);
   });
 
   it('reads nothing without the Supabase settings', async () => {

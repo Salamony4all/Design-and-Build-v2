@@ -132,7 +132,7 @@ export function BuildCard(props: BuildCardProps) {
         )}
         {props.onMatchProducts && (
           <button type="button" className="db-bc__match" onClick={props.onMatchProducts}>
-            <ShoppingCart size={14} aria-hidden /> Match real products &amp; prices
+            <ShoppingCart size={14} aria-hidden /> Furnish with BOQ Flow
           </button>
         )}
         {props.onExport && (

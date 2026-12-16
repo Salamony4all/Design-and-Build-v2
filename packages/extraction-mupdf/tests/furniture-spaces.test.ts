@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MuVector, Vec2 } from '../src/vector-device';
-import { readSpaceFurniture, spaceLabels, type SpaceInput } from '../src/furniture-spaces';
+import { closedFurnitureRooms, openFurnitureZones, readSpaceFurniture, spaceLabels, type SpaceInput } from '../src/furniture-spaces';
 import { detectFurniture } from '../src/furniture-blocks';
 
 // 1 pt = 1 cm: a metre is 100 points.
@@ -369,4 +369,20 @@ describe('space reading of residential and workspace plans (Aquinex set)', () =>
     const out = readSpaceFurniture(input({ vectors: [rect(120, 220, 140, 150)], existing, texts: [text('G-003 TOILET', 150, 380)], walls: roomWalls(100, 200, 1.8 * M, 2.4 * M) }));
     expect(out.removes).toEqual([0]);
   });
+});
+
+it('keeps unlabelled rooms separate across a doorway and ignores exterior footprints',()=>{
+  const walls = [...roomWalls(0,0,800,400),
+    {a:{x:400,y:0},b:{x:400,y:160}},{a:{x:400,y:240},b:{x:400,y:400}}];
+  const rooms=closedFurnitureRooms(walls,[-100,-100,900,500],0.01,[
+    {id:'a',center:{x:200,y:200}},{id:'b',center:{x:600,y:200}},{id:'outside',center:{x:870,y:200}}],[]);
+  expect(rooms.map(r=>r.pieceIds)).toEqual([['a'],['b']]);
+  expect(rooms[0].bounds[2]).toBeLessThan(450);
+});
+
+it('provides open-plan context without grouping assigned or isolated pieces',()=>{
+  const pieces=[100,200,300,1200].map(x=>({id:String(x),center:{x,y:100},outline:[]}));
+  const zones=openFurnitureZones(pieces,new Set(['100']),0.01);
+  expect(zones.map(z=>z.pieceIds)).toEqual([['200','300']]);
+  expect(zones[0].bounds[0]).toBeLessThan(100);
 });

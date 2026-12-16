@@ -205,6 +205,16 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
     );
     expect(singleAuto?.id).toBe('db-glb-single-ws');
 
+    const shallow = { kind: 'desk', subtype:'workstation', shape:'rect', widthM:1.5, depthM:0.3, angle:0 };
+    expect(resolveCustomGlbForPiece(shallow, undefined, customPool)).toBeNull();
+    const standard = {...shallow, depthM:0.8};
+    const brandProduct = {id:'ve-id',brand:'Other brand',description:'Workstation',qty:1,
+      modelGlbUrl:'https://manufacturer.example/models/exact.glb'};
+    expect(resolveCustomGlbForPiece(standard, brandProduct, customPool)).toBeNull();
+    expect(resolveCustomGlbForPiece(standard, {...brandProduct, id:'prod-narbutas-1'}, customPool)?.id).toBe('db-glb-nb-nova');
+    expect(resolveCustomGlbForPiece({...standard,widthM:2.85,depthM:1.5},
+      {...brandProduct, modelGlbUrl:undefined}, [customPool[0]])).toBeNull();
+
     // Non-compatible kind (sofa) never picks a workstation GLB
     const sofaAuto = resolveCustomGlbForPiece(
       { kind: 'sofa', subtype: 'sofa', shape: 'rectangular', widthM: 2.2, depthM: 0.9, angle: 0 },

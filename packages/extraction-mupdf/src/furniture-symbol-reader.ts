@@ -61,6 +61,8 @@ export interface SymbolPiece {
   shape: string;
   /** Read as a table top (chairs pulled up to it were split off). */
   isTop: boolean;
+  /** Individually traced member of a repeated curved seating run. */
+  repeatedSeat?: boolean;
   /** Its strokes, flattened, page points. */
   lines: Vec2[][];
   /** Its strokes (residual vectors: one subpath each, pen as layer). */
@@ -565,7 +567,13 @@ export function readSymbols(
     e.x[F.gridAligned] = grid[i];
     return e;
   });
-  const rejected = evidence.map((e, i) => notFurniture(e.x, { insideText: e.insideText, label: labels[i] }));
+  const rejected = evidence.map((e, i) => {
+    // A dimension crossing one detailed chair in an otherwise identical row
+    // is not a tag. Keep all structural and simple-outline exclusions intact.
+    const dimension = pieces[i].repeatedSeat && !isPlain(e.x) &&
+      /^\s*\d{3,5}(?:[.,]\d+)?(?:\s*mm)?\s*$/i.test(e.insideText ?? '');
+    return notFurniture(e.x, { insideText: dimension ? undefined : e.insideText, label: labels[i] });
+  });
   const none = model.classes.map((_, k) => (k === 0 ? 1 : 0));
   const probs = evidence.map((e, i) => (rejected[i] ? none : predictSymbol(model, e.x)));
   // copies of one block share one answer (rule-rejected copies keep out of the mean)

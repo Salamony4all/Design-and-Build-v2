@@ -273,6 +273,7 @@ describe('furniture stand-ins and real products', () => {
     expect(spotsWhere([{ x: 0.1, y: 0.9 }, { x: 0.2, y: 0.8 }])).toBe('at the front left');
     expect(spotsWhere([{ x: 0.5, y: 0.5 }])).toBe('in the centre');
     expect(spotsWhere([{ x: 0.1, y: 0.2 }, { x: 0.15, y: 0.3 }, { x: 0.5, y: 0.6 }])).toBe('2 at the back left, 1 in the centre');
+    expect(spotsWhere([{ x: 0.1, y: 0.2 }, { x: 0.15, y: 0.3 }, { x: 0.5, y: 0.6 }], null)).toBe('at the back left, in the centre');
     expect(spotsWhere([{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }], 9)).toBe('at the back left, in the centre');
     expect(spotsWhere([{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }, { x: 0.9, y: 0.9 }, { x: 0.9, y: 0.1 }])).toBe(
       '1 at the back left, 1 in the centre, 1 at the front right, 1 at the back right',

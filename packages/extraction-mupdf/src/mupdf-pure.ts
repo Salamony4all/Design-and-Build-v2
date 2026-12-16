@@ -20,6 +20,7 @@ import * as mupdf from 'mupdf';
 import { collectSegments, detectDoorSymbols, hostDoorSymbols, type SymbolWall } from './door-symbols';
 import { estimateScale, textsFromStructuredTextJson } from './scale-detection';
 import { detectWallsGeneral, type WallRaster } from './wall-general';
+import { withoutDeskLinework } from './corner-desk';
 import { detectGlassPartitions, type GlassSource } from './glass-partitions';
 import {
   extractOcgGlazingSegments,
@@ -2068,7 +2069,12 @@ function applyGeneralWallsIfNeeded(r: MuPdfPureResult, page: mupdf.Page, vectors
     // doors, and a door set across a corner still gets the wall piece it hangs in.
     const openings = symbols.map((s) => ({ a: s.hinge, b: s.closed, leaf: { a: s.hinge, b: s.free } }));
     const diag: Record<string, unknown> = {};
-    const walls = detectWallsGeneral(segs, r.scaleMmPerPt, raster, { openings }, diag);
+    // A desk return against the perimeter can look like a short, thick wall.
+    // Exclude only verified paired worktops on dedicated table/desk layers.
+    // Keep the original vectors for furniture and any coincident wall strokes.
+    const structural = withoutDeskLinework(vectors, r.scaleMmPerPt / 1000);
+    const wallSegments = structural === vectors ? segs : collectSegments(structural);
+    const walls = detectWallsGeneral(wallSegments, r.scaleMmPerPt, raster, { openings }, diag);
     const hostedGeneral = hostedBy(walls.map((w) => ({ physicalWallId: w.id, centerline: { a: w.a, b: w.b }, thickness: w.thickness })));
     const generalLen = walls.reduce((t, w) => t + w.length, 0);
     const legacyLen = r.accepted.reduce((t, w) => t + w.length, 0);

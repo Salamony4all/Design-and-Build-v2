@@ -134,6 +134,14 @@ describe('providerRequestHeaders', () => {
     expect(got).toMatchObject({ providerId: id, modelId: 'gemini-2.5-pro', providerType: 'gemini', apiKey: FAKE_KEY, label: 'My Gemini' });
   });
 
+  it('honours a selected server render provider even with a different browser key', async () => {
+    await addBrowserProvider();
+    await post('/api/providers/select', { slot: 'render', providerId: 'prov_server1', modelId: 'default' });
+    const picked = readRequestProvider(new Request('http://localhost/api/render', { headers: providerRequestHeaders('render') }));
+    expect(picked?.providerId).toBe('prov_server1');
+    expect(picked?.apiKey).toBeUndefined();
+  });
+
   it('render uses a Gemini key even when extraction is on another provider type', async () => {
     const oa = await addBrowserProvider({ displayName: 'OpenAI-ish', providerType: 'openai-compatible', baseUrl: 'https://api.example.com/v1', apiKey: 'oa-key' });
     await addBrowserProvider({ displayName: 'Gemini for renders', apiKey: 'gem-key' });

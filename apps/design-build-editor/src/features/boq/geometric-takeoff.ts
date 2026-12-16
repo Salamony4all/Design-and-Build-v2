@@ -197,6 +197,8 @@ export function computeSceneGeometricTakeoff(
     }
 
     if (n.type === 'wall') {
+      // This extracted line is part of the workstation package, including its screen.
+      if ((n.metadata as { workstationDivider?: boolean } | undefined)?.workstationDivider) continue;
       const start = Array.isArray(n.start) ? n.start : null;
       const end = Array.isArray(n.end) ? n.end : null;
       if (!start || !end) continue;
@@ -720,7 +722,10 @@ function resolveItem(g: GeometricTakeoff['furnitureGroups'][number]): ResolvedIt
     };
     return { spec, division: 'fitout', key: `fitout|display|${inches}`, display: inches };
   }
-  const base = (g.subtype && SPECS[g.subtype]) || KIND_SPECS[g.kind] || FALLBACK_SPEC;
+  const cornerDesk = g.kind === 'desk' && g.subtype === 'desk' && g.shape === 'l-shape';
+  const base = cornerDesk
+    ? { ...SPECS.desk, name: 'L-Shaped Office Desk' }
+    : (g.subtype && SPECS[g.subtype]) || KIND_SPECS[g.kind] || FALLBACK_SPEC;
   const joinery = isJoineryPiece(g.kind, g.subtype, g.shape, g.widthM);
   const division: StandaloneBoqRow['division'] = joinery ? 'joinery' : 'furniture';
   // A loose piece built in as a run (a 3 m credenza, a long desk) becomes joinery under its own name.
@@ -735,7 +740,7 @@ function resolveItem(g: GeometricTakeoff['furnitureGroups'][number]): ResolvedIt
       }
     : base;
   const isRound = g.shape === 'round' || g.shape === 'circle';
-  const subject = g.subtype || g.kind;
+  const subject = cornerDesk ? 'l-desk' : g.subtype || g.kind;
   const roundTag = typeof spec.name === 'function' && isRound ? '|round' : '';
   return { spec, division, key: `${division}|${subject}${roundTag}` };
 }
@@ -793,7 +798,8 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
         bestDist = dist;
       }
     }
-    const round = g.shape === 'round' || g.shape === 'circle';
+    // A curved chair back does not imply a circular seat or a diameter.
+    const round = (g.shape === 'round' || g.shape === 'circle') && g.subtype !== 'armchair';
     if (!best) {
       clusters.push({
         item,

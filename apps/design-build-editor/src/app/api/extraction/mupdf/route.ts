@@ -422,6 +422,7 @@ interface FurnitureAi {
   mupdf: typeof import('mupdf');
   /** furniture-check.ts's version: a kept read made with older rules is not handed out. */
   version: number;
+  extendedReview: boolean;
 }
 
 /**
@@ -447,6 +448,7 @@ async function furnitureAiFor(req: NextRequest, mupdf: typeof import('mupdf')): 
     modelId: GOOGLE_MODEL_MAP[selectedModelId] || selectedModelId,
     mupdf,
     version: FURNITURE_CHECK_VERSION,
+    extendedReview: req.nextUrl.searchParams.get('roomReview') === 'extended',
   };
 }
 
@@ -560,21 +562,20 @@ async function furnitureFor(
     ];
     let dropped: any[] = [];
     const read = lib.detectFurniture(
-      { vectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds },
+      { vectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds, roomVision: !!ai },
       undefined,
       ai ? { broadPieces: (rows) => { dropped = rows.filter((r) => !r.decision); } } : undefined,
     );
-    // Send geometry and deterministic furniture names immediately. The model check
-    // can then improve labels while the browser places these plan-anchored pieces.
-    try {
-      await onDetected?.(serializeFurniture(lib, createCoordinateFrame, pureResult, read, undefined, cadBlocks));
-    } catch {
-      /* a disconnected stream must not stop the local furniture read */
+    // Keep the drawing anchors internal until recognition finishes. Streaming an
+    // early furniture payload installs provisional models and can bind stale VE types.
+    if (!ai && onDetected) {
+      try { await onDetected(serializeFurniture(lib, createCoordinateFrame, pureResult, read, undefined, cadBlocks)); }
+      catch { /* a disconnected stream does not stop extraction */ }
     }
     let found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[]; diagnostics: any } = read;
-    // The readers' names checked by the user's vision model: renamed, removed or added pieces.
+    // AI is optional. Failures keep all measured pieces available for placement.
     let check: FurnitureCheckReport | undefined;
-    if (ai && (read.pieces.length || dropped.length || read.spaces?.length)) {
+    if (ai && (read.pieces.length || dropped.length || read.spaces?.length || read.visionRooms?.length)) {
       const checked = await checkFurnitureWithAi({
         lib,
         mupdf: ai.mupdf,
@@ -586,8 +587,12 @@ async function furnitureFor(
         mPerPt: pureResult.scaleMmPerPt / 1000,
         runtime: ai.runtime,
         modelId: ai.modelId,
-        timeoutMs: 18_000,
-      });
+        extendedReview: ai.extendedReview,
+        timeoutMs: ai.extendedReview ? 90_000 : 45_000,
+      }).catch(() => ({
+        pieces: read.pieces, types: read.types,
+        check: { model: ai.modelId, asked: 0, answered: 0, changes: [], ms: 0, skipped: 'failed' } as FurnitureCheckReport,
+      }));
       found = { ...read, pieces: checked.pieces, types: checked.types };
       check = checked.check;
       console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped}${check.refused ? `: ${check.refused}` : ''})` : ''}.`);
@@ -607,7 +612,7 @@ function serializeFurniture(
   lib: FurnitureLib,
   createCoordinateFrame: typeof import('design-build-coordinate-frame').createCoordinateFrame,
   pureResult: any,
-  found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[] },
+  found: { pieces: any[]; types: any[]; zones?: any[]; layers: string[]; visionRooms?: import('design-build-extraction-mupdf').FurnitureResult['visionRooms'] },
   check?: FurnitureCheckReport,
   cadBlocks?: readonly CadSemanticBlock[],
 ) {
@@ -631,8 +636,16 @@ function serializeFurniture(
     const [x1, y1] = cf.toPascal(c.x + Math.cos(a) * 10, c.y + Math.sin(a) * 10);
     return Math.round(Math.atan2(y1 - y0, x1 - x0) * 1000) / 1000;
   };
+  const roomAt = new Map<string, { roomId: string; roomLabel: string }>();
+  found.visionRooms?.forEach((room, i) => {
+    const local = !room.label || /^local context/i.test(room.label);
+    const group = { roomId: 'room-' + (i + 1), roomLabel: local ? 'Area ' + (i + 1) : room.label };
+    for (const id of room.pieceIds) roomAt.set(id, group);
+    for (const r of room.reserves ?? []) for (const id of r.vectorIds) roomAt.set('ink:' + id, group);
+  });
   let pieces = found.pieces.map((p: any) => ({
     id: p.id,
+    ...(roomAt.get(p.id) ?? (p.aiCheck?.added ? roomAt.get('ink:' + p.vectorIds?.[0]) : undefined)),
     typeId: p.typeId,
     layer: p.layer,
     family: p.family,
@@ -1045,7 +1058,7 @@ export async function POST(req: NextRequest) {
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
       // A read with the AI furniture check is a read of its own (another answer for the same file).
-      const runKey = extractionKey(originalBytesForHash) + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
+      const runKey = extractionKey(originalBytesForHash) + ':desk-panels-v1' + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.extendedReview ? 'extended' : 'standard'}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
       const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
           if (cadImportSummary) {
@@ -1367,6 +1380,7 @@ export async function POST(req: NextRequest) {
           let initialFurnitureSent = false;
           if (readFurniture) {
             const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
+            if (furnitureAi) await sendChunk({ type: 'stage-progress', stage: 'furniture', message: 'Reading rooms and matching visible furniture to drawing symbols' });
             furniturePromise = furnitureFor(
               furnitureLib,
               createCoordinateFrame,
@@ -1382,7 +1396,6 @@ export async function POST(req: NextRequest) {
                   await sendChunk({ type: 'stage-furniture', furniture: detected });
                   initialFurnitureSent = true;
                 }
-                if (furnitureAi) await sendChunk({ type: 'stage-progress', message: 'Checking furniture names with AI while the model builds' });
               },
               cadImportInfo?.cadBlocks,
             );
@@ -1396,8 +1409,7 @@ export async function POST(req: NextRequest) {
           let furniture: Awaited<ReturnType<typeof furnitureFor>> = NO_FURNITURE;
           if (furniturePromise) {
             furniture = await furniturePromise;
-            // Send the AI-reviewed type labels as a small update; the geometry already
-            // arrived above and remains anchored to the drawing.
+            // With AI enabled this is the first and only placement payload.
             const furnitureCheck = (furniture as { check?: FurnitureCheckReport }).check;
             if (furnitureCheck || (!initialFurnitureSent && (furniture.pieces.length || ((furniture as any).zones?.length ?? 0) > 0))) {
               await sendChunk({ type: 'stage-furniture', furniture });

@@ -189,6 +189,8 @@ function taggedFits(p: { model: string; category?: string; description?: string;
 /** A round table takes a round product; a straight line no L-shaped one (by its words or the catalogue's shape tag). */
 function shapeFits(p: { model: string; description?: string; itemShape?: string }, trait: LineTrait): boolean {
   const round = drawnRound(trait) && SHAPED_ITEMS.has(trait.subtype ?? '');
+  if ((trait.shape === 'rect' || trait.shape === 'rectangular') && SHAPED_ITEMS.has(trait.subtype ?? '') &&
+      (p.itemShape === 'round' || /\b(round|circular)\b/i.test(p.model))) return false;
   const lShaped = trait.shape === 'l-shape' || trait.subtype === 'l-sofa';
   if (round && p.itemShape !== 'round' && !ROUND.test(`${p.model} ${p.description ?? ''}`)) return false;
   if (!lShaped && (p.itemShape === 'l' || L_SHAPED.test(p.model))) return false;
@@ -294,6 +296,40 @@ export async function resolveCatalogueIds(matches: ReadonlyMap<string, { product
   for (const m of missing) {
     const id = idOf.get(m.product.imageUrl as string);
     if (id) m.product.productId = id;
+  }
+}
+
+/**
+ * The VE response can carry an older category proxy even when an exact product
+ * has since acquired a model. Only look up validated product IDs in the same
+ * public catalogue used by the brand picker. Never transfer a proxy's scale.
+ */
+export async function resolveCatalogueModels(matches: ReadonlyMap<string, { product: {
+  productId?: string; modelGlbUrl?: string; modelGlbDimensionsM?: [number, number, number];
+} }>): Promise<void> {
+  const cfg = config();
+  if (!cfg) return;
+  const missing = [...matches.values()].map(m => m.product).filter(p =>
+    p.productId && isCatalogueId(p.productId) && (!p.modelGlbUrl || /\/(?:api\/models|items\/commercial)\//i.test(p.modelGlbUrl)));
+  const ids = [...new Set(missing.map(p => p.productId!))];
+  const models = new Map<string, string>();
+  for (let start = 0; start < ids.length; start += 40) {
+    const batch = ids.slice(start, start + 40);
+    const rows = await rest<{ id: string; model_glb_url?: string }[]>(cfg,
+      `catalog_products?select=id,model_glb_url&id=in.(${batch.join(',')})`);
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const url = row?.model_glb_url;
+      if (typeof url !== 'string' || !batch.includes(row.id) || !/^https:\/\/[^?#]+\.glb(?:[?#]|$)/i.test(url) ||
+          /\/(?:api\/models|items\/commercial)\//i.test(url)) continue;
+      models.set(row.id, url);
+    }
+  }
+  for (const product of missing) {
+    const url = models.get(product.productId!);
+    if (!url) continue;
+    product.modelGlbUrl = url;
+    delete product.modelGlbDimensionsM;
   }
 }
 

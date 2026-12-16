@@ -4,7 +4,7 @@
 // Pure module: no DOM, no Node APIs, so it is safe to import from the API route,
 // the browser and unit tests.
 
-export const RENDER_PROMPT_VERSION = 'geo-lock-v8-depth-mesh';
+export const RENDER_PROMPT_VERSION = 'geo-lock-v11-finishes';
 
 export type RenderStyleId = 'daylight' | 'golden-hour' | 'overcast' | 'dusk' | 'clay';
 
@@ -146,6 +146,7 @@ export const ALLOWED_RENDER_MODELS: ReadonlySet<string> = new Set([
   'gemini-3.1-flash-image-preview',
   'gemini-3-pro-image-preview',
   'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
   'nano-banana-pro-preview',
 ]);
 
@@ -363,6 +364,8 @@ export function describeOpenings(openings: readonly OpeningInView[]): string {
 export type ViewKind = 'cutaway' | 'eye-level' | 'interior';
 
 export interface GeometryLockPromptOptions {
+  /** Image editing only. All geometry comes from the captured scene. */
+  sceneLocked?: boolean;
   style: RenderStyleId;
   viewKind: ViewKind;
   furnish: boolean;
@@ -606,10 +609,11 @@ function distPhrase(list: readonly Spot[]): string {
 /**
  * Where a group stands, from its spots: "at the front left", "2 at the back left, 1 in
  * the centre", or "across the view" when it is spread all over. `count` is the group's
- * size (spots may be fewer). Spots that know which way their piece faces add it, place
+ * size (spots may be fewer). Pass null to omit quantities for partially hidden items.
+ * Spots that know which way their piece faces add it, place
  * by place: "2 at the back left, facing the camera; 1 on the right, facing left".
  */
-export function spotsWhere(spots: readonly Spot[], count = spots.length): string {
+export function spotsWhere(spots: readonly Spot[], count: number | null = spots.length): string {
   if (!spots.length) return '';
   const byZone = new Map<string, Spot[]>();
   for (const s of spots) {
@@ -662,12 +666,85 @@ export function clampNote(note: string | undefined, max = 400): string {
   return (note ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+function describeDeskScreens(lines: string[], furniture?: PromptFurniture) {
+  const desk = (kind: string) => kind === 'desk' || kind === 'workstation';
+  if (furniture?.plain?.some(p => desk(p.kind)) || furniture?.products.some(p => p.kinds.some(desk))) {
+    lines.push('Where visible, low panels attached to desks are workstation privacy screens. Keep their outlines and height. Use the specified product fabric, otherwise match the adjacent acoustic felt with a fine woven texture and slim satin metal trim. Never extend these screens into plaster walls or add a second divider.');
+  }
+}
+
+function capturedScenePrompt(o: GeometryLockPromptOptions): string {
+  const style = getRenderStyle(o.style);
+  const lines = [
+    'Edit image 1 in place as a photorealistic material and lighting pass on the exact 3D scene.',
+    'SCENE LOCK. Preserve camera, projection, lens, framing, aspect ratio, crop, scale and pixel alignment. Keep the exact geometry, count, position, dimensions, orientation and occlusion of every visible object.',
+    'Preserve every wall, slab, ceiling, column, partition, door and window. Keep opening frames, glazing, door leaves and their open or closed state. Keep every furniture silhouette and handedness. Preserve empty areas and all partially visible objects.',
+    'Change only surface finishes, colour, texture, lighting and reflections. Any extra picture is a finish reference. Keep the geometry of the first image even if a furniture photo or style sample shows a different shape.',
+  ];
+  let image = 2;
+  if (o.withEdgeGuide) lines.push(`Image ${image++} shows the boundaries in the same camera and crop. Align all boundaries to this guide and omit the guide marks in the output.`);
+  if (o.withDepthGuide) lines.push(`Image ${image++} shows depth in the same frame. Preserve foreground and background ordering, overlap and distances.`);
+  if (o.viewKind === 'interior') {
+    const lens = o.lensMm ? ` at ${Math.round(o.lensMm)} mm` : '';
+    const field = o.fovDeg ? ` with a ${Math.round(o.fovDeg.h)} by ${Math.round(o.fovDeg.v)} degree field of view` : '';
+    lines.push(`Keep the interior perspective${lens}${field}. Preserve wide-angle stretching at the edges, glass mullions and all sightlines through glass. Keep every aisle and empty floor area clear.`);
+    if (!o.ceilingInView) lines.push('Where the model is open above the walls, keep the visible wall tops and background. Do not fill that space with a ceiling, bulkhead or taller wall.');
+    if (!style.materials) {
+      lines.push(
+        'Make image 1 look like a finished interior photographed on location. Replace flat viewport shading with tangible fine surface detail. Remove drawing ink, selection outlines and guide markings.',
+        'Keep specified project finishes and colours. On existing surfaces show directional wood pores, woven upholstery and mesh, fine powder-coated metal, matte painted wall texture and subtle angle-dependent reflections on clear glass. Keep the view through glazing clear.',
+        'Use soft indirect light bouncing between surfaces, realistic exposure outside and inside, gentle contact shadows at wheels, legs and skirtings, and soft highlights that reveal depth. Retain detail in light surfaces and dark chair fabric.',
+      );
+      if (o.ceilingInView) lines.push(
+        'Finish the captured overhead plane in warm-white matte acoustic plaster with fine stipple, soft reflected light and gentle shading at the wall junctions. Preserve the exact ceiling height, edges and existing features. No new lights, vents, beams or openings.',
+      );
+      if (!o.architectural?.slabFinishes?.length) lines.push(
+        'Reveal the existing floor material at real scale with subtle texture and varied reflectance, maintaining its colour and original boundaries.',
+      );
+    }
+  }
+  if (o.parallel) lines.push('Keep the parallel projection. Parallel edges must remain parallel.');
+  if (o.openings?.length) lines.push(describeOpenings(o.openings));
+  const reference = (index?: number) => index ? ` (finish reference in image ${index})` : '';
+  const finishes = (values?: readonly {role: string; name?: string; code?: string; hex?: string}[]) =>
+    values?.length ? ' · ' + values.map(f => [f.role, f.name, f.code, f.hex].filter(Boolean).join(' ')).join(', ') : '';
+  if (!style.materials) {
+    describeDeskScreens(lines, o.furniture);
+    // Projected product counts include partially occluded pieces. Listing a
+    // quantity can prompt the editor to add visible copies in empty aisles.
+    for (const p of o.furniture?.products ?? []) {
+      if (o.strict && !p.finishes?.length && !p.imageIndex) continue;
+      const where = p.where && p.where.length <= 140 && !o.strict ? ' · ' + promptText(p.where, 140) : '';
+      const colour = !p.finishes?.length && p.colour ? ' · ' + promptText(p.colour, 60) : '';
+      lines.push(`Surface only on visible ${promptText(p.label, 120)}${where}${colour}${finishes(p.finishes)}${reference(p.imageIndex)}. Keep hidden parts hidden.`);
+    }
+    const arch = o.architectural;
+    for (const p of [...(arch?.ceilings ?? []), ...(arch?.wallCladdings ?? []), ...(arch?.glazingExecutions ?? []), ...(arch?.wallArtworks ?? [])]) {
+      if (o.strict && !p.finishes?.length && !p.imageIndex) continue;
+      lines.push(`Existing ${promptText(p.label, 120)}${p.where && !o.strict ? ' · ' + promptText(p.where, 140) : ''}${finishes(p.finishes)}${reference(p.imageIndex)}.`);
+    }
+    for (const p of arch?.slabFinishes ?? []) {
+      const area = p.slabId === 'render-floor' ? 'Unspecified floor areas' : 'Specified floor finish';
+      lines.push(`${area} · ${promptText(p.label, 100)} ${p.colourHex} · ${promptText(p.description, 160)}. Follow the original perspective and keep the floor continuous under furniture.`);
+    }
+    if (o.looks?.length) lines.push(`Use ${imageList(o.looks)} only to sample colours, materials and mood.`);
+  }
+  lines.push(`Lighting. ${style.lighting}`);
+  if (style.materials) lines.push(style.materials);
+  const note = clampNote(o.note);
+  if (note) lines.push(`Finish and lighting preference only. ${JSON.stringify(note)}`);
+  if (o.strict) lines.push('Trace the exact silhouettes and opening boundaries. Keep material texture visible within each boundary, with low-contrast joints, soft shadows and restrained reflections. Leave all edges in place.');
+  lines.push('Return one image. Use exactly the input framing and aspect ratio. No added furniture, decor, people, objects, labels or text.');
+  return lines.join('\n');
+}
+
 /**
  * Prompt for re-skinning an exact 3D model view without moving any geometry.
  * The model is told what is locked (camera, walls, openings), what may change
  * (materials, light) and how the optional reference images relate to the view.
  */
 export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
+  if (o.sceneLocked) return capturedScenePrompt(o);
   const style = getRenderStyle(o.style);
   const note = clampNote(o.note);
   const furniture = o.furniture && o.furniture.standIns > 0 ? o.furniture : null;
@@ -817,6 +894,7 @@ export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
 
   const photoPieces = furniture ? furniture.products.filter((p) => p.photo).reduce((n, p) => n + p.count, 0) : 0;
   if (furniture) {
+    if (!style.materials) describeDeskScreens(lines, furniture);
     const blocks = Math.max(0, furniture.standIns - photoPieces);
     const coded = furniture.products.filter((p) => !p.photo);
     const plain = (furniture.plain ?? []).filter((k) => k.count > 0);
@@ -851,7 +929,7 @@ export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
         lines.push(
           hasArchLock
             ? `The product pictures (${imageList(productImages)}) are authoritative catalogue photos of matched manufacturer products: for loose furniture, prioritize them as the exact design, upholstery & silhouette reference overriding simplified stand-in blocks, whereas for [GEOMETRICALLY LOCKED 3D MILLWORK] items use them strictly for surface materials, veneers, hardware and finishes while keeping their exact 3D volume, curve radius, height and floor footprint locked to image 1 & image 2 (with zero studio white backgrounds or text).`
-            : `The matched 3D models in image 1 (including any product GLBs) provide each piece's plan location, direction, facing, scale and footprint only. The product pictures (${imageList(productImages)}) are authoritative catalogue photos and win for the visible design, silhouette, upholstery, materials and finish; follow them wherever they differ from the 3D model, while keeping each item at its position and orientation from image 1 and removing studio backgrounds or text.`,
+            : `The matched 3D models in image 1 (including any product GLBs) provide each piece's plan location, direction, facing, scale and footprint only. The product pictures (${imageList(productImages)}) are authoritative catalogue photos of matched manufacturer products and win for the visible design, silhouette, upholstery, materials and finish; follow them wherever they differ from the 3D model, while keeping each item at its position and orientation from image 1 and removing studio backgrounds or text.`,
         );
       }
       for (const p of furniture.products) {

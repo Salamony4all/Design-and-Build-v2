@@ -24,6 +24,14 @@
 .composerRenderBtn:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
 .composerRenderBtn:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
 .composerRenderBtn:focus-visible { outline: 3px solid rgba(45, 102, 246, 0.45); outline-offset: 2px; }
+.composerFurnishBtn {
+  background: linear-gradient(135deg, #087d74, #116855);
+  box-shadow: 0 4px 12px rgba(9, 121, 104, 0.2);
+}
+@media (max-width: 620px) {
+  .composerRenderBtn { width: 34px; padding: 0; justify-content: center; }
+  .composerRenderBtn span { display: none; }
+}
 
 /* Renders: one panel holding the thread of renders and the composer with every setting. */
 .panel {
@@ -171,7 +179,9 @@
 .variations .miniChip:disabled { opacity: 0.5; cursor: default; }
 
 /* The composer: settings as chips, then the prompt and Render. */
-.composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-top: 1px solid rgba(77, 91, 126, 0.12); background: rgba(255, 255, 255, 0.97); }
+.composer { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-top: 1px solid rgba(77, 91, 126, 0.12); background: rgba(255, 255, 255, 0.97); }
+.composer > * { flex-shrink: 0; }
+.folded { max-height: calc(100% - 96px); }
 .sheet {
   display: flex;
   flex-direction: column;
@@ -307,6 +317,41 @@
   cursor: pointer;
 }
 .segBtn small { color: #6f7891; font-size: 10.5px; font-weight: 500; }
+.quality { display: grid; gap: 5px; }
+.qualityRow { display: grid; grid-template-columns: minmax(0, 1fr) 86px 32px; align-items: end; gap: 7px; }
+.refreshModels {
+  background: #f3f6ff; border: 1px solid #d9dfeb; color: #3259c6; cursor: pointer;
+  border-radius: 8px; font-size: 19px; height: 34px; line-height: 1;
+}
+.refreshModels:disabled { opacity: .55; cursor: default; }
+.costNote { display: flex; flex-wrap: wrap; gap: 2px 8px; color: #536079; font-size: 11px; line-height: 1.35; }
+.costNote span:first-child { max-width: 100%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; font-weight: 600; }
+.interiorRow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.interiorRow label { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.interiorRow select { font: inherit; background: #fff; border: 1px solid #d9dfeb; border-radius: 8px; padding: 5px; color: #15213a; }
+.interiorRow input { margin: 0; accent-color: #465ce7; }
+.modelPicker {
+  display: grid;
+  gap: 5px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+.modelPicker select {
+  height: 34px;
+  text-overflow: ellipsis;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #d9dfeb;
+  border-radius: 8px;
+  background: #fff;
+  color: #15213a;
+  font: inherit;
+}
+.modelPicker:first-child select { color: #2a419f; background: #f6f8ff; border-color: #bfcbfb; }
+.modelPicker select:disabled { opacity: 1; color: #616c84; }
+.modelPicker select:focus-visible, .refreshModels:focus-visible { outline: 2px solid #5268eb; outline-offset: 1px; }
 
 .toggle { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; user-select: none; }
 .toggle small { color: #6f7891; font-size: 11.5px; }
@@ -379,10 +424,7 @@
 .progressRow { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #172138; }
 .progressRow span:last-child { color: #6f7891; font-variant-numeric: tabular-nums; }
 
-.badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-.good { background: rgba(32, 170, 116, 0.14); color: #0f6b47; }
-.fair { background: rgba(224, 160, 32, 0.16); color: #7a5300; }
-.poor { background: rgba(224, 80, 106, 0.14); color: #8c1f36; }
+.badge { padding: 4px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #465671; background: #edf2fa; white-space: nowrap; }
 .inlineToggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
 
 .miniChip {

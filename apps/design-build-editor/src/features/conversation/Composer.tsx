@@ -22,6 +22,8 @@ export interface ComposerProps {
   aiReady?: boolean;
   /** Precise reads: the user's AI key checks the furniture names (shown once a provider is set up). */
   furnitureCheck?: boolean;
+  extendedReview?: boolean;
+  onExtendedReview?: (on: boolean) => void;
   onFurnitureCheck?: (on: boolean) => void;
   open?: boolean;
   onToggleOpen?: () => void;
@@ -29,8 +31,10 @@ export interface ComposerProps {
   onTakeSnapshot?: () => Promise<AttachmentRef | AttachmentRef[] | null>;
   /** Opens the photoreal render panel (set once a model is built). */
   onQuickRender?: () => void;
+  onFurnish?: () => void;
   /** Opens the export suite (set once a model is built). */
   onOpenExport?: () => void;
+  furnitureReview?: React.ReactNode;
   /** Project branding & logos summary surfaced on the start screen. */
   projectBranding?: {
     projectName?: string;
@@ -196,6 +200,19 @@ export function Composer(props: ComposerProps) {
             </button>
           )}
 
+          {props.onFurnish && !drawing && (
+            <button
+              type="button"
+              className={`${renderStyles.composerRenderBtn} ${renderStyles.composerFurnishBtn}`}
+              onClick={props.onFurnish}
+              title="Furnish with BOQ Flow Auto Detect and compare budgets"
+              aria-label="Furnish"
+            >
+              <Sofa size={15} aria-hidden />
+              <span>Furnish</span>
+            </button>
+          )}
+          {!drawing && props.furnitureReview}
           {props.onOpenExport && !drawing && (
             <button
               type="button"
@@ -266,7 +283,6 @@ export function Composer(props: ComposerProps) {
         <div
           className={`db-studio-drop ${drag ? 'is-drag' : ''}`}
           onClick={() => fileRef.current?.click()}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); } }}
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
           onDrop={(e) => {
@@ -275,9 +291,6 @@ export function Composer(props: ComposerProps) {
             const files = Array.from(e.dataTransfer.files);
             if (files.length > 0) addFiles(files.slice(0, 1));
           }}
-          role="button"
-          tabIndex={0}
-          aria-label="Upload a floor plan"
         >
           <input
             ref={fileRef}
@@ -302,7 +315,10 @@ export function Composer(props: ComposerProps) {
             </div>
           </div>
 
-          <div className="db-studio-drop__copy">
+          <div className="db-studio-drop__copy" role="button" tabIndex={0} aria-label="Upload a floor plan"
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); }
+            }}>
             <h2>{drag ? 'Release to build your 3D model' : 'Upload an architectural floor plan'}</h2>
             <p>
               Drop a drawing here or click to browse. Native CAD layers, blocks, doors, windows,
@@ -335,14 +351,23 @@ export function Composer(props: ComposerProps) {
               <div className="db-landing-card__ai-controls">{props.aiExtractionControls}</div>
             )}
             {method === 'geometric' && props.aiReady && props.onFurnitureCheck && (
-              <label className="db-landing-card__check">
-                <input
-                  type="checkbox"
-                  checked={!!props.furnitureCheck}
-                  onChange={(e) => props.onFurnitureCheck?.(e.target.checked)}
-                />
-                <span>AI verifies furniture names</span>
-              </label>
+              <div style={{ display: 'grid', gap: 4 }}>
+                <label className="db-landing-card__check">
+                  <input
+                    type="checkbox"
+                    checked={!!props.furnitureCheck}
+                    onChange={(e) => props.onFurnitureCheck?.(e.target.checked)}
+                  />
+                  <span>AI identifies rooms and furniture</span>
+                </label>
+                {props.furnitureCheck && props.onExtendedReview && (
+                  <label className="db-landing-card__check">
+                    <input type="checkbox" checked={!!props.extendedReview}
+                      onChange={e => props.onExtendedReview?.(e.target.checked)} />
+                    <span>Review more symbols (extra AI usage)</span>
+                  </label>
+                )}
+              </div>
             )}
           </div>
 
@@ -350,7 +375,9 @@ export function Composer(props: ComposerProps) {
             <span className="db-studio-drop__hint">
               {method === 'geometric'
                 ? props.aiReady && props.furnitureCheck && props.onFurnitureCheck
-                  ? 'Vector geometry + high-contrast AI furniture verification.'
+                  ? props.extendedReview
+                    ? 'Up to 20 batches with two AI reads each. Large plans may take longer.'
+                    : 'AI reads high-contrast room views and matches items to measured symbols.'
                   : 'Exact vector geometry & native CAD blocks — no AI key required.'
                 : 'Reads scanned PDFs & floor-plan images using your AI key.'}
             </span>

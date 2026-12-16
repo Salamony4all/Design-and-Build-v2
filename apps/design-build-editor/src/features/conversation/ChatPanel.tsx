@@ -67,13 +67,17 @@ export interface ChatPanelProps {
   onMethodChange?: (m: 'geometric' | 'ai') => void;
   /** Precise reads: the user's AI key checks the furniture names. */
   furnitureCheck?: boolean;
+  extendedReview?: boolean;
+  onExtendedReview?: (on: boolean) => void;
   onFurnitureCheckChange?: (on: boolean) => void;
   /** Take a 3D camera view snapshot for Nano Banana render */
   onTakeSnapshot?: () => Promise<AttachmentRef | AttachmentRef[] | null>;
   /** Opens the photoreal render panel (set once a model is built). */
   onQuickRender?: () => void;
+  onFurnish?: () => void;
   /** Opens the export suite (set once a model is built). */
   onOpenExport?: () => void;
+  furnitureReview?: React.ReactNode;
   /** Opens the Renders thread (from the render progress strip). */
   onOpenRenders?: () => void;
   /** The Activity drawer opened or closed. */
@@ -204,7 +208,9 @@ export function ChatPanel(props: ChatPanelProps) {
               open={drawerOpen}
               onToggleOpen={() => setDrawerOpen((v) => !v)}
               onQuickRender={props.onQuickRender}
+              onFurnish={props.onFurnish}
               onOpenExport={props.onOpenExport}
+              furnitureReview={props.furnitureReview}
               busy={isBusy}
             />
           </div>
@@ -241,6 +247,8 @@ export function ChatPanel(props: ChatPanelProps) {
           aiExtractionControls={props.aiExtractionControls}
           aiReady={props.aiReady}
           furnitureCheck={props.furnitureCheck}
+          extendedReview={props.extendedReview}
+          onExtendedReview={props.onExtendedReview}
           onFurnitureCheck={props.onFurnitureCheckChange}
           onTakeSnapshot={props.onTakeSnapshot}
           projectBranding={props.projectBranding}

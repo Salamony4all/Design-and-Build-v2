@@ -1,8 +1,6 @@
 // app/api/render/route.ts
-// Geometry-locked photoreal render. The browser sends the exact 3D view (plus an
-// optional edge map and floor-plan reference); this route resolves the Gemini key
-// SERVER-SIDE from the provider registry (or env), builds the geometry-lock
-// prompt and returns the generated image. Keys never reach the browser or logs.
+// Edit the exact captured 3D view using an image model listed by the active
+// render provider. The browser compares the generated view with its capture.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -10,8 +8,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadRegistry, getProvider, getApiKey } from 'design-build-provider-registry';
 import { readRequestProvider, type RequestProvider } from '@/features/providers/request-provider';
+import { discoverImageModels, modelProfile, outputSizeFor, OUTPUT_SIZES, qualityLabel } from '@/features/render/image-models';
 import {
-  ALLOWED_RENDER_MODELS,
   MAX_LOOK_REFERENCES,
   RENDER_PROMPT_VERSION,
   RENDER_TIERS,
@@ -43,7 +41,8 @@ const BodySchema = z.object({
   plan: z.string().max(MAX_IMAGE_CHARS).optional(),
   style: z.enum(['daylight', 'golden-hour', 'overcast', 'dusk', 'clay']).default('daylight'),
   tier: z.enum(['fast', 'balanced', 'pro']).default('fast'),
-  model: z.string().max(80).optional(),
+  model: z.string().max(120).optional(),
+  imageSize: z.enum(OUTPUT_SIZES).optional(),
   aspectRatio: z.string().max(8),
   viewKind: z.enum(['cutaway', 'eye-level', 'interior']).default('cutaway'),
   lensMm: z.number().min(6).max(200).optional(),
@@ -268,25 +267,24 @@ function envKey(): string {
  * request (providers live in the user's browser), then — for local
  * development — the active render provider, the extraction provider, any other
  * Gemini provider, then the server env key.
- * A key that is out of quota (e.g. a free-tier key, which has no image quota)
- * or rejected falls through to the next one.
+ * Discovery and generation use the same first provider. Never switch providers
+ * on a generation error because the selected model belongs to that catalogue.
  */
 function resolveGeminiCandidates(fromBrowser: RequestProvider | null = null): ResolvedGemini[] {
   const out: ResolvedGemini[] = [];
   const seenKeys = new Set<string>();
   // The browser's own key first (keys live in the user's browser, like BOQ Flow).
   if (fromBrowser?.apiKey && fromBrowser.providerType === 'gemini') {
-    out.push({
+    return [{
       apiKey: fromBrowser.apiKey,
       baseUrl: (fromBrowser.baseUrl || DEFAULT_GEMINI_BASE).replace(/\/+$/, ''),
       providerLabel: fromBrowser.label || 'Your Gemini key',
-    });
-    seenKeys.add(fromBrowser.apiKey);
+    }];
   }
+  if (fromBrowser && fromBrowser.providerType !== 'gemini') return [];
   const state = loadRegistry();
-  const order = [
-    fromBrowser?.apiKey ? undefined : fromBrowser?.providerId,
-    state.activeRenderProvider?.providerId,
+  const selectedId = fromBrowser?.providerId ?? state.activeRenderProvider?.providerId;
+  const order = selectedId ? [selectedId] : [
     state.activeExtractionModel?.providerId,
     ...state.providers.filter((p) => p.providerType === 'gemini').map((p) => p.id),
   ].filter((x): x is string => !!x);
@@ -294,13 +292,13 @@ function resolveGeminiCandidates(fromBrowser: RequestProvider | null = null): Re
     const p = getProvider(state, id);
     if (!p || !p.enabled || p.providerType !== 'gemini') continue;
     const stored = getApiKey(state, id);
-    const apiKey = stored && stored !== SERVER_SENTINEL ? stored : envKey();
+    const apiKey = stored === SERVER_SENTINEL ? envKey() : stored;
     if (!apiKey || seenKeys.has(apiKey)) continue;
     seenKeys.add(apiKey);
     out.push({ apiKey, baseUrl: (p.baseUrl || DEFAULT_GEMINI_BASE).replace(/\/+$/, ''), providerLabel: p.label });
   }
   const k = envKey();
-  if (k && !seenKeys.has(k)) out.push({ apiKey: k, baseUrl: DEFAULT_GEMINI_BASE, providerLabel: 'Gemini (server env)' });
+  if (!selectedId && k && !seenKeys.has(k)) out.push({ apiKey: k, baseUrl: DEFAULT_GEMINI_BASE, providerLabel: 'Gemini (server env)' });
   return out;
 }
 
@@ -330,7 +328,7 @@ function lookRefs(body: Body): { mimeType: string; data: string }[] {
 function furnitureRefs(body: Body, firstIndex: number, looks: number): { furniture?: PromptFurniture; images: { mimeType: string; data: string }[] } {
   const f = body.furniture;
   if (!f || f.standIns <= 0) return { images: [] };
-  const maxImages = referencePlan(body.tier as RenderTierId, looks, Number.MAX_SAFE_INTEGER).products;
+  const maxImages = body.strict ? 0 : referencePlan(body.tier as RenderTierId, looks, Number.MAX_SAFE_INTEGER).products;
   const images: { mimeType: string; data: string }[] = [];
   const products = f.products.map((p) => {
     const img = images.length < maxImages ? parseDataUrl(p.image) : null;
@@ -359,7 +357,7 @@ function architecturalRefs(
 ): { architectural?: PromptArchitecturalContext; images: { mimeType: string; data: string }[] } {
   const a = body.architectural;
   if (!a) return { images: [] };
-  const maxTotal = referencePlan(body.tier as RenderTierId, looks, Number.MAX_SAFE_INTEGER).products;
+  const maxTotal = body.strict ? 0 : referencePlan(body.tier as RenderTierId, looks, Number.MAX_SAFE_INTEGER).products;
   const rem = Math.max(0, maxTotal - usedImages);
   const images: { mimeType: string; data: string }[] = [];
   const take = (dataUrl?: string) => {
@@ -420,8 +418,9 @@ async function generate(
   modalities: string[],
   signal: AbortSignal,
 ): Promise<{ status: number; json: GeminiResponse }> {
-  const res = await fetch(`${g.baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+  const res = await fetch(`${g.baseUrl.replace(/\/v1beta$/, '')}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': g.apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
@@ -462,13 +461,24 @@ async function saveDebug(
 }
 
 export async function GET(req: NextRequest) {
-  const c = resolveGeminiCandidates(readRequestProvider(req));
+  const provider = resolveGeminiCandidates(readRequestProvider(req))[0];
+  let models: Awaited<ReturnType<typeof discoverImageModels>> = [];
+  let error: string | undefined;
+  if (provider) {
+    try {
+      models = await discoverImageModels(provider.baseUrl, provider.apiKey, AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]));
+    } catch {
+      error = 'Could not discover image models. Check your render provider in AI Studio or refresh the list.';
+    }
+    if (!models.length && !error) error = 'The active render provider lists no Gemini image-editing models.';
+  }
   return NextResponse.json({
-    ready: c.length > 0,
-    providerLabel: c[0]?.providerLabel ?? null,
-    tiers: Object.values(RENDER_TIERS).map(({ id, label, modelLabel, approxUsd, etaSec, imageSize }) => ({ id, label, modelLabel, approxUsd, etaSec, imageSize })),
+    ready: models.length > 0,
+    providerLabel: provider?.providerLabel ?? null,
+    models,
+    ...(error ? { error } : {}),
     promptVersion: RENDER_PROMPT_VERSION,
-  });
+  }, { headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 export async function POST(req: NextRequest) {
@@ -483,9 +493,10 @@ export async function POST(req: NextRequest) {
   if (!isSupportedAspect(body.aspectRatio)) return fail(400, 'RENDER_BAD_REQUEST', `Unsupported aspect ratio ${body.aspectRatio}.`);
   const edge = parseDataUrl(body.edgeGuide);
   const depth = edge ? parseDataUrl(body.depthGuide) : null;
-  const plan = body.furnish ? parseDataUrl(body.plan) : null;
+  // Photoreal rendering uses only the geometry already present in the capture.
+  // Old clients may still send a floor plan, a furnish request or a ceiling toggle.
   const looks = lookRefs(body);
-  const firstRef = 2 + (edge ? 1 : 0) + (depth ? 1 : 0) + (plan ? 1 : 0);
+  const firstRef = 2 + (edge ? 1 : 0) + (depth ? 1 : 0);
   const refs = furnitureRefs(body, firstRef, looks.length);
   const arch = architecturalRefs(body, firstRef + refs.images.length, looks.length, refs.images.length);
   const allProductImages = [...refs.images, ...arch.images];
@@ -493,18 +504,18 @@ export async function POST(req: NextRequest) {
   const lookNumbers = looks.map((_, i) => firstRef + allProductImages.length + i);
 
   const tier = RENDER_TIERS[body.tier as RenderTierId];
-  const model = body.model && ALLOWED_RENDER_MODELS.has(body.model) ? body.model : tier.model;
   const promptOpts = {
     style: body.style,
     viewKind: body.viewKind,
-    furnish: body.furnish,
+    furnish: false,
+    sceneLocked: true,
     withEdgeGuide: !!edge,
     withDepthGuide: !!depth,
-    withPlan: !!plan,
+    withPlan: false,
     note: body.note,
     strict: body.strict,
     lensMm: body.lensMm,
-    ceiling: body.ceiling,
+    ceiling: false,
     ceilingInView: body.ceilingInView,
     lineGuide: body.lineGuide && !!edge,
     meshFramedGuide: !!body.meshFramedGuide && !!edge,
@@ -540,10 +551,24 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const candidates = resolveGeminiCandidates(readRequestProvider(req));
-  if (!candidates.length) {
+  const provider = resolveGeminiCandidates(readRequestProvider(req))[0];
+  if (!provider) {
     return fail(412, 'RENDER_PROVIDER_NOT_CONFIGURED', 'No Gemini key yet. Add your Gemini provider in AI Studio — it is kept in this browser.');
   }
+  let models: Awaited<ReturnType<typeof discoverImageModels>>;
+  try {
+    models = await discoverImageModels(provider.baseUrl, provider.apiKey, AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]));
+  } catch {
+    return fail(502, 'RENDER_DISCOVERY_FAILED', 'Could not verify available image models for the active render provider.');
+  }
+  const selection = body.model ? models.find((entry) => entry.id === body.model) : models[0];
+  if (!selection) return fail(422, 'RENDER_MODEL_UNAVAILABLE', 'The selected image model is unavailable for this provider. Refresh the list and choose an available model.');
+  const model = selection.id;
+  const profile = modelProfile(model);
+  if (body.imageSize && !profile.sizes.includes(body.imageSize)) {
+    return fail(422, 'RENDER_SIZE_UNAVAILABLE', 'This model does not support the selected output size. Refresh the model list.');
+  }
+  const imageSize = outputSizeFor(model, body.imageSize ?? tier.imageSize);
 
   const prompt = buildGeometryLockPrompt(promptOpts);
 
@@ -551,65 +576,52 @@ export async function POST(req: NextRequest) {
   const parts: GeminiPart[] = [{ inlineData: view }];
   if (edge) parts.push({ inlineData: edge });
   if (depth) parts.push({ inlineData: depth });
-  if (plan) parts.push({ inlineData: plan });
   for (const img of allProductImages) parts.push({ inlineData: img });
   for (const img of looks) parts.push({ inlineData: img });
   parts.push({ text: prompt });
 
   const baseImageConfig: Record<string, string> = { aspectRatio: body.aspectRatio };
-  if (tier.imageSize && modelSupportsImageSize(model)) baseImageConfig.imageSize = tier.imageSize;
+  if (imageSize && modelSupportsImageSize(model)) baseImageConfig.imageSize = imageSize;
 
   const started = Date.now();
-  const signal = AbortSignal.timeout(110_000);
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(104_000)]);
   let resp: { status: number; json: GeminiResponse } | null = null;
-  let g: ResolvedGemini = candidates[0];
-  const skipped: string[] = [];
+  const g = provider;
   try {
-    for (const cand of candidates) {
-      g = cand;
-      let imageConfig = { ...baseImageConfig };
-      let modalities = ['IMAGE'];
-      for (let i = 0; i < 3; i++) {
-        resp = await generate(g, model, parts, imageConfig, modalities, signal);
-        if (resp.status === 200) break;
-        const msg = upstreamMessage(resp.json).toLowerCase();
-        if (resp.status === 400 && imageConfig.imageSize && /image_?size/.test(msg)) {
-          imageConfig = { aspectRatio: body.aspectRatio };
-          continue;
-        }
-        if (resp.status === 400 && modalities.length === 1 && /modalit/.test(msg)) {
-          modalities = ['TEXT', 'IMAGE'];
-          continue;
-        }
-        if ([500, 502, 503, 504].includes(resp.status) && i === 0) {
-          await new Promise((r) => setTimeout(r, 1500));
-          continue;
-        }
-        break;
+    let imageConfig = { ...baseImageConfig };
+    let modalities = ['IMAGE'];
+    for (let i = 0; i < 3; i++) {
+      resp = await generate(g, model, parts, imageConfig, modalities, signal);
+      if (resp.status === 200) break;
+      const msg = upstreamMessage(resp.json).toLowerCase();
+      if (resp.status === 400 && imageConfig.imageSize && /image[_ ]?size|resolution/.test(msg)) {
+        if (body.imageSize) return fail(422, 'RENDER_SIZE_UNAVAILABLE', 'The provider rejected this size. Choose another resolution or image model.');
+        imageConfig = { aspectRatio: body.aspectRatio };
+        continue;
       }
-      if (!resp || resp.status === 200) break;
-      // Out of quota (free-tier keys have none for image models) or rejected: try the next key.
-      const quota = resp.status === 429 && /quota|billing|exceeded/i.test(upstreamMessage(resp.json));
-      if (!(quota || keyRejected(resp))) break;
-      const um = upstreamMessage(resp.json);
-      const why = resp.status !== 429 ? 'key rejected' : /spend/i.test(um) ? 'monthly spend cap reached' : /free.?tier|limit: ?0/i.test(um) ? 'free tier, no image quota' : 'quota used up';
-      skipped.push(`${g.providerLabel} (${why})`);
+      if (resp.status === 400 && modalities.length === 1 && /modalit/.test(msg)) {
+        modalities = ['TEXT', 'IMAGE'];
+        continue;
+      }
+      if ([500, 502, 503, 504].includes(resp.status) && i === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      break;
     }
   } catch (e) {
     const timeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
-    return fail(504, 'RENDER_TIMEOUT', timeout ? 'The image model took too long. Try again or pick the Fast quality.' : 'Could not reach the image model.');
+    return fail(504, 'RENDER_TIMEOUT', timeout ? 'The image model took too long. Try a smaller resolution or a faster model.' : 'Could not reach the image model.');
   }
   if (!resp) return fail(502, 'RENDER_UPSTREAM', 'No response from the image model.');
 
   if (resp.status !== 200) {
-    const msg = upstreamMessage(resp.json);
     if (keyRejected(resp)) return fail(502, 'RENDER_AUTH', 'The Gemini key was rejected. Check it in AI Studio.');
     if (resp.status === 404) return fail(502, 'RENDER_MODEL_UNAVAILABLE', `Model ${model} is not available for this key.`);
     if (resp.status === 429) {
-      const tried = skipped.length ? ` Tried: ${skipped.join(', ')}.` : '';
-      return fail(429, 'RENDER_RATE_LIMIT', `Gemini quota or rate limit reached — image models need a billing-enabled key.${tried} ${msg}`.trim());
+      return fail(429, 'RENDER_RATE_LIMIT', 'Image generation quota or rate limit reached for the active render provider.');
     }
-    return fail(502, 'RENDER_UPSTREAM', `Image model error (${resp.status}). ${msg}`.trim());
+    return fail(502, 'RENDER_UPSTREAM', `Image model error (${resp.status}). Check the selected model and provider in AI Studio.`);
   }
 
   const cand = resp.json.candidates?.[0];
@@ -629,7 +641,7 @@ export async function POST(req: NextRequest) {
       model, tier: tier.id, style: body.style, aspectRatio: body.aspectRatio, viewKind: body.viewKind,
       furnish: body.furnish, strict: body.strict, attempt: body.attempt, ms, finishReason: cand?.finishReason,
       standIns: body.furniture?.standIns ?? 0, productImages: refs.images.length, lookImages: looks.length, parallel: !!body.parallel,
-      usage: resp.json.usageMetadata, text, promptVersion: RENDER_PROMPT_VERSION, provider: g.providerLabel, skipped,
+      usage: resp.json.usageMetadata, text, promptVersion: RENDER_PROMPT_VERSION, provider: g.providerLabel,
     }, [...refs.images, ...looks]).catch(() => undefined);
   }
 
@@ -644,10 +656,10 @@ export async function POST(req: NextRequest) {
     image: `data:${out.mimeType};base64,${out.data}`,
     mimeType: out.mimeType,
     model,
-    modelLabel: model === tier.model ? tier.modelLabel : model,
+    modelLabel: qualityLabel(selection),
+    imageSize,
     tier: tier.id,
     providerLabel: g.providerLabel,
-    ...(skipped.length ? { skippedProviders: skipped } : {}),
     aspectRatio: body.aspectRatio,
     ms,
     attempt: body.attempt,

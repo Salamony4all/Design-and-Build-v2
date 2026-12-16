@@ -123,6 +123,10 @@ export function resolvePascalCatalogAsset(
   }
 
   const swapAxes = natD > natW * 1.15 && targetW >= targetD;
+  // The catalogue vanity includes a long countertop. On a row of individual
+  // basins its minimum scale can cover the neighbouring fixtures. Use the
+  // measured basin model when the vanity cannot fit the plan.
+  if (id === 'bathroom-sink' && (natW * rw > targetW * 1.18 || natD * rd > targetD * 1.18)) return null;
   const hasFacing = typeof piece.facing === 'number' && Number.isFinite(piece.facing);
   const baseRotY = hasFacing
     ? Math.PI / 2 - (piece.facing as number)

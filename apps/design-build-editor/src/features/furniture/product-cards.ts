@@ -519,6 +519,23 @@ export function hideProductPads(): () => void {
   };
 }
 
+/** Temporarily hide billboards so scene-lock captures use the installed meshes. */
+export function hideProductCardsForCapture(): () => void {
+  const hidden: THREE.Object3D[] = [];
+  try {
+    for (const obj of stores().sceneRegistry.nodes.values()) {
+      for (const child of obj.children) {
+        if (!child.userData[CARD_KEY] || !child.visible) continue;
+        child.visible = false;
+        hidden.push(child);
+      }
+    }
+  } catch {
+    /* scene not ready */
+  }
+  return () => { for (const child of hidden) child.visible = true; };
+}
+
 let unsubscribe: (() => void) | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 

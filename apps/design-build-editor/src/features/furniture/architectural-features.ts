@@ -544,7 +544,7 @@ function tagWallOverlay(obj: THREE.Object3D, wallId: string) {
   obj.userData.wallId = wallId;
 }
 
-function buildWallSurfaceMaterialPatch(
+export function buildWallSurfaceMaterialPatch(
   w: WallLikeNode,
   side: 'both' | 'interior' | 'exterior',
   mat: { preset: string; properties: Record<string, unknown> },
@@ -1133,7 +1133,7 @@ export function applyArchitecturalFeaturesToScene(
   };
   const sceneStore = stores.useScene?.getState();
   const allNodes = Object.values(sceneStore?.nodes ?? {}) as WallLikeNode[];
-  const walls = allNodes.filter((n) => n?.type === 'wall' && n.visible !== false);
+  const walls = allNodes.filter((n) => n?.type === 'wall' && n.visible !== false && !n.metadata?.workstationDivider);
   const heights = walls.map((w) => w.height ?? 3.0).filter((h) => h > 1.5);
   const wallTopM = heights.length ? Math.max(...heights) : 3.0;
 

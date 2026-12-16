@@ -153,6 +153,7 @@ export function prepareLiveDrafts(result: ExtractionResult, opts?: PrepareLiveDr
         physicalWallId: w.id,
         confidence: w.provenance.confidence,
         orientationRadians: 0,
+        ...(w.metadata?.perimeterContribution ? { perimeter: true } : {}),
         ...(glass ? { wallClassification: 'GLASS_PARTITION' } : {}),
       },
     }) as AnyNode;

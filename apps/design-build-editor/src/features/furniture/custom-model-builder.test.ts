@@ -240,6 +240,23 @@ describe('custom-model-builder', () => {
     expect(recipeSignature(r1)).not.toBe(recipeSignature(r3));
   });
 
+  it.each([1,-1])('models a measured L worktop without filling its return for handedness %s', hand => {
+    const outlineM = [[0,0],[1.8,0],[1.8,0.6],[0.63,0.6],[0.6,0.63],[0.6,1.55],[0,1.55]]
+      .map(([x,y])=>({x:hand*x,y}));
+    const model = buildCustomFurnitureGroup(baseRecipe({
+      kind:'desk', subtype:'desk', shape:'l-shape', centerM:{x:0,y:0},
+      widthM:1.8, depthM:1.55, heightM:0.75, outlineM,
+    }));
+    model.updateMatrixWorld(true);
+    const hitFromAbove = (x:number,z:number)=>new THREE.Raycaster(new THREE.Vector3(hand*x,2,z),new THREE.Vector3(0,-1,0))
+      .intersectObject(model,true);
+    expect(hitFromAbove(1.2,1.1)).toHaveLength(0);
+    expect(hitFromAbove(1.2,0.3)[0]?.point.y).toBeCloseTo(0.75);
+    expect(hitFromAbove(0.3,1.1)[0]?.point.y).toBeCloseTo(0.75);
+    expect(meshCount(model)).toBeGreaterThanOrEqual(4);
+    disposeObject3D(model);
+  });
+
   it('builds modern architectural U-loop single bays and L-workstations and honors hideMonitors', () => {
     const singleWithMon = buildCustomFurnitureGroup(
       baseRecipe({

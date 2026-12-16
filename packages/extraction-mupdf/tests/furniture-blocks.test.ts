@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { MuVector, Vec2 } from '../src/vector-device';
 import { classifyPiece, detectFurniture, isFurnitureLayer } from '../src/furniture-blocks';
+import { pairedCornerPanels, withoutDeskLinework } from '../src/corner-desk';
+import { applyFurnitureCheck, pickCheckCandidates } from '../src/furniture-check';
 
 // 1:100 on paper: mm of building per PDF point
 const SCALE = 100 * 25.4 / 72;
@@ -79,6 +81,68 @@ describe('furniture layers', () => {
 });
 
 describe('detectFurniture', () => {
+  it.each([1, -1])('reads two closed panels as one rotated private-office L, hand %s', hand => {
+    const toPage = (x: number, y: number) => ({
+      x: O.x + pt(hand * x * Math.cos(0.69) - y * Math.sin(0.69)),
+      y: O.y + pt(hand * x * Math.sin(0.69) + y * Math.cos(0.69)),
+    });
+    const panel = (points: number[][]) => vec(points.map(([x, y], i) => ({
+      op: i ? 'L' : 'M', ...toPage(x, y),
+    })), 'TABLE');
+    const main = panel([[1.8, 0], [0, 0], [0, 0.8], [1.8, 0.8], [1.8, 0]]);
+    const wing = panel([[0, 0], [0.5, 0], [0.5, -0.83], [0, -0.83], [0, 0]]);
+    const table = [main, wing];
+    const vectors = [...table, ...chair(toPage(0.96, -0.42), -0.25, -0.25, 'FURN1')];
+    const input = { vectors, scaleMmPerPt: SCALE, texts: [{text:'SINGLE OFFICE', ...toPage(0.9, 2), w:1, h:1}] };
+    const {pieces} = detectFurniture(input);
+    const tops = pieces.filter(p => p.kind === 'desk' && p.shape === 'l-shape');
+    expect(tops).toHaveLength(1);
+    expect(tops[0]).toMatchObject({vectorIds: table.map(v => v.id), widthM: 1.8, depthM: 1.63, areaM2: 1.855, customModel: true});
+    expect(tops[0].outline).toHaveLength(6);
+    expect(tops[0].outline).toContainEqual(toPage(0.5, 0));
+    const cands = pickCheckCandidates(tops);
+    const result = applyFurnitureCheck(tops, cands, cands.map(c => ({id:c.id, label:'sofa', confidence:1})), SCALE/1000);
+    expect(result.pieces[0].subtype).toBe('desk');
+    const missing = (v: MuVector[]) => detectFurniture({...input, vectors:v}).pieces.some(p => p.kind === 'desk' && p.shape === 'l-shape');
+    expect(missing(table)).toBe(false);
+    expect(missing([{...main,layer:'A-WALL'}, ...vectors.slice(1)])).toBe(false);
+    const acrossWall = detectFurniture({...input, walls:[{a:toPage(-1,0.4), b:toPage(3,0.4), t:pt(0.1)}]});
+    expect(acrossWall.pieces.some(p => p.kind === 'desk' && p.shape === 'l-shape')).toBe(false);
+    const claimed = detectFurniture({...input, claimedVectorIds:[wing.id+':s0']});
+    expect(claimed.pieces.some(p => p.kind === 'desk' && p.shape === 'l-shape')).toBe(false);
+  });
+  it('keeps coincident walls, rejects disjoint or overlapping panels and removes only ink on the verified worktop', () => {
+    const top = rect(O, 0, 0, 1.8, 0.8, 'TABLE');
+    const wing = rect(O, 0, -0.83, 0.5, 0.83, 'TABLE');
+    const inside = rect(O, 0.1, -0.7, 0.3, 0.23, 'TABLE');
+    const wall = {...wing, id: 'wall', layer: 'A-WALL'};
+    const outside = rect(O, 0.8, -0.7, 0.3, 0.23, 'TABLE');
+    expect(withoutDeskLinework([top,wing,inside,wall,outside],SCALE/1000)).toEqual([wall,outside]);
+    for (const other of [rect(O,0,-0.9,0.5,0.83,'TABLE'), rect(O,0,0,0.5,0.7,'TABLE'), wall, {...wing, dashes:[1,2]}]) {
+      expect([...pairedCornerPanels([top,other],SCALE/1000)]).toHaveLength(0);
+    }
+  });
+  it.each([1, -1])('recovers the full worktop of a labelled corner desk with handedness %s', (hand) => {
+    const commands = [[0, 0], [1.8, 0], [1.8, 0.6], [0.63, 0.6], [0.6, 0.63], [0.6, 1.55], [0, 1.55]].map(([x,y], i) => ({
+      op: i === 0 ? 'M' : 'L', x: O.x + pt(x * hand), y: O.y + pt(y),
+    }));
+    const top = vec([...commands, {op: 'Z'}], 'A-FURN-DESK');
+    const r = detectFurniture({ vectors: [top], scaleMmPerPt: SCALE });
+    expect(r.pieces).toHaveLength(1);
+    expect(r.pieces[0]).toMatchObject({kind:'desk', shape:'l-shape', customModel:true, vectorIds:[top.id], widthM:1.8, depthM:1.55});
+    expect(r.pieces[0].outline).toEqual(top.points);
+  });
+  it('joins six line entities into one corner worktop and ignores a door layer', () => {
+    const points = [[0,0],[1.8,0],[1.8,0.6],[0.6,0.6],[0.6,1.55],[0,1.55]]
+      .map(([x,y]) => ({x:O.x+pt(x),y:O.y+pt(y)}));
+    const draw = (layer: string) => points.map((a,i) => line(a,points[(i+1)%points.length],layer)).reverse();
+    const vectors = draw('A-FURN-DESK');
+    const r = detectFurniture({ vectors, scaleMmPerPt: SCALE });
+    expect(r.pieces).toHaveLength(1);
+    expect(r.pieces[0]).toMatchObject({kind:'desk',shape:'l-shape',customModel:true});
+    expect(new Set(r.pieces[0].vectorIds)).toEqual(new Set(vectors.map(v=>v.id)));
+    expect(detectFurniture({ vectors:draw('A-DOOR'), scaleMmPerPt: SCALE }).pieces).toHaveLength(0);
+  });
   it('splits chairs from the round table they are pulled up to', () => {
     const c = { x: O.x + pt(2), y: O.y + pt(2) };
     // the top is trimmed where a chair is drawn over it (one quarter missing)
