@@ -4,6 +4,7 @@
 // basin/tub/sink cutouts, WC cisterns, bed pillows, sofa cushions).
 // Pure Three.js — runs in both browser and Node/Vitest without WebGL/DOM.
 
+import { serviceReturn } from './service-return';
 import * as THREE from 'three';
 import { BACK, SIDE, depthAlong, edgeBands } from './stand-in-bands';
 
@@ -29,6 +30,7 @@ export type MaterialFinishPreset =
   | 'brushed-metal';
 
 export interface CustomModelRecipe {
+  kit?: import('./desk-kit').DeskKit;
   v: 1;
   kind: string;
   subtype?: string;
@@ -277,7 +279,7 @@ export function recipeSignature(r: CustomModelRecipe): string {
     .map((sp) => `${sp.role}${sp.dashed ? ':d' : ''}:${sp.outlineM.map(qPt).join(',')}`)
     .join('|');
   const facing = typeof r.facing === 'number' && Number.isFinite(r.facing) ? Math.round(r.facing * 1000) : 'none';
-  return `v${r.v}|${r.kind}|${r.subtype ?? ''}|${Math.round(r.heightM * 100)}|${r.tint ?? ''}|${r.accentTint ?? ''}|${r.tertiaryTint ?? ''}|${r.materialPreset ?? ''}|${r.glassDoors ? 'glass' : 'solid'}|${r.hideMonitors ? 'nomon' : 'mon'}|${r.pad ? 'pad' : 'body'}|${Math.round(r.angle * 1000)}|${facing}|${pts}|${subs}`;
+  return `v${r.v}|${JSON.stringify(r.kit ?? null)}|${r.kind}|${r.subtype ?? ''}|${Math.round(r.heightM * 100)}|${r.tint ?? ''}|${r.accentTint ?? ''}|${r.tertiaryTint ?? ''}|${r.materialPreset ?? ''}|${r.glassDoors ? 'glass' : 'solid'}|${r.hideMonitors ? 'nomon' : 'mon'}|${r.pad ? 'pad' : 'body'}|${Math.round(r.angle * 1000)}|${facing}|${pts}|${subs}`;
 }
 
 function addIf(group: THREE.Group, mesh: THREE.Mesh | null) {
@@ -1242,6 +1244,44 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     });
     const holder = new THREE.Group();
 
+    const chassis = new THREE.Group();
+    chassis.name = 'desk-chassis';
+    chassis.userData = { width: w, depth: d };
+    holder.add(chassis);
+    const family = recipe.kit?.family ?? 'U';
+    const accessory = (parent: THREE.Group, name: string, x: number, y: number, z: number, width: number, height: number, depth: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), mat);
+      mesh.name = name;
+      mesh.position.set(x,y,z);
+      parent.add(mesh);
+      return mesh;
+    };
+    // Origin at the back edge of one work surface. Local +Z points into the worktop.
+    const addServices = (parent: THREE.Group, x: number, z: number, angle: number, span: number, modesty = true) => {
+      const unit = new THREE.Group();
+      unit.position.set(x,0,z);
+      unit.rotation.y = angle;
+      parent.add(unit);
+      const dx = -Math.min(.32,span*.21);
+      accessory(unit,'flip-top-bezel',dx,.742,.134,.265,.004,.092,accentMat);
+      accessory(unit,'flip-top',dx,.745,.131,.25,.003,.074,trimMat);
+      accessory(unit,'cable-tray',0,.65,.135,span*.67,.058,.13,accentMat);
+      if (modesty) accessory(unit,'modesty',0,.535,.055,span-.2,.336,.018,pedMat);
+      if (recipe.kit?.power) {
+        accessory(unit,'power-module',dx,.77,.134,.25,.048,.076,accentMat);
+        for (const off of [-.076,0,.076]) accessory(unit,'socket',dx+off,.795,.134,.043,.003,.043,trimMat);
+      }
+    };
+
+    const addCastors = (unit: THREE.Group, width: number) => {
+      for (const x of [-1,1]) for (const z of [-1,1]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(.023,.023,.027,12),screenMat);
+        wheel.name = 'castor';
+        wheel.rotation.z = Math.PI/2;
+        wheel.position.set(x*(width/2-.042),.023,z*.19);
+        unit.add(wheel);
+      }
+    };
     const addMonitorAt = (mx: number, mz: number, rotY: number) => {
       if (recipe.hideMonitors) return;
       const mGroup = new THREE.Group();
@@ -1261,11 +1301,11 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
 
     const addPedestalAt = (px: number, pz: number, rotY = 0) => {
       const pGroup = new THREE.Group();
+      pGroup.name = "mobile-pedestal";
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.58, 0.5), pedMat);
       body.position.y = 0.32;
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.03, 0.46), accentMat);
-      plinth.position.y = 0.015;
-      pGroup.add(body, plinth);
+      pGroup.add(body);
+      addCastors(pGroup,.41);
       // 3 crisp drawer reveals & slim anodized aluminum pulls on the user-facing front (+Z)
       for (const gy of [0.22, 0.41, 0.54]) {
         const groove = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.008, 0.008), revealMat);
@@ -1279,35 +1319,62 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       holder.add(pGroup);
     };
 
-    /** Open architectural NARBUTAS NOVA U-loop powder-coated steel portal leg (front + back posts, top + floor rail). */
-    const addULoopLeg = (lx: number, zCenter: number, spanD: number, legH = deskH - 0.032) => {
-      const tube = 0.04;
-      const halfSpan = Math.max(0.22, spanD / 2 - tube / 2);
-      const legGroup = new THREE.Group();
-      const postGeo = new THREE.BoxGeometry(tube, legH - tube, tube);
-      const frontPost = new THREE.Mesh(postGeo, accentMat);
-      frontPost.position.set(0, tube / 2 + (legH - tube) / 2, halfSpan);
-      const backPost = new THREE.Mesh(postGeo, accentMat);
-      backPost.position.set(0, tube / 2 + (legH - tube) / 2, -halfSpan);
-      const railGeo = new THREE.BoxGeometry(tube, tube * 0.85, spanD);
-      const bottomRail = new THREE.Mesh(railGeo, accentMat);
-      bottomRail.position.set(0, tube * 0.425, 0);
-      const topRail = new THREE.Mesh(railGeo, accentMat);
-      topRail.position.set(0, legH - tube * 0.425, 0);
-      legGroup.add(frontPost, backPost, bottomRail, topRail);
-      legGroup.position.set(lx, 0, zCenter);
-      holder.add(legGroup);
+    function portal(span: number, height: number) {
+      const frame = new THREE.Group();
+      frame.name = 'frame-' + family;
+      const wood = family === 'Wood';
+      const spread = family === 'A' || wood ? Math.min(.13,span*.2) : 0;
+      accessory(frame,'crossbar',0,height-.02,0,.045,.04,span-spread*2,accentMat);
+      if (family === 'O') accessory(frame,'floor-rail',0,.016,0,.04,.032,span,accentMat);
+      for (const sign of [-1,1]) {
+        const length = Math.hypot(height-.03,spread);
+        const post = new THREE.Mesh(wood ? new THREE.CylinderGeometry(.038,.021,length,12) :
+          new THREE.BoxGeometry(.04,length,.04), wood ? oakMat : accentMat);
+        post.position.set(0,height/2,sign*(span/2-.024-spread/2));
+        post.rotation.x = -sign*Math.atan2(spread,height-.03);
+        frame.add(post);
+        accessory(frame,'glide',0,.008,sign*(span/2-.024),.038,.016,.038,accentMat);
+      }
+      return frame;
+    }
+    const addULoopLeg = (lx: number, zCenter: number, spanD: number, legH = deskH - .032) => {
+      const frame = portal(spanD,legH);
+      frame.position.set(lx,0,zCenter);
+      chassis.add(frame);
     };
+
+    const lowReturn = recipe.kit?.returnStyle !== 'flush';
+    // The local origin is the back centre of the long worktop. +Z points to the user.
+    function cabinetDesk(width: number, depth: number, topDepth: number, left: boolean) {
+      const desk = new THREE.Group();
+      const side = left ? -1 : 1;
+      const length = Math.min(1.382, depth-.09);
+      const cabinet = serviceReturn(length, left ? 1 : -1, pedMat);
+      cabinet.position.set(side*(width/2-.185),0,depth-length/2);
+      desk.add(cabinet);
+      accessory(desk,'main-desk',0,.726,topDepth/2,width,.028,topDepth,oakMat);
+      // Support the desktop above the cabinet without a second return slab.
+      accessory(desk,'cabinet-riser',side*(width/2-.18),.641,topDepth-.14,.145,.142,.12,accentMat);
+      const end = portal(topDepth-.06,.712);
+      end.position.set(-side*(width/2-.055),0,topDepth/2);
+      desk.add(end);
+      addServices(desk,0,0,0,width);
+      const panelHeight = screenH-deskH;
+      accessory(desk,'front-screen',0,deskH+panelHeight/2,.02,width-.05,panelHeight,.029,feltMat);
+      if (recipe.kit?.sidePanel || !recipe.kit)
+        accessory(desk,'side-screen',side*(width/2-.02),deskH+panelHeight/2,topDepth/2,.029,panelHeight,topDepth-.04,feltMat);
+      return desk;
+    }
 
     if (subtype === 'workstation-bay-single') {
       // NARBUTAS NOVA U single architectural office workstation bay
       const top = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.028, d - 0.02), oakMat);
       top.position.set(0, deskH - 0.014, 0);
-      const grommet = new THREE.Mesh(new THREE.BoxGeometry(Math.min(0.28, w * 0.2), 0.006, 0.07), trimMat);
-      grommet.position.set(0, deskH + 0.002, -d / 2 + 0.13);
       const cableBeam = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.065, 0.09), accentMat);
       cableBeam.position.set(0, deskH - 0.09, -d * 0.16);
-      holder.add(top, grommet, cableBeam);
+      chassis.add(top, cableBeam);
+      addServices(holder,0,-d/2,0,w);
+      if (recipe.kit?.sidePanel) accessory(holder,'side-screen',-w/2+.025,.91,0,.032,.34,d-.08,feltMat);
       // Twin open architectural U-loop steel portal legs
       addULoopLeg(-w / 2 + 0.055, 0, Math.max(0.48, d - 0.06));
       addULoopLeg(w / 2 - 0.055, 0, Math.max(0.48, d - 0.06));
@@ -1364,6 +1431,23 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
         Boolean(e1 && e2) &&
         (e1!.bIdx === e2!.aIdx || e2!.bIdx === e1!.aIdx) &&
         Math.abs(e1!.tx * e2!.tx + e1!.tz * e2!.tz) < 0.35;
+      if (lowReturn && sharesCorner && e1 && e2 && cadPts.length >= 5 && Math.min(e1.len,e2.len) >= 1.05) {
+        // The wider arm carries the desktop. Derive handedness from the CAD
+        // edges rather than the room rotation or the order of the vertices.
+        const corner = e1.bIdx === e2.aIdx ? e1.bIdx : e1.aIdx;
+        const armDepth = (e: typeof e1) => {
+          const tip = e.aIdx === corner ? e.bIdx : e.aIdx;
+          return cadEdges.find(other => other !== e && (other.aIdx === tip || other.bIdx === tip))?.len ?? .7;
+        };
+        const [main, wing] = armDepth(e1) >= armDepth(e2) ? [e1,e2] : [e2,e1];
+        const c = cadPts[corner]!;
+        const left = (c.x-main.midX)*main.inZ - (c.z-main.midZ)*main.inX < 0;
+        const desk = cabinetDesk(main.len,wing.len,THREE.MathUtils.clamp(armDepth(main),.45,.95),left);
+        desk.rotation.y = Math.atan2(main.inX,main.inZ);
+        desk.position.set(main.midX,0,main.midZ);
+        group.add(desk);
+        return group;
+      }
       const topExtruded =
         cadPts.length >= 5 && sharesCorner && e1!.len >= 1.05 && e2!.len >= 1.05
           ? safeExtrude(clean, recipe.centerM, deskH - 0.028, deskH, oakMat, false)
@@ -1371,7 +1455,9 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
 
       if (topExtruded && e1 && e2) {
         const exactGroup = new THREE.Group();
+        topExtruded.name = 'desk-with-return';
         exactGroup.add(topExtruded);
+        addServices(exactGroup,e1.midX,e1.midZ,Math.atan2(e1.inX,e1.inZ),e1.len);
 
         const screenPanelH = Math.max(0.32, screenH - deskH);
         const legH = deskH - 0.028;
@@ -1389,7 +1475,7 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
           const capMesh = new THREE.Mesh(new THREE.BoxGeometry(panelLen + 0.006, 0.016, 0.038), trimMat);
           capMesh.position.set(sx, deskH + screenPanelH - 0.01, sz);
           capMesh.rotation.y = rotY;
-          exactGroup.add(screenMesh, capMesh);
+          if (!recipe.kit || backEdge === e1 || recipe.kit.sidePanel) exactGroup.add(screenMesh, capMesh);
 
           // Recessed under-desk steel cable beam running parallel to each back wing
           const beamInset = 0.24;
@@ -1422,22 +1508,9 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
         );
 
         const addAlignedULoop = (ed: (typeof cadEdges)[number]) => {
-          const tube = 0.038;
-          const span = Math.max(0.36, ed.len - 0.06);
-          const rotY = Math.atan2(-ed.tz, ed.tx);
-          const inset = 0.06;
-          const uGroup = new THREE.Group();
-          const postGeo = new THREE.BoxGeometry(tube, legH - tube, tube);
-          const pA = new THREE.Mesh(postGeo, accentMat);
-          pA.position.set(-span / 2 + tube / 2, tube / 2 + (legH - tube) / 2, 0);
-          const pB = new THREE.Mesh(postGeo, accentMat);
-          pB.position.set(span / 2 - tube / 2, tube / 2 + (legH - tube) / 2, 0);
-          const railGeo = new THREE.BoxGeometry(span, tube * 0.85, tube);
-          const botRail = new THREE.Mesh(railGeo, accentMat);
-          botRail.position.set(0, tube * 0.425, 0);
-          const topRail = new THREE.Mesh(railGeo, accentMat);
-          topRail.position.set(0, legH - tube * 0.425, 0);
-          uGroup.add(pA, pB, botRail, topRail);
+          const uGroup = portal(Math.max(.36,ed.len-.06),legH);
+          const inset = .06;
+          const rotY = Math.atan2(ed.tx, ed.tz);
           uGroup.position.set(ed.midX + ed.inX * inset, 0, ed.midZ + ed.inZ * inset);
           uGroup.rotation.y = rotY;
           exactGroup.add(uGroup);
@@ -1451,12 +1524,12 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
         const pedEdge = [...armEndEdges].sort((u, v) => u.len - v.len)[0];
         if (pedEdge && pedEdge.len >= 0.5) {
           const pGroup = new THREE.Group();
+          pGroup.name = 'mobile-pedestal';
           const pedW = Math.min(0.41, pedEdge.len - 0.14);
           const body = new THREE.Mesh(new THREE.BoxGeometry(pedW, 0.58, 0.48), pedMat);
           body.position.y = 0.32;
-          const plinth = new THREE.Mesh(new THREE.BoxGeometry(pedW - 0.03, 0.03, 0.44), accentMat);
-          plinth.position.y = 0.015;
-          pGroup.add(body, plinth);
+          pGroup.add(body);
+          addCastors(pGroup,pedW);
           for (const gy of [0.22, 0.41, 0.54]) {
             const groove = new THREE.Mesh(new THREE.BoxGeometry(pedW - 0.02, 0.008, 0.008), revealMat);
             groove.position.set(0, gy, 0.242);
@@ -1467,6 +1540,14 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
           pGroup.position.set(pedEdge.midX + pedEdge.inX * 0.32, 0, pedEdge.midZ + pedEdge.inZ * 0.32);
           pGroup.rotation.y = Math.atan2(pedEdge.inX, pedEdge.inZ);
           exactGroup.add(pGroup);
+          if (recipe.kit?.service && e2.len >= 1.5) {
+            const service = new THREE.Group();
+            service.position.set(pedEdge.midX + pedEdge.inX*.81,0,pedEdge.midZ + pedEdge.inZ*.81);
+            service.rotation.y = pGroup.rotation.y;
+            accessory(service,'service-unit',0,.318,0,pedW,.636,.39,pedMat);
+            accessory(service,'service-shelf',0,.46,0,pedW+.012,.02,.395,accentMat);
+            exactGroup.add(service);
+          }
         }
 
         group.add(exactGroup);
@@ -1475,28 +1556,39 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
 
       // Fallback rectangular-footprint L-workstation (e.g. Library placement without 6-vertex CAD polygon)
       const mainD = Math.min(0.76, Math.max(0.58, d * 0.48));
+      if (lowReturn) {
+        const desk = cabinetDesk(w,d,mainD,!!recipe.kit?.left);
+        desk.position.z = -d/2;
+        holder.add(desk);
+        holder.rotation.y = facing !== null ? Math.PI/2-facing : -recipe.angle;
+        group.add(holder);
+        return group;
+      }
       const retW = Math.min(0.68, Math.max(0.52, w * 0.42));
-      const retLen = Math.max(0.52, d - mainD);
+      const retLen = Math.max(0.12, d - mainD);
       const mainTop = new THREE.Mesh(new THREE.BoxGeometry(w - 0.02, 0.028, mainD), oakMat);
       mainTop.position.set(0, deskH - 0.014, -d / 2 + mainD / 2);
       const retTop = new THREE.Mesh(new THREE.BoxGeometry(retW, 0.028, retLen), oakMat);
       retTop.position.set(w / 2 - retW / 2, deskH - 0.014, d / 2 - retLen / 2);
       const cableBeam = new THREE.Mesh(new THREE.BoxGeometry(w - 0.16, 0.06, 0.08), accentMat);
       cableBeam.position.set(0, deskH - 0.085, -d / 2 + mainD * 0.36);
-      const grommet = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.006, 0.065), trimMat);
-      grommet.position.set(-w * 0.14, deskH + 0.002, -d / 2 + 0.14);
-      holder.add(mainTop, retTop, cableBeam, grommet);
+      retTop.name = 'side-return';
+      chassis.add(mainTop, retTop, cableBeam);
+      addServices(holder,0,-d/2,0,w);
+      addPedestalAt(-w/2+.31,-d/2+mainD*.55);
+      if (recipe.kit?.left) holder.scale.x = -1;
 
       addULoopLeg(-w / 2 + 0.055, -d / 2 + mainD / 2, Math.max(0.46, mainD - 0.06));
       addULoopLeg(w / 2 - 0.055, -d / 2 + mainD / 2, Math.max(0.46, mainD - 0.06));
 
       const credH = deskH - 0.032;
-      const credD = Math.max(0.42, retLen - 0.04);
-      const credW = Math.max(0.42, retW - 0.04);
+      const credD = Math.max(0.1, retLen - 0.04);
+      const credW = Math.max(0.1, retW - 0.04);
       const credBody = new THREE.Mesh(new THREE.BoxGeometry(credW, credH - 0.04, credD), pedMat);
       credBody.position.set(w / 2 - retW / 2, 0.04 + (credH - 0.04) / 2, d / 2 - retLen / 2);
       const credPlinth = new THREE.Mesh(new THREE.BoxGeometry(credW - 0.04, 0.04, credD - 0.04), accentMat);
       credPlinth.position.set(w / 2 - retW / 2, 0.02, d / 2 - retLen / 2);
+      credBody.name = 'side-unit';
       holder.add(credBody, credPlinth);
       for (const gy of [0.22, 0.42, 0.58]) {
         const groove = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, credD - 0.06), revealMat);
@@ -1515,7 +1607,8 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       sideScreen.position.set(w / 2 - 0.02, deskH + screenPanelH / 2 - 0.02, 0);
       const sideCap = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.016, d - 0.035), trimMat);
       sideCap.position.set(w / 2 - 0.02, deskH + screenPanelH - 0.015, 0);
-      holder.add(backScreen, backCap, sideScreen, sideCap);
+      holder.add(backScreen, backCap);
+      if (recipe.kit?.sidePanel) holder.add(sideScreen,sideCap);
 
       addMonitorAt(-w * 0.14, -d / 2 + 0.24, 0);
     } else if (subtype === 'training-table') {
@@ -1681,16 +1774,19 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
       // Variants: standard PET spine, glass divider spine, integrated side credenza, dual sit-stand, call-center privacy wings
       const isLinear = subtype === 'workstation-linear';
       const isGlass = subtype === 'workstation-glass';
-      const isCredenza = subtype === 'workstation-credenza';
+      const wantsSides = recipe.kit?.returns || recipe.kit?.service || subtype === 'workstation-credenza';
+      const isCredenza = wantsSides && d < 2.3 && w >= 2.1;
       const isSitStand = subtype === 'workstation-sitstand';
       const isCallCenter = subtype === 'workstation-callcenter';
       const credW = isCredenza ? 0.52 : 0;
       const deskSpanW = Math.max(1.35, w - credW);
       const deskOffsetX = isCredenza ? -credW / 2 : 0;
       const rows = isLinear ? 1 : d >= 1.18 ? 2 : 1;
-      const cols = Math.max(1, Math.min(6, Math.round(deskSpanW / 1.4)));
+      const cols = Math.max(1, Math.min(6, Math.round(deskSpanW / 1.45)));
       const bayW = deskSpanW / cols;
-      const bayD = rows === 2 ? (d - 0.06) / 2 : d;
+      const returns = wantsSides && rows === 2 && d >= 2.3 && bayW >= 1.15;
+      const benchDepth = returns ? 1.56 : d;
+      const bayD = rows === 2 ? (benchDepth - 0.06) / 2 : d;
 
       if (rows === 2) {
         if (isGlass) {
@@ -1760,37 +1856,68 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
         // Shared architectural NARBUTAS NOVA U-loop steel portal legs + central under-desk cable spine
         const cableBeam = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.14, 0.075, rows === 2 ? 0.16 : 0.09), accentMat);
         cableBeam.position.set(deskOffsetX, deskH - 0.095, rows === 2 ? 0 : -d * 0.15);
-        holder.add(cableBeam);
+        chassis.add(cableBeam);
         for (let i = 0; i <= cols; i++) {
+          if (returns && lowReturn && i > 0 && i < cols && i % 2 === 1) continue;
           const lx = deskOffsetX - deskSpanW / 2 + i * bayW;
           const insetX = i === 0 ? lx + 0.055 : i === cols ? lx - 0.055 : lx;
-          addULoopLeg(insetX, 0, Math.max(0.5, d - 0.08));
+          addULoopLeg(insetX, 0, Math.max(0.5, benchDepth - 0.08));
         }
       }
 
       // Integrated end credenza storage tower (Ottimo 4 Pax with Credenza / M&W Fixed Pedestal Bench)
       if (isCredenza) {
         const credX = deskSpanW / 2;
+        if (lowReturn) {
+          const cabinet = serviceReturn(d,-1,pedMat);
+          cabinet.position.x = credX;
+          holder.add(cabinet);
+        } else {
         const credBody = new THREE.Mesh(new THREE.BoxGeometry(credW - 0.02, deskH - 0.04, d - 0.04), stdMat('#eaecef', 0.52, 0.06));
         credBody.position.set(credX, (deskH - 0.04) / 2, 0);
         const credTop = new THREE.Mesh(new THREE.BoxGeometry(credW, 0.032, d - 0.02), oakMat);
         credTop.position.set(credX, deskH - 0.016, 0);
         const credPlinth = new THREE.Mesh(new THREE.BoxGeometry(credW - 0.04, 0.05, d - 0.08), accentMat);
         credPlinth.position.set(credX, 0.025, 0);
+        credBody.name = 'service-unit';
         holder.add(credBody, credTop, credPlinth);
+        for (const sign of [-1,1]) {
+          accessory(holder,'service-door',credX,.38,sign*(d/2-.018),credW-.04,.6,.018,pedMat);
+          accessory(holder,'service-pull',credX,.58,sign*(d/2-.007),.16,.018,.012,accentMat);
+        }
+        }
       }
 
       for (let r = 0; r < rows; r++) {
         const rz = rows === 2 ? (r === 0 ? -(bayD / 2 + 0.03) : bayD / 2 + 0.03) : 0;
         const topSlab = new THREE.Mesh(new THREE.BoxGeometry(deskSpanW - 0.02, 0.032, bayD - 0.02), oakMat);
         topSlab.position.set(deskOffsetX, deskH - 0.016, rz);
-        holder.add(topSlab);
+        chassis.add(topSlab);
         for (let c = 0; c < cols; c++) {
           const bx = deskOffsetX - deskSpanW / 2 + (c + 0.5) * bayW;
           const mZ = rows === 2 ? (r === 0 ? -0.24 : 0.24) : -d / 2 + 0.24;
           const rotY = rows === 2 ? (r === 0 ? Math.PI : 0) : 0;
+          addServices(holder,bx,rows === 2 ? (r === 0 ? -.03 : .03) : -d/2,rotY,bayW,rows === 1);
+          if (recipe.kit?.sidePanel && rows === 2 && !isCallCenter)
+            accessory(holder,'side-screen',bx-bayW/2+.025,.91,rz,.032,.34,bayD-.06,feltMat);
+          if (returns && lowReturn) {
+            const side = c % 2 === 0 && c+1 < cols ? 1 : -1;
+            const inset = cols === 1 || (c === cols-1 && c%2 === 0) ? .275 : .182;
+            const length = Math.min(1.382,d/2-.09);
+            const cabinet = serviceReturn(length,side === 1 ? -1 : 1,pedMat);
+            cabinet.position.set(bx + side*(bayW/2-inset),0,(r===0?-1:1)*(d/2-length/2));
+            holder.add(cabinet);
+            accessory(holder,'cabinet-riser',cabinet.position.x,.639,rz,.14,.138,.12,accentMat);
+          } else if (returns) {
+            const length = (d-benchDepth)/2;
+            const x = bx-bayW/2+.295;
+            const z = (r === 0 ? -1 : 1)*(benchDepth/2+length/2);
+            accessory(holder,'side-return',x,deskH-.016,z,.56,.032,length-.008,oakMat);
+            accessory(holder,'side-unit',x,.357,z,.52,.69,length-.045,pedMat);
+            accessory(holder,'side-pull',x+.264,.55,z,.01,.018,.16,accentMat);
+          }
           addMonitorAt(bx, mZ, rotY);
-          if (!isSitStand) addPedestalAt(bx + bayW * 0.28, rz, rotY);
+          if (!(returns && lowReturn) && !isSitStand && bayW > .92 && bayD >= .53) addPedestalAt(bx + bayW/2-.31, rz, rotY);
         }
       }
     }

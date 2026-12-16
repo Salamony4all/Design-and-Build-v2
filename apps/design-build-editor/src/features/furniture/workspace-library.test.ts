@@ -120,6 +120,12 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
     expect(single?.subtype).toBe('workstation-bay-single');
     expect(single?.hideMonitors).toBe(true);
 
+    const screenOnly = resolveModernWorkstationSpec(
+      { id: 'd1', kind: 'desk', shape: 'rectangular', widthM: 1.5, depthM: 0.78, centerM: { x: 1, y: 1 } },
+      [], { id: 'test', description: 'Workstation', qty: 1, finishes: [{ role: 'Acoustic screen', name: 'Plum', hex: '#813366' }] },
+    );
+    expect(screenOnly).toMatchObject({ tint: '#d4b895', accentTint: '#363b42', tertiaryTint: '#813366' });
+
     // Square L-shaped cubicle -> workstation-l-modern
     const corner = resolveModernWorkstationSpec(
       { id: 'd2', kind: 'desk', subtype: 'workstation', shape: 'rectangular', widthM: 1.55, depthM: 1.5, heightM: 0.75, room: 'office', centerM: { x: 5.0, y: 5.0 } },
@@ -208,6 +214,10 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
     const shallow = { kind: 'desk', subtype:'workstation', shape:'rect', widthM:1.5, depthM:0.3, angle:0 };
     expect(resolveCustomGlbForPiece(shallow, undefined, customPool)).toBeNull();
     const standard = {...shallow, depthM:0.8};
+    const nova = customPool[0]!;
+    expect(resolveCustomGlbForPiece({ ...standard, widthM: 2.85, depthM: 1.56 },
+      { id: 'other', description: 'Desk', brand: 'Narbutas', model: 'NOVA U', qty: 1 },
+      [{ ...nova, id: 'wrong', name: 'NOVA UNO' }, nova])?.id).toBe(nova.id);
     const brandProduct = {id:'ve-id',brand:'Other brand',description:'Workstation',qty:1,
       modelGlbUrl:'https://manufacturer.example/models/exact.glb'};
     expect(resolveCustomGlbForPiece(standard, brandProduct, customPool)).toBeNull();

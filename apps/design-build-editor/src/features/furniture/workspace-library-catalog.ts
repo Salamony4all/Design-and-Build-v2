@@ -1,3 +1,6 @@
+import { publishedModelUrl } from './published-models';
+import { meetingLibrary } from './meeting-tables';
+import { deskKit, novaParts } from './desk-kit';
 // features/furniture/workspace-library-catalog.ts
 // Pure, framework-free catalog of curated commercial Workspace 3D Models covering
 // Meeting Rooms, Workstations, Acoustic Cubicles & Pods, and Support & Storage.
@@ -108,6 +111,52 @@ export interface WorkspaceLibraryItem {
 }
 
 export const WORKSPACE_MODEL_LIBRARY: readonly WorkspaceLibraryItem[] = [
+  ...(process.env.NODE_ENV === 'development' ? meetingLibrary : []),
+  ...(['A','U','O','Wood'] as const).flatMap(family =>
+    [[1.4,.7], [1.6,.8], [1.6,1.64], [3.2,1.64], [4.8,1.64], [1.6,1.6], [3.2,2.8]].map(([w,d], i): WorkspaceLibraryItem => {
+      const corner = i === 5;
+      const label = 'NOVA ' + family + (corner ? ' desk + low cabinet return' : i === 6 ? ' bench with side returns and low cabinets' : ' bench') + ' ' + Math.round(w*1000) + ' × ' + Math.round(d*1000);
+      return {
+        id: 'nova-set-' + family + '-' + i, name: label, shortLabel: label,
+        brand: 'NARBUTAS', category: 'workstations', kind: 'desk',
+        subtype: corner ? 'workstation-l-modern' : d < 1 ? 'workstation-bay-single' : 'workstation',
+        dimensionsM: [w,1.12,d], procedural: { shape: corner ? 'l-shape' : 'rect', tint: '#c6a478', accentTint: '#363b42', tertiaryTint: '#a69f93' },
+        summary: corner || i === 6 ? 'Low DQF 141 storage returns. Select the set to switch to flush returns.' :
+          'Generated set with flip tops, modesty, acoustic panels and mobile storage. NOVA A base when dimensions match.',
+        tags: ['bench','workstation','nova',family,corner ? 'return' : 'panel'],
+      };
+    })),
+  ...(process.env.NODE_ENV === 'development' ? novaParts.map(([code,w,d,description]): WorkspaceLibraryItem => {
+    const component = /^DN[CDE]/.test(code);
+    const corner = /^DN[LR]/.test(code);
+    return {
+      id: 'nova-' + code, name: 'NOVA A ' + code + ' ' + description, shortLabel: code + ' · ' + w + '×' + d,
+      brand: 'NARBUTAS', category: 'narbutas', kind: 'desk',
+      subtype: corner ? 'workstation-l-modern' : d < 1100 ? (w > 2200 ? 'workstation-linear' : 'workstation-bay-single') : 'workstation',
+      dimensionsM: [w/1000,component ? .74 : 1.12,d/1000],
+      ...(component ? { directGlbUrl: publishedModelUrl(code) } : {}),
+      procedural: { shape: corner ? 'l-shape' : 'rect', tint: '#c6a478', accentTint: '#363b42', tertiaryTint: '#a69f93' },
+      summary: component ? description : description + ' · assembled set with generated accessories',
+      tags: ['narbutas','nova',code,description],
+    };
+  }) : []),
+  ...['left','right'].map((side): WorkspaceLibraryItem => ({
+    id: 'nova-service-' + side, name: 'NOVA A ' + side + ' low cabinet return with power and side panel',
+    shortLabel: 'Return · ' + side, category: 'workstations', brand: 'NARBUTAS',
+    kind: 'desk', subtype: 'workstation-l-modern', dimensionsM: [1.8,1.12,1.6],
+    summary: 'Low service cabinet, modesty, powered flip top and desk screens.',
+    procedural: { shape: 'l-shape', tint: '#c6a478', accentTint: '#363b42', tertiaryTint: '#a69f93' },
+    tags: ['nova','return','side unit','power',side],
+  })),
+  ...(process.env.NODE_ENV === 'development' ? ([
+    ['Desk-1600',1.6,.74,.8], ['Desk-1800',1.8,.742,.8], ['Corner',1.6,.742,1.601],
+    ['Bench-4',2.8,1.038,1.636], ['Return-and-screen',1.315,.74,.725],
+  ] as const).map(([name,w,h,d]): WorkspaceLibraryItem => ({
+    id: 'skp-nova-' + name, name: 'SketchUp NOVA ' + name, shortLabel: name,
+    category: 'narbutas', kind: 'desk', subtype: 'desk', dimensionsM: [w,h,d],
+    directGlbUrl: publishedModelUrl('SketchUp-' + name), summary: 'SketchUp reference model, original materials.',
+    tags: ['nova','sketchup','reference',name],
+  })) : []),
   // ── NARBUTAS Signature Collection (Preloaded Workstations, Chairs, Lounges & Pods) ──
   {
     id: 'nb-nova-u-4pax',
@@ -158,11 +207,8 @@ export const WORKSPACE_MODEL_LIBRARY: readonly WorkspaceLibraryItem[] = [
     category: 'narbutas',
     brand: 'NARBUTAS',
     kind: 'desk',
-    subtype: 'workstation',
-    dimensionsM: [1.6, 0.75, 0.8],
-    seats: 1,
-    commercialSlug: 'workstation-bay-oak',
-    summary: 'NARBUTAS NOVA Wood solid ash-leg architectural office desk (preloaded PBR GLB).',
+    subtype: 'workstation-bay-single', dimensionsM: [1.6, 1.12, 0.8], seats: 1, procedural: { shape: 'rect' },
+    summary: 'NARBUTAS NOVA Wood solid ash-leg architectural office desk (generated set).',
     tags: ['narbutas', 'nova-wood', 'desk', 'workstation', 'oak'],
   },
   {
@@ -715,32 +761,6 @@ export const WORKSPACE_MODEL_LIBRARY: readonly WorkspaceLibraryItem[] = [
     summary: '3-sided high-privacy PET acoustic felt cubicle with oak worktop, monitor & pedestal (M&W T8 Independent Space).',
     procedural: { shape: 'rect', tint: '#cca77e', accentTint: '#323842', tertiaryTint: '#85909d', materialPreset: 'wood' },
     tags: ['cubicle', 'privacy', 'single', 'acoustic', 'mw'],
-  },
-  {
-    id: 'ws-cubicle-l-oak',
-    name: 'L-Shaped Corner Cubicle (Oak)',
-    shortLabel: 'L-Cubicle Oak',
-    category: 'cubicles',
-    kind: 'desk',
-    subtype: 'l-desk',
-    dimensionsM: [1.65, 0.76, 1.6],
-    seats: 1,
-    commercialSlug: 'l-desk-corner-oak',
-    summary: 'Modular corner L-shaped oak cubicle desk for open-plan bays.',
-    tags: ['cubicle', 'l-desk', 'corner', 'oak'],
-  },
-  {
-    id: 'ws-cubicle-l-dark',
-    name: 'L-Shaped Corner Cubicle (Charcoal)',
-    shortLabel: 'L-Cubicle Dark',
-    category: 'cubicles',
-    kind: 'desk',
-    subtype: 'l-desk',
-    dimensionsM: [1.65, 0.76, 1.6],
-    seats: 1,
-    commercialSlug: 'l-desk-corner-black',
-    summary: 'Corner L-shaped workstation desk in charcoal & brushed steel.',
-    tags: ['cubicle', 'l-desk', 'corner', 'dark'],
   },
   {
     id: 'ws-phone-booth',
@@ -1542,6 +1562,7 @@ export function buildWorkspaceLibraryRecipe(item: WorkspaceLibraryItem): CustomM
     v: 1,
     kind: item.kind,
     subtype: item.subtype,
+    ...(item.kind === "desk" ? { kit: deskKit(item.name) } : {}),
     shape: item.procedural?.shape ?? 'rect',
     widthM: w,
     depthM: d,
@@ -1640,7 +1661,7 @@ export function resolveModernWorkstationSpec(
 ): ModernWorkstationSpec | null {
   if (piece.kind === 'joinery' || (piece.subtype && ARCH_LOCK_SUBTYPES.has(piece.subtype))) return null;
   const sub = (product?.subtype || piece.subtype || '').toLowerCase().trim();
-  const shape = (product?.shape || piece.shape || '').toLowerCase().trim();
+  const shape = (piece.shape === 'l-shape' ? piece.shape : product?.shape || piece.shape || '').toLowerCase().trim();
   if (shape === 'curved' || shape === 'round') return null;
 
   const isDeskLike =
@@ -1655,9 +1676,13 @@ export function resolveModernWorkstationSpec(
   }
 
   const hay = `${product?.brand ?? ''} ${product?.model ?? ''} ${product?.description ?? ''} ${piece.label ?? ''} ${piece.room ?? ''}`.toLowerCase();
-  if (/\b(executive|director|ceo|president|chairman|boardroom)\b/.test(hay) && !/\b(workstation|benching|cubicle|open\s*office|nova\s*u|zedo)\b/.test(hay)) {
+  const returnDesk = shape === 'l-shape' || sub === 'l-desk' || piece.subtype === 'l-desk' ||
+    /\b(side return|desk with return|l[- ]shaped desk|dn[lr]\d\w{2}-a)\b/.test(hay);
+  const bench = /\b(bench|back[- ]to[- ]back|2[- ](?:desk|pax)|d2s\w{3}-a|dns16\w-a)\b/.test(hay);
+  if (!returnDesk && /\b(executive|director|ceo|president|chairman|boardroom)\b/.test(hay) && !/\b(workstation|benching|cubicle|open\s*office|nova\s*u|zedo)\b/.test(hay)) {
     return null;
   }
+
 
   const longLen = Math.max(piece.widthM, piece.depthM);
   const shortLen = Math.min(piece.widthM, piece.depthM);
@@ -1670,18 +1695,30 @@ export function resolveModernWorkstationSpec(
     return distM <= longLen * 0.65 + 0.25;
   });
 
-  const primaryHex = product?.finishes?.[0]?.hex || '#d4b895';
-  const accentHex = product?.finishes?.[1]?.hex || '#eef1f4';
-  const tertiaryHex = product?.finishes?.[2]?.hex || '#7d8b99';
+  // A screen-only schedule must never recolour a desktop.
+  const slots = product?.finishes ?? [];
+  const top = slots.find(f => /top|surface|veneer/i.test(f.role));
+  const frame = slots.find(f => /base|frame|legs|structure/i.test(f.role));
+  const screen = slots.find(f => /screen|divider|acoustic|felt|partition/i.test(f.role));
+  const named = top || frame || screen;
+  const primaryHex = (named ? top : slots[0])?.hex || '#d4b895';
+  const frameHex = (named ? frame : slots[1])?.hex;
+  const screenHex = (named ? screen : slots[2])?.hex;
+  const accentHex = frameHex || '#363b42';
+  const tertiaryHex = screenHex || '#a69f93';
   const materialPreset = inferWorkstationMaterialPreset(product) ?? 'wood';
 
-  if (longLen > 2.2 && shortLen >= 0.55 && shortLen <= 2.45) {
+  if ((bench || sub === 'workstation') && deskKit(hay).returns && longLen >= 2.4 && shortLen >= 2.3 && shape !== 'l-shape') {
+    return { subtype: 'workstation', tint: primaryHex, accentTint: accentHex, tertiaryTint: tertiaryHex,
+      materialPreset, heightM: 1.12, hideMonitors: hasNearbyMonitor };
+  }
+  if (!returnDesk && longLen > 2.2 && shortLen >= 0.55 && shortLen <= 2.45) {
     if (/\b(glass|zedo)\b/.test(hay)) {
       return {
         subtype: 'workstation-glass',
-        tint: product?.finishes?.[0]?.hex || '#cfa97e',
+        tint: primaryHex,
         accentTint: accentHex,
-        tertiaryTint: product?.finishes?.[2]?.hex || '#b8d7e4',
+        tertiaryTint: screenHex || '#b8d7e4',
         materialPreset,
         heightM: 1.24,
         hideMonitors: hasNearbyMonitor,
@@ -1691,7 +1728,7 @@ export function resolveModernWorkstationSpec(
       return {
         subtype: 'workstation-sitstand',
         tint: primaryHex,
-        accentTint: product?.finishes?.[1]?.hex || '#363b42',
+        accentTint: accentHex,
         tertiaryTint: tertiaryHex,
         materialPreset,
         heightM: 1.24,
@@ -1731,11 +1768,9 @@ export function resolveModernWorkstationSpec(
     };
   }
 
-  const isCornerCubicle =
-    shape === 'l-shape' ||
-    sub === 'l-desk' ||
-    (longLen >= 1.35 && longLen <= 2.15 && shortLen >= 1.25 && shortLen <= 2.15);
-  if (isCornerCubicle) {
+  const isReturnDesk = returnDesk ||
+    (!bench && longLen >= 1.35 && longLen <= 2.15 && shortLen >= 1.25 && shortLen <= 2.15);
+  if (isReturnDesk) {
     return {
       subtype: 'workstation-l-modern',
       tint: primaryHex,
@@ -1747,6 +1782,10 @@ export function resolveModernWorkstationSpec(
     };
   }
 
+  if (shortLen >= 1.18 && bench) {
+    return { subtype: 'workstation', tint: primaryHex, accentTint: accentHex, tertiaryTint: tertiaryHex,
+      materialPreset, heightM: 1.12, hideMonitors: hasNearbyMonitor };
+  }
   if (
     longLen >= 1.0 &&
     longLen <= 2.25 &&
@@ -1835,6 +1874,8 @@ export function resolveCustomGlbForPiece(
   let bestScore = -Infinity;
 
   for (const item of pool) {
+    // The published pack uses shape, handedness and configuration-aware matchers.
+    if (item.tags.includes('pack:narbutas-v1')) continue;
     const itemSub = normalizeMatchToken(item.subtype);
     const itemCat = normalizeMatchToken(item.category);
     const itemBrand = normalizeMatchToken(item.brand);

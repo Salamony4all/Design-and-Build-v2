@@ -9,6 +9,7 @@ import {
   furnishProducts,
   joineryFits,
   matchWithBoqFlow,
+  manufacturerReference,
   netTotal,
   readMatch,
   unproxied,
@@ -210,6 +211,21 @@ describe('furnishing the model', () => {
     expect(furnishProducts(lines,matches,'https://editor.example')).toMatchObject([
       {id:ID, typeIds:['ft_3'], modelGlbUrl:url, brand:'Test brand'},
     ]);
+  });
+
+  it('links Narbutas families without claiming another brand', () => {
+    expect(manufacturerReference('Narbutas · NOVA U')).toContain('/nova-u-bench/');
+    expect(manufacturerReference('Other · NOVA U')).toBeUndefined();
+  });
+
+  it('uses selected product finishes and falls back to the BOQ schedule for invalid colours', () => {
+    const top = { role: 'Top', name: 'Oak', hex: '#C6A478', code: 'O1' };
+    const desk = row('a', 'furniture', 'Desk', { tagKeys: ['type:desk'], finishes: [top] });
+    for (const hex of ['#eeeeee', 'purple']) {
+      const m = readMatch('a', 'mid', { status: 'success', product: { model: 'Nova', finishes: [{ ...top, hex }] } })!;
+      expect(furnishProducts([desk], new Map([['a', m]]), '')[0]?.finishes)
+        .toEqual([{ ...top, hex: hex.startsWith('#') ? hex : top.hex }]);
+    }
   });
 
   it('puts each matched product on its line types, with a picture the app can read', () => {

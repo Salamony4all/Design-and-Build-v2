@@ -277,7 +277,7 @@ export async function fetchCustomGlbModels(): Promise<WorkspaceLibraryItem[]> {
   inflightFetch = (async () => {
     try {
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/custom_glb_models?select=id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url,catalog_product_id&order=created_at.desc&limit=200`,
+        `${SUPABASE_URL}/rest/v1/custom_glb_models?select=id,slug,name,short_label,brand,category,kind,subtype,width_m,height_m,depth_m,seats,summary,tags,glb_url,thumbnail_url,catalog_product_id&order=created_at.desc,slug.asc&limit=1000`,
         {
           headers: {
             apikey: SUPABASE_KEY,

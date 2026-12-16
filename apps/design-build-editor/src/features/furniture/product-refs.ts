@@ -1,17 +1,12 @@
 // features/furniture/product-refs.ts
-// The products from BOQ Flow that found a place in the model, each with the colour
-// its stand-ins wear. Kept apart from plan-furniture (no three.js) so the render path
-// can read it: a render names each product by that colour and shows its picture.
+// Product colours are lookup keys for the review legend only. Never use them as materials.
 
 export interface ProductColour {
   hex: string;
   name: string;
 }
 
-/**
- * Distinct colours with plain names, so a stand-in's colour tells which product it is.
- * None is close to the untinted stand-ins (off-white, green plants, black screens).
- */
+/** Cyclic identification keys, independent of physical finishes. */
 export const PRODUCT_COLOURS: readonly ProductColour[] = [
   { hex: '#c0504d', name: 'red' },
   { hex: '#3f7fbf', name: 'blue' },

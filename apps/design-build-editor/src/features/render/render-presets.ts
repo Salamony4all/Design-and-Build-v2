@@ -673,6 +673,8 @@ function describeDeskScreens(lines: string[], furniture?: PromptFurniture) {
   }
 }
 
+const furnitureFinishPolicy = 'Use scheduled finishes by component. For unspecified surfaces follow the product photo or existing natural materials. If absent, use oak tops, graphite frames, charcoal seating and warm grey fabric screens. Ignore identification colours.';
+
 function capturedScenePrompt(o: GeometryLockPromptOptions): string {
   const style = getRenderStyle(o.style);
   const lines = [
@@ -709,6 +711,7 @@ function capturedScenePrompt(o: GeometryLockPromptOptions): string {
   const finishes = (values?: readonly {role: string; name?: string; code?: string; hex?: string}[]) =>
     values?.length ? ' · ' + values.map(f => [f.role, f.name, f.code, f.hex].filter(Boolean).join(' ')).join(', ') : '';
   if (!style.materials) {
+    if (o.furniture?.products.length) lines.push(furnitureFinishPolicy);
     describeDeskScreens(lines, o.furniture);
     // Projected product counts include partially occluded pieces. Listing a
     // quantity can prompt the editor to add visible copies in empty aisles.
@@ -716,7 +719,7 @@ function capturedScenePrompt(o: GeometryLockPromptOptions): string {
       if (o.strict && !p.finishes?.length && !p.imageIndex) continue;
       const where = p.where && p.where.length <= 140 && !o.strict ? ' · ' + promptText(p.where, 140) : '';
       const colour = !p.finishes?.length && p.colour ? ' · ' + promptText(p.colour, 60) : '';
-      lines.push(`Surface only on visible ${promptText(p.label, 120)}${where}${colour}${finishes(p.finishes)}${reference(p.imageIndex)}. Keep hidden parts hidden.`);
+      lines.push(`Surface only on visible ${promptText(p.label, 120)}${where}${finishes(p.finishes)}${reference(p.imageIndex)}. Keep hidden parts hidden.`);
     }
     const arch = o.architectural;
     for (const p of [...(arch?.ceilings ?? []), ...(arch?.wallCladdings ?? []), ...(arch?.glazingExecutions ?? []), ...(arch?.wallArtworks ?? [])]) {
@@ -899,6 +902,7 @@ export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
     const coded = furniture.products.filter((p) => !p.photo);
     const plain = (furniture.plain ?? []).filter((k) => k.count > 0);
     lines.push('');
+    if (!style.materials && furniture.products.length) lines.push(furnitureFinishPolicy);
     lines.push('FURNITURE IN THE MODEL:');
     if (blocks > 0) {
       lines.push(
@@ -936,7 +940,7 @@ export function buildGeometryLockPrompt(o: GeometryLockPromptOptions): string {
         const where = p.where ? `, ${promptText(p.where, 240)}` : '';
         const label = promptText(p.label, 140);
         const finishNote = Array.isArray(p.finishes) && p.finishes.length
-          ? ` | Official finishes: ${p.finishes.map((f) => `${promptText(f.role, 24)} ${promptText(f.code || '', 24)} ${promptText(f.name, 40)} (${promptText(f.hex, 12)})`.replace(/\s+/g, ' ').trim()).join(', ')}`
+          ? ` | Scheduled finishes: ${p.finishes.map((f) => `${promptText(f.role, 24)} ${promptText(f.code || '', 24)} ${promptText(f.name, 40)} (${promptText(f.hex, 12)})`.replace(/\s+/g, ' ').trim()).join(', ')}`
           : '';
         if (p.photo) {
           const ref = p.imageIndex ? ` — more detail in image ${p.imageIndex}` : '';

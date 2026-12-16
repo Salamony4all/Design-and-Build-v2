@@ -8,6 +8,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Sparkles, Zap } from 'lucide-react';
 import {
   BUDGET_TIERS,
+  manufacturerReference,
   optionLabel,
   VE_CATEGORIES,
   type BrandsByTier,
@@ -28,6 +29,7 @@ export interface BoqFlowOptionResult {
   /** Products put on the model's pieces when the option is ticked. */
   placed: number;
   linkedModels?: number;
+  productReview?: import('../furniture/plan-furniture').FurnishResult['productReview'];
   /** Lines given BOQ Flow's closest alternative (its catalogue has none of the item in the option). */
   near?: number;
   /** Value Engineered: lines whose brand the line names, BOQ Flow's AI detected, BOQ Flow's category partner gave, or the user chose. */
@@ -284,6 +286,23 @@ export function BoqFlowCard({ anchorId, state, totals, currency, disabled, onMat
           {active.total - active.matched - active.declined > 0 ? ` · ${active.total - active.matched - active.declined} with nothing found` : ''}
         </p>
       ) : null}
+      {!busy && !!active?.productReview?.length && (
+        <details style={{ marginTop: 8, fontSize: 11, lineHeight: 1.5 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+            Review finishes · {active.productReview.filter(p => p.finishes.length).length}/{active.productReview.length} scheduled
+          </summary>
+          <p>Dots identify products. BOQ defaults are provisional. Check model dimensions and usage rights before linking a GLB via New Model.</p>
+          {active.productReview.map(p => (
+            <div key={p.id} style={{ borderTop: '1px solid #ccdcd2', paddingBlock: 6, overflowWrap: 'anywhere' }}>
+              <strong><span aria-hidden style={{ color: p.colour }}>● </span>{p.label}</strong>
+              <div>{p.finishes.join(' · ') || 'Provisional model materials'}</div>
+              {p.linked ? 'Linked model' : <>
+                Substitute · {manufacturerReference(p.label) && <><a href={manufacturerReference(p.label)} target="_blank" rel="noopener noreferrer">Narbutas reference</a> · </>}<a target="_blank" rel="noopener noreferrer" href={'https://3dwarehouse.sketchup.com/dynamicsearch?q=' + encodeURIComponent(p.label)}>Find on 3D Warehouse</a>
+              </>}
+            </div>
+          ))}
+        </details>
+      )}
       <div style={{ borderTop: '1px solid rgba(22,163,74,0.2)', marginTop: 10 }} />
       {BUDGET_TIERS.map((t) => (
         <div key={t.tier}>

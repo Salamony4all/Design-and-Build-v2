@@ -1,0 +1,232 @@
+[
+  {
+    "code": "CNM123",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      1.202,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CNM126",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      1.2,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CNM14B",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      1.402,
+      0.738,
+      1.4
+    ]
+  },
+  {
+    "code": "CNM16M",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      1.6,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CNM183",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      1.802,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CNM241",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      2.402,
+      0.7474,
+      1.2001
+    ]
+  },
+  {
+    "code": "CNM245",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      2.4,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CNM283",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      2.802,
+      0.7401,
+      1.2001
+    ]
+  },
+  {
+    "code": "CNM286",
+    "family": "NOVA Wood",
+    "shape": "rectangular",
+    "dimensions": [
+      2.8,
+      0.738,
+      1.2
+    ]
+  },
+  {
+    "code": "CPM120",
+    "family": "PLANA",
+    "shape": "round",
+    "dimensions": [
+      1.2,
+      0.75,
+      1.1966
+    ]
+  },
+  {
+    "code": "CPM240",
+    "family": "PLANA",
+    "shape": "rectangular",
+    "dimensions": [
+      2.4,
+      0.7515,
+      1.2
+    ]
+  },
+  {
+    "code": "CPM420",
+    "family": "PLANA",
+    "shape": "rectangular",
+    "dimensions": [
+      4.2,
+      0.7525,
+      1.2
+    ]
+  },
+  {
+    "code": "PLANA-SKP",
+    "family": "PLANA",
+    "shape": "rectangular",
+    "dimensions": [
+      4.2,
+      0.7525,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ200",
+    "family": "ARQUS",
+    "shape": "rectangular",
+    "dimensions": [
+      2.0,
+      0.7721,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ201",
+    "family": "ARQUS",
+    "shape": "shaped",
+    "dimensions": [
+      2.0,
+      0.7721,
+      1.292
+    ]
+  },
+  {
+    "code": "CAQ240",
+    "family": "ARQUS",
+    "shape": "rectangular",
+    "dimensions": [
+      2.4,
+      0.7721,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ241",
+    "family": "ARQUS",
+    "shape": "shaped",
+    "dimensions": [
+      2.4,
+      0.7721,
+      1.292
+    ]
+  },
+  {
+    "code": "CAQ280",
+    "family": "ARQUS",
+    "shape": "rectangular",
+    "dimensions": [
+      2.8,
+      0.7721,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ281",
+    "family": "ARQUS",
+    "shape": "shaped",
+    "dimensions": [
+      2.8,
+      0.7721,
+      1.292
+    ]
+  },
+  {
+    "code": "CAQ320",
+    "family": "ARQUS",
+    "shape": "rectangular",
+    "dimensions": [
+      3.2,
+      0.7721,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ321",
+    "family": "ARQUS",
+    "shape": "shaped",
+    "dimensions": [
+      3.2,
+      0.7721,
+      1.292
+    ]
+  },
+  {
+    "code": "CAQ420",
+    "family": "ARQUS",
+    "shape": "rectangular",
+    "dimensions": [
+      4.2,
+      0.7721,
+      1.2
+    ]
+  },
+  {
+    "code": "CAQ421",
+    "family": "ARQUS",
+    "shape": "shaped",
+    "dimensions": [
+      4.2,
+      0.7721,
+      1.292
+    ]
+  }
+]

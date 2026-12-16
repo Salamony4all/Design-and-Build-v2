@@ -4147,8 +4147,8 @@ export default function Home() {
         setBoqFlowState(state => {
           const stats = state.results[option];
           if (!stats) return state;
-          const placed = res.match.products.filter(p => p.placed > 0).length;
-          return { ...state, results: { ...state.results, [option]: { ...stats, placed, linkedModels: res.linkedModels } } };
+          const placed = res.productReview.length;
+          return { ...state, results: { ...state.results, [option]: { ...stats, placed, linkedModels: res.linkedModels, productReview: res.productReview } } };
         });
       }
       productsAppliedRef.current = items.length > 0;

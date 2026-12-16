@@ -1,3 +1,4 @@
+import { fitNovaBase } from './desk-kit';
 // features/furniture/workspace-library.ts
 // Browser runtime installer & Pascal AssetInput resolver for the expanded
 // Workspace 3D Models Library (`workspace-library-catalog.ts`).
@@ -111,6 +112,17 @@ export async function resolveWorkspaceLibraryAsset(
       rotation: [0, 0, 0],
       scale: item.scaleOverride ? [...item.scaleOverride] : [1, 1, 1],
     };
+    // A published set still needs its recipe for the cabinet / flush return switch.
+    const code = item.tags.find(t => t.startsWith('code:'))?.slice(5);
+    if (code && item.tags.includes('pack:narbutas-v1') && item.tags.includes('role:assembly')) {
+      const preset = WORKSPACE_LIBRARY_BY_ID.get(code.replace(/-flush$/, ''));
+      const geometrySpec = buildWorkspaceLibraryRecipe(preset ?? {
+        ...item, procedural: { shape: item.subtype === 'workstation-l-modern' ? 'l-shape' : 'rect',
+          tint: '#c6a478', accentTint: '#363b42', tertiaryTint: '#a69f93' },
+      });
+      if (geometrySpec.kit && code.endsWith('-flush')) geometrySpec.kit.returnStyle = 'flush';
+      return { asset, geometrySpec, catalogId: item.customModelId || item.id };
+    }
     return { asset, catalogId: item.customModelId || item.id };
   }
 
@@ -156,6 +168,7 @@ export async function resolveWorkspaceLibraryAsset(
     urlPromise = (async () => {
       const group = buildCustomFurnitureGroup(recipe);
       try {
+        await fitNovaBase(group, recipe);
         const glb = (await proceduralExporter.parseAsync(group, { binary: true })) as ArrayBuffer;
         return registerManagedGlbBlob(glb);
       } finally {

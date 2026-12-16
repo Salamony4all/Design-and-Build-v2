@@ -305,6 +305,14 @@ describe('furniture stand-ins and real products', () => {
     );
   });
 
+  it('keeps identification colours out of the captured scene finish instructions', () => {
+    const prompt = buildGeometryLockPrompt({
+      style: 'daylight', viewKind: 'cutaway', furnish: false, sceneLocked: true, withEdgeGuide: false, withPlan: false,
+      furniture: { standIns: 1, products: [{ label: 'Desk', colour: 'purple', kinds: ['desk'], count: 1 }] },
+    });
+    expect(prompt).not.toContain('purple');
+    expect(prompt).toContain('oak tops');
+  });
   it('turns stand-ins into the schedule\'s products, with their pictures', () => {
     const p = buildGeometryLockPrompt({
       style: 'daylight', viewKind: 'cutaway', furnish: false, withEdgeGuide: true, withPlan: false,

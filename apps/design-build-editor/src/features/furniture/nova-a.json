@@ -1,0 +1,638 @@
+[
+ [
+  "D2S160-A",
+  1600,
+  1240,
+  "2-desk bench"
+ ],
+ [
+  "D2S161-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "D2S162-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "D2S163-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "D2S164-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "D2S165-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for round cable ports on the R-H side"
+ ],
+ [
+  "D2S166-A",
+  1600,
+  1240,
+  "2-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "D2S167-A",
+  1600,
+  1240,
+  "2-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "D2S168-A",
+  1600,
+  1240,
+  "2-desk bench with round cut-outs for cable ports on L-H and R-H sides"
+ ],
+ [
+  "D4S320-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "D4S321-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "D4S322-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "D4S323-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for round cable ports on the R-H side"
+ ],
+ [
+  "D4S324-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "D4S325-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "D4S326-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "D4S327-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "D4S328-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for round cable ports on R-H side"
+ ],
+ [
+  "D4S329-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "D4S32A-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "D4S32B-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNA160-A",
+  1600,
+  800,
+  "Desk"
+ ],
+ [
+  "DNA161-A",
+  1600,
+  800,
+  "Desk with a cut-out for a rectangular grommet in the middle"
+ ],
+ [
+  "DNA162-A",
+  1600,
+  700,
+  "Desk"
+ ],
+ [
+  "DNA163-A",
+  1600,
+  700,
+  "Desk with a cut-out for a rectangular grommet in the middle"
+ ],
+ [
+  "DNA164-A",
+  1600,
+  600,
+  "Desk"
+ ],
+ [
+  "DNA165-A",
+  1600,
+  800,
+  "Desk with a scallop cut-out for wire management."
+ ],
+ [
+  "DNA166-A",
+  1600,
+  700,
+  "Desk with a scallop cut-out for wire management."
+ ],
+ [
+  "DNA16E-A",
+  1600,
+  600,
+  "Desk with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DNA16F-A",
+  1600,
+  600,
+  "Desk with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DNA16G-A",
+  1600,
+  600,
+  "Desk with a cut-out for a rectangular grommet in the middle"
+ ],
+ [
+  "DNA16H-A",
+  1600,
+  600,
+  "Desk with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DNA16J-A",
+  1600,
+  600,
+  "Desk with a cut-out for a round cable port on the R-H side"
+ ],
+ [
+  "DNA16K-A",
+  1600,
+  600,
+  "Desk with a cut-out for a round cable port in the middle"
+ ],
+ [
+  "DNA16L-A",
+  1600,
+  600,
+  "Desk with a scallop cut-out for wire management."
+ ],
+ [
+  "DNA16M-A",
+  1600,
+  700,
+  "Desk with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DNA16N-A",
+  1600,
+  700,
+  "Desk with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DNA16P-A",
+  1600,
+  700,
+  "Desk with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DNA16Q-A",
+  1600,
+  800,
+  "Desk with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNA16R-A",
+  1600,
+  700,
+  "Desk with a cut-out for a round cable port on the R-H side"
+ ],
+ [
+  "DNA16S-A",
+  1600,
+  700,
+  "Desk with a cut-out for a round cable port in the middle"
+ ],
+ [
+  "DNA16T-A",
+  1600,
+  800,
+  "Desk with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DNA16U-A",
+  1600,
+  800,
+  "Desk with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DNA16V-A",
+  1600,
+  800,
+  "Desk with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DNA16W-A",
+  1600,
+  700,
+  "Desk with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNA16X-A",
+  1600,
+  600,
+  "Desk with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNA16Y-A",
+  1600,
+  800,
+  "Desk with a cut-out for a round cable port on the R-H side"
+ ],
+ [
+  "DNA16Z-A",
+  1600,
+  800,
+  "Desk with a cut-out for a round cable port in the middle"
+ ],
+ [
+  "DNC080-A",
+  800,
+  600,
+  "Return table (edge w=600 mm)."
+ ],
+ [
+  "DND161-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a rectangular grommet in the middle"
+ ],
+ [
+  "DND166-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a scallop cut-out for wire management."
+ ],
+ [
+  "DND16A-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench."
+ ],
+ [
+  "DND16C-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DND16D-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DND16E-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DND16F-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a round cable port on the R-H side"
+ ],
+ [
+  "DND16G-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with a cut-out for a round cable port in the middle"
+ ],
+ [
+  "DND16U-A",
+  1641,
+  800,
+  "Supplementary unit for a single row 2-desk bench with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNE140-A",
+  1440,
+  700,
+  "End desk for desk benches"
+ ],
+ [
+  "DNE141-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DNE142-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DNE143-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a rectangular grommet in the middle"
+ ],
+ [
+  "DNE144-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DNE145-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a round cable port on the R-H side"
+ ],
+ [
+  "DNE146-A",
+  1440,
+  700,
+  "End desk for desk benches with a cut-out for a round cable port in the middle"
+ ],
+ [
+  "DNE147-A",
+  1440,
+  700,
+  "End desk for desk benches with a scallop cut-out for wire management."
+ ],
+ [
+  "DNE148-A",
+  1440,
+  700,
+  "End desk for desk benches with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNL160-A",
+  1600,
+  1200,
+  "Crescent desk (L-H)."
+ ],
+ [
+  "DNL161-A",
+  1600,
+  1200,
+  "Crescent desk (L-H) with a cut-out for a rectangular grommet on the L-H side"
+ ],
+ [
+  "DNL164-A",
+  1600,
+  1200,
+  "Crescent desk (L-H) with a cut-out for a round cable port on the L-H side"
+ ],
+ [
+  "DNR160-A",
+  1600,
+  1200,
+  "Crescent desk (R-H)."
+ ],
+ [
+  "DNR161-A",
+  1600,
+  1200,
+  "Crescent desk (R-H) with a cut-out for a rectangular grommet on the R-H side"
+ ],
+ [
+  "DNR164-A",
+  1600,
+  1200,
+  "Crescent desk (R-H) with a round cut-out for a cable port on the R-H side"
+ ],
+ [
+  "DNS162-A",
+  1600,
+  1640,
+  "2-desk bench"
+ ],
+ [
+  "DNS163-A",
+  1600,
+  1440,
+  "2-desk bench"
+ ],
+ [
+  "DNS164-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "DNS165-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "DNS166-A",
+  1600,
+  1640,
+  "2-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "DNS167-A",
+  1600,
+  1440,
+  "2-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "DNS16H-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "DNS16J-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "DNS16K-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "DNS16L-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for round cable ports on the R-H side"
+ ],
+ [
+  "DNS16M-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "DNS16N-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "DNS16P-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "DNS16R-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "DNS16S-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for round cable ports on the R-H side"
+ ],
+ [
+  "DNS16T-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "DNS16V-A",
+  1600,
+  1440,
+  "2-desk bench with cut-outs for round  cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNS16Z-A",
+  1600,
+  1640,
+  "2-desk bench with cut-outs for round cable ports on L-H and R-H sides"
+ ],
+ [
+  "DNS321-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "DNS322-A",
+  3200,
+  1640,
+  "4-desk bench"
+ ],
+ [
+  "DNS323-A",
+  3200,
+  1440,
+  "4-desk bench"
+ ],
+ [
+  "DNS324-A",
+  3200,
+  1640,
+  "4-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "DNS325-A",
+  3200,
+  1440,
+  "4-desk bench with cut-outs for rectangular grommets in the middle"
+ ],
+ [
+  "DNS326-A",
+  3200,
+  800,
+  "Single row 2-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "DNS327-A",
+  3200,
+  1640,
+  "4-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "DNS329-A",
+  3200,
+  1440,
+  "4-desk bench with scallop cut-outs for wire management."
+ ],
+ [
+  "DNS32A-A",
+  3200,
+  800,
+  "Single row 2-desk bench"
+ ],
+ [
+  "DNS32C-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for rectangular grommets on the L-H side"
+ ],
+ [
+  "DNS32D-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for rectangular grommets on the R-H side"
+ ],
+ [
+  "DNS32E-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for round cable ports on the L-H side"
+ ],
+ [
+  "DNS32F-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for round cable ports on the R-H side"
+ ],
+ [
+  "DNS32G-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for round cable ports in the middle"
+ ],
+ [
+  "DNS32U-A",
+  3200,
+  800,
+  "Single row 2-desk bench with cut-outs for round cable ports on L-H and R-H sides"
+ ]
+]

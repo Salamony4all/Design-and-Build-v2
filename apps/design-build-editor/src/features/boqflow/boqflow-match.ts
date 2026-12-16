@@ -15,6 +15,19 @@
 import type { StandaloneBoqRow } from '../boq/geometric-takeoff';
 import type { LineTrait } from '../project-export/brand-catalogue';
 
+/** Manufacturer reference pages for sourcing. These URLs are never treated as GLBs. */
+export function manufacturerReference(label: string): string | undefined {
+  if (!/\bnarbutas\b/i.test(label)) return;
+  const base = 'https://www.narbutas.com/products/';
+  const nova = /\bnova[ -]+([uo])\b/i.exec(label);
+  if (nova) return base + 'desks-tables/bench-desks/nova-' + nova[1].toLowerCase() + '-bench/';
+  if (/\bcombus\b/i.test(label)) return base + 'desks-tables/conference-walls/combus-shelving-system/';
+  if (/\bmodus\b/i.test(label)) return base + 'acoustic-solutions/acoustic-desk-screens/modus-screen/';
+  if (/\buni\b/i.test(label)) return base + 'storage/';
+  if (/\bmotion\b/i.test(label)) return base + 'desks-tables/';
+  return base;
+}
+
 export type BudgetTier = 'budgetary' | 'mid' | 'high';
 
 /** The three budgets and BOQ Flow's Value Engineered option. */
@@ -47,6 +60,7 @@ export interface BoqFlowProduct {
   currency?: string;
   priceSource?: string;
   productUrl?: string;
+  finishes?: StandaloneBoqRow["finishes"];
   modelGlbUrl?: string;
   modelGlbDimensionsM?: [number, number, number];
   category?: string;
@@ -206,7 +220,16 @@ export function readMatch(rowId: string, option: MatchOption, entry: unknown): B
   const picture = text(p.imageUrl, 2000) ? unproxied(text(p.imageUrl, 2000)!) : undefined;
   const productId = p.productId ?? p.product_id ?? p.id;
   const modelUrl = text(p.modelGlbUrl, 2000) || text(p.model_glb_url, 2000);
+  // Only a selected set of named material slots, never a list of available colours.
+  const finishes = Array.isArray(p.finishes) ? p.finishes.slice(0, 12).flatMap(f => {
+    const role = text(f?.role, 40);
+    const name = text(f?.name, 80);
+    const hex = text(f?.hex, 12);
+    return role && name && hex && /^#[0-9a-f]{6}$/i.test(hex)
+      ? [{ role, name, hex, code: text(f?.code, 40) || '' }] : [];
+  }) : [];
   const product: BoqFlowProduct = {
+    ...(finishes.length ? { finishes } : {}),
     ...(typeof productId === 'string' && UUID.test(productId) ? { productId } : {}),
     ...(text(p.brand) ? { brand: text(p.brand) } : {}),
     ...(text(p.manufacturer) ? { manufacturer: text(p.manufacturer) } : {}),
@@ -347,6 +370,7 @@ export interface FurnishProduct {
   brand?: string;
   model?: string;
   imageUrl?: string;
+  finishes?: StandaloneBoqRow["finishes"];
   modelGlbUrl?: string;
   modelGlbDimensionsM?: [number, number, number];
   /** The drawn furniture types the line counts: the product goes on exactly these pieces. */
@@ -364,6 +388,7 @@ export function furnishProducts(rows: readonly StandaloneBoqRow[], matches: Read
     if (!typeIds.length) continue;
     const p = m.product;
     const picture = pictureUrl(p, origin);
+    const finishes = p.finishes?.length ? p.finishes : row.finishes;
     out.push({
       // the brand database's id when there is one: the documents then fetch its picture by it
       id: p.productId && UUID.test(p.productId) ? p.productId : `boqflow-${row.id}`,
@@ -373,6 +398,7 @@ export function furnishProducts(rows: readonly StandaloneBoqRow[], matches: Read
       brand: row.division === 'joinery' ? p.brand || 'Custom Fabrication' : p.brand,
       model: cleanModel(p.model || p.name || ''),
       ...(picture ? { imageUrl: picture } : {}),
+      ...(finishes?.length ? { finishes } : {}),
       ...(p.modelGlbUrl ? { modelGlbUrl: p.modelGlbUrl } : {}),
       ...(p.modelGlbDimensionsM ? { modelGlbDimensionsM: p.modelGlbDimensionsM } : {}),
       typeIds,

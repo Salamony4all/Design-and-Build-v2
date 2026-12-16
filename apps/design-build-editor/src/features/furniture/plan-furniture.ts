@@ -1,3 +1,5 @@
+import { matchMeetingTable } from './meeting-tables';
+import { deskKit, fitNovaBase, hasReturn } from './desk-kit';
 // features/furniture/plan-furniture.ts
 // Furniture read from geometric drawing layers or normalized AI candidates becomes
 // Pascal items. Each piece is a simple stand-in built from its own traced footprint,
@@ -392,6 +394,7 @@ export function toCustomModelRecipe(
     subtype?: string;
     materialPreset?: MaterialFinishPreset;
     glassDoors?: boolean;
+    kit?: CustomModelRecipe["kit"];
     hideMonitors?: boolean;
   } = {},
 ): CustomModelRecipe {
@@ -424,6 +427,7 @@ export function toCustomModelRecipe(
     ...(opts.tertiaryTint ? { tertiaryTint: opts.tertiaryTint } : {}),
     ...(materialPreset ? { materialPreset } : {}),
     ...(opts.glassDoors ? { glassDoors: true } : {}),
+    ...(opts.kit ? { kit: opts.kit } : {}),
     ...(opts.hideMonitors ? { hideMonitors: true } : {}),
     ...(opts.pad ? { pad: true } : {}),
   };
@@ -439,6 +443,7 @@ export function buildPieceObject(p: PlanFurniturePiece, tint?: string, opts: { p
 
 const exporter = new GLTFExporter();
 // Stand-ins are kept as in-memory models (blob: URLs); identical ones are built once.
+const mountedNovaBases = new Map<string, string>();
 const assetBySignature = new Map<string, Promise<string>>();
 const ownBlobUrls = new Set<string>();
 
@@ -478,6 +483,26 @@ export function isManagedGlbBlob(url: string): boolean {
   return Boolean(url) && ownBlobUrls.has(url);
 }
 
+export async function swapDeskReturn(id: string) {
+  const node = scene().nodes[id];
+  const meta = node?.metadata as Record<string, unknown> | undefined;
+  const spec = meta?.geometrySpec as CustomModelRecipe | undefined;
+  if (!node || !spec || !hasReturn(spec)) return;
+  const returnStyle = spec.kit?.returnStyle === 'flush' ? 'cabinet' : 'flush';
+  const recipe: CustomModelRecipe = { ...spec, kit: { ...(spec.kit ?? deskKit('')), returnStyle } };
+  const src = await recipeModelUrl(recipe);
+  const current = scene().nodes[id];
+  if (!current || (current.metadata as Record<string, unknown>)?.geometrySpec !== spec) return;
+  const group = buildCustomFurnitureGroup(recipe);
+  try {
+    scene().updateNode(id, {
+      asset: { ...(current.asset as Record<string,unknown>), src, dimensions: boxOf(group) },
+      metadata: { ...(current.metadata as Record<string,unknown>), geometrySpec: recipe, returnOverride: returnStyle,
+        workstationPanels: workstationPanels(group, recipe.centerM) },
+    });
+  } finally { disposeObject3D(group); }
+}
+
 function recipeModelUrl(recipe: CustomModelRecipe): Promise<string> {
   const key = recipeSignature(recipe);
   let url = assetBySignature.get(key);
@@ -486,8 +511,10 @@ function recipeModelUrl(recipe: CustomModelRecipe): Promise<string> {
       ensureBlobFetch();
       const obj = buildCustomFurnitureGroup(recipe);
       try {
+        const baseCode = await fitNovaBase(obj, recipe);
         const out = (await exporter.parseAsync(obj, { binary: true })) as ArrayBuffer;
         const blobUrl = URL.createObjectURL(new Blob([out], { type: 'model/gltf-binary' }));
+        if (baseCode) mountedNovaBases.set(blobUrl, baseCode);
         ownBlobUrls.add(blobUrl);
         return blobUrl;
       } finally {
@@ -514,6 +541,7 @@ export function disposePlanFurnitureAssets(): void {
     }
   }
   ownBlobUrls.clear();
+  mountedNovaBases.clear();
   assetBySignature.clear();
 }
 
@@ -604,7 +632,23 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       const name = planFurnitureName(p);
 
       // 0. User-uploaded / Supabase custom_glb_models take top automatic priority when matched
-      const uploadedGlb = !archLocked && customGlbResolver && customGlbItems.length > 0
+      const meeting = !archLocked ? matchMeetingTable(p) : null;
+      if (meeting) {
+        const node = ItemNode.parse({
+          id: uid('item'), name: meeting.item.name, parentId,
+          position: [p.centerM.x, 0, p.centerM.y], rotation: [0,meeting.rotationY,0],
+          asset: { ...meeting.asset, thumbnail: THUMB },
+          metadata: {
+            source: PLAN_FURNITURE_SOURCE, pieceId:p.id, typeId:p.typeId, kind:p.kind, subtype:p.subtype || 'meeting-table',
+            room:p.room, sourceMode:p.sourceMode, shape:p.shape, layer:p.layer, sizeM:[p.widthM,p.depthM],
+            catalogId:meeting.item.id, libraryId:meeting.item.id, modelSource:meeting.source,
+          },
+        } as never) as AnyNode;
+        ops.push({ node, parentId });
+        continue;
+      }
+      const modernWs = !archLocked ? resolveModernWorkstationSpec(p, f.pieces) : null;
+      const uploadedGlb = !modernWs && !archLocked && customGlbResolver && customGlbItems.length > 0
         ? customGlbResolver.resolveCustomGlbForPiece(p, undefined, customGlbItems)
         : null;
       if (uploadedGlb?.directGlbUrl) {
@@ -660,8 +704,6 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
         continue;
       }
 
-      // 0.5 Modern architectural NARBUTAS-style workstations (linear trains, back-to-back benches, L-cubicles & single U-leg bays)
-      const modernWs = !archLocked ? resolveModernWorkstationSpec(p, f.pieces) : null;
       if (modernWs) {
         const recipe = toCustomModelRecipe(p, modernWs.tint, {
           subtype: modernWs.subtype,
@@ -669,6 +711,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
           accentTint: modernWs.accentTint,
           tertiaryTint: modernWs.tertiaryTint,
           materialPreset: modernWs.materialPreset,
+          kit: deskKit(p.label || ''),
           hideMonitors: modernWs.hideMonitors,
         });
         const model = buildCustomFurnitureGroup(recipe);
@@ -676,6 +719,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
         const [w, h, d] = boxOf(model);
         const src = await recipeModelUrl(recipe);
         const id = uid('item');
+        const baseCode = mountedNovaBases.get(src);
         const wsName =
           modernWs.subtype === 'workstation-linear'
             ? 'Linear Workstation Train'
@@ -715,9 +759,9 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
             geometrySpec: recipe,
             workstationPanels: panels,
             modelSource: {
-              provider: 'Design & Build Architectural Studio',
-              id: modernWs.subtype,
-              license: 'internal',
+              provider: baseCode ? 'NARBUTAS' : 'Design & Build Architectural Studio',
+              id: baseCode || modernWs.subtype,
+              license: baseCode ? 'custom-upload' : 'internal',
               purpose: 'modern-workstation',
             },
             ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
@@ -984,6 +1028,7 @@ export interface FurnishResult {
   /** Products shown by their own photo in the model. */
   withPhotos: number;
   linkedModels: number;
+  productReview: { id: string; label: string; linked: boolean; finishes: string[]; colour: string }[];
   /** Architectural Fit-Out / Fabrication product ids bound onto walls, glazing, or ceilings. */
   handledArchitecturalIds?: string[];
 }
@@ -1057,7 +1102,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
       const upgradedBays = product ? planCommercialModularBays(piece, product) : null;
       const name = product ? productLabel(product) : planFurnitureName(piece);
       const colour = product ? colourOf.get(product.id) : undefined;
-      const tint = product?.finishes?.[0]?.hex || colour?.hex;
+      const tint = product?.finishes?.[0]?.hex;
       const imageUrl = product?.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl) ? product.imageUrl : undefined;
       if (product) placed++;
       pieceHits.forEach((bayHit, idx) => {
@@ -1098,7 +1143,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     const primaryFinishHex = product?.finishes?.[0]?.hex;
     const accentFinishHex = product?.finishes?.[1]?.hex;
     const tertiaryFinishHex = product?.finishes?.[2]?.hex;
-    const tint = primaryFinishHex || colour?.hex;
+    const tint = primaryFinishHex;
     const heightM = product ? productHeight(product.description, product.dims) : undefined;
     const effectiveSubtype =
       product?.subtype && (!piece.subtype || ['sofa', 'bench', 'cabinet', 'credenza', 'joinery', 'table', 'dining-table', 'meeting-table', 'screen'].includes(piece.subtype))
@@ -1111,7 +1156,14 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
       : undefined;
     // A type-bound BOQ line keeps the 3D symbol when only a reference picture exists.
     // Photo cards must never obscure a GLB in the live viewer.
-    const photo = !!product && !product.typeIds?.length && !glbUrl && !effArchLocked && hasProductPhoto(product.id);
+    const localCommercialEntry = glbUrl ? resolveCommercialEntryFromGlbUrl(glbUrl) : null;
+    const genericDesk = localCommercialEntry && ['workstation-bay-oak', 'l-desk-corner-oak', 'l-desk-corner-black'].includes(localCommercialEntry.slug);
+    const workstation = !effArchLocked && (!glbUrl || genericDesk)
+      ? resolveModernWorkstationSpec({ ...piece, subtype: effectiveSubtype }, f.pieces, product) : null;
+    const meeting = !effArchLocked &&
+      (!glbUrl || localCommercialEntry || /\/(?:api\/models|items\/commercial)\//i.test(glbUrl))
+      ? matchMeetingTable(piece,product) : null;
+    const photo = !meeting && !workstation && !!product && !product.typeIds?.length && !glbUrl && !effArchLocked && hasProductPhoto(product.id);
     const commercialFallbackMatch = !photo && !glbUrl && !effArchLocked
       ? resolveCommercialGlbAsset({ ...piece, subtype: effectiveSubtype }, product)
       : null;
@@ -1125,15 +1177,9 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
       !effArchLocked && product && customGlbResolver && customGlbItems.length > 0
         ? customGlbResolver.resolveCustomGlbForPiece({ ...piece, subtype: effectiveSubtype }, product, customGlbItems)
         : null;
-    const localCommercialEntry = glbUrl ? resolveCommercialEntryFromGlbUrl(glbUrl) : null;
-    const genericDesk = localCommercialEntry && ['workstation-bay-oak', 'l-desk-corner-oak', 'l-desk-corner-black'].includes(localCommercialEntry.slug);
-    // A price or reference-only VE match must keep the desk's built-in screens.
-    // A product-specific model still takes precedence.
-    const modernWs = !effArchLocked && !photo && (!glbUrl || genericDesk)
-      ? resolveModernWorkstationSpec({ ...piece, subtype: effectiveSubtype }, f.pieces, product)
-      : null;
+    const modernWs = workstation;
     let productSpecificModel = false;
-    if (uploadedGlbMatch?.directGlbUrl && product) {
+    if (uploadedGlbMatch?.directGlbUrl && product && ((!modernWs && !meeting) || uploadedGlbMatch.catalogProductId === product.id)) {
       const imageUrl = product.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl)
         ? product.imageUrl
         : undefined;
@@ -1168,14 +1214,25 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
         purpose: 'custom-glb-auto-priority',
       };
       delete meta.geometrySpec;
+    } else if (meeting) {
+      asset = { ...meeting.asset, name, thumbnail: product?.imageUrl || THUMB };
+      rotation = [0,meeting.rotationY,0];
+      meta.catalogId = meeting.item.id;
+      meta.libraryId = meeting.item.id;
+      meta.modelSource = meeting.source;
+      productSpecificModel = meeting.exact;
+      if (product && productSpecificModel) linkedModels.add(product.id);
+      delete meta.geometrySpec;
     } else if (modernWs) {
       const imageUrl = product?.imageUrl && /^https?:\/\/|^data:image\//i.test(product.imageUrl) ? product.imageUrl : undefined;
       const recipe = toCustomModelRecipe(piece, modernWs.tint, {
         subtype: modernWs.subtype,
-        heightM: heightM ?? modernWs.heightM,
+        heightM: modernWs.heightM,
         accentTint: modernWs.accentTint,
         tertiaryTint: modernWs.tertiaryTint,
         materialPreset: modernWs.materialPreset,
+        kit: { ...deskKit([product?.model, product?.description, piece.label].join(' ')),
+          ...(meta.returnOverride === 'flush' || meta.returnOverride === 'cabinet' ? { returnStyle: meta.returnOverride } : {}) },
         hideMonitors: modernWs.hideMonitors,
       });
       const model = buildCustomFurnitureGroup(recipe);
@@ -1195,10 +1252,12 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
       };
       rotation = [0, 0, 0];
       meta.geometrySpec = recipe;
+      const baseCode = mountedNovaBases.get(src);
+      if (product && baseCode && recipe.kit?.code === baseCode.replace(/^nova-/, '')) linkedModels.add(product.id);
       meta.modelSource = {
-        provider: product?.brand || 'Design & Build Architectural Studio',
-        id: modernWs.subtype,
-        license: 'internal',
+        provider: baseCode ? 'NARBUTAS' : 'Design & Build Architectural Studio',
+        id: baseCode || modernWs.subtype,
+        license: baseCode ? 'custom-upload' : 'internal',
         purpose: 'modern-workstation',
       };
       delete meta.catalogId;
@@ -1264,7 +1323,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     } else if (photo && product) {
       photoProducts.add(product.id);
       // The product photo card stays at the plan anchor and follows its orientation.
-      const recipe = toCustomModelRecipe(piece, colour?.hex, { pad: true, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) });
+      const recipe = toCustomModelRecipe(piece, tint, { pad: true, subtype: effectiveSubtype, ...(heightM ? { heightM } : {}) });
       try {
         const dims = boxOf(buildCustomFurnitureGroup(recipe));
         const src = await recipeModelUrl(recipe);
@@ -1362,6 +1421,11 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     placed,
     withPhotos: photoProducts.size,
     linkedModels: linkedModels.size,
+    productReview: [...colourOf].map(([id, colour]) => {
+      const p = byId.get(id)!;
+      return { id, label: productLabel(p), linked: linkedModels.has(id), colour: colour.hex,
+        finishes: (p.finishes ?? []).map(f => [f.role, f.name, f.code].filter(Boolean).join(' ')) };
+    }),
     handledArchitecturalIds: [...archResult.handledProductIds],
   };
 }

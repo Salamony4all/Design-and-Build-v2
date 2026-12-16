@@ -7,6 +7,8 @@
 'use client';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useViewer } from '@pascal-app/viewer';
+import { hasReturn } from '../furniture/desk-kit';
+import type { CustomModelRecipe } from '../furniture/custom-model-builder';
 import { convertModel, families, modelTypes, suggestModel } from '../furniture/model-import';
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
@@ -114,6 +116,11 @@ export function ViewerToolbar({
   const setCameraMode = useViewer((s) => s.setCameraMode);
   const showGuides = useViewer((s) => s.showGuides);
   const setShowGuides = useViewer((s) => s.setShowGuides);
+  const selectedDeskId = useViewer(s => s.selection?.selectedIds?.length === 1 ? s.selection.selectedIds[0] : undefined);
+  const deskSpec = useScene(s => selectedDeskId
+    ? (s.nodes[selectedDeskId as keyof typeof s.nodes]?.metadata as { geometrySpec?: CustomModelRecipe } | undefined)?.geometrySpec : undefined);
+  const [swappingReturn,setSwappingReturn] = useState(false);
+  const [returnError,setReturnError] = useState(false);
   const selectedCount = useViewer((s) => s.selection?.selectedIds?.length ?? 0);
 
   const { canUndo, canRedo } = useSceneHistoryState();
@@ -183,7 +190,12 @@ export function ViewerToolbar({
   }, [addTab, glbBrand, glbLinkQuery]);
 
   const allLibraryItems = useMemo(
-    () => [...customGlbModels, ...WORKSPACE_MODEL_LIBRARY],
+    () => {
+      const published = new Set(customGlbModels.filter(m => m.tags.includes('pack:narbutas-v1'))
+        .map(m => m.tags.find(t => t.startsWith('code:'))?.slice(5)));
+      return [...customGlbModels, ...WORKSPACE_MODEL_LIBRARY.filter(m =>
+        !published.has(m.id) && !published.has(m.id.replace(/^meeting-/, '').replace(/^skp-nova-/, 'SketchUp-')))];
+    },
     [customGlbModels],
   );
 
@@ -284,6 +296,22 @@ export function ViewerToolbar({
         </>
       )}
 
+      {selectedDeskId && hasReturn(deskSpec) && (
+        <button type="button" className="db-toolbar__text" disabled={swappingReturn}
+          title="Change the selected workstation return, keeping its size and position"
+          onClick={async () => {
+            setSwappingReturn(true);
+            setReturnError(false);
+            try {
+              const { swapDeskReturn } = await import('../furniture/plan-furniture');
+              await swapDeskReturn(selectedDeskId);
+            } catch { setReturnError(true); }
+            finally { setSwappingReturn(false); }
+          }}>
+          {swappingReturn ? 'Updating…' : returnError ? 'Retry return swap' :
+            deskSpec?.kit?.returnStyle === 'flush' ? 'Use low cabinet' : 'Use flush return'}
+        </button>
+      )}
       {selectedCount > 0 && (
         <ToolButton label="Zoom to the selection (F)" onClick={onFitSelection} className="db-tb-scan"><Scan size={18} /></ToolButton>
       )}
