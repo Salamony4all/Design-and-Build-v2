@@ -1,3 +1,4 @@
+import { clearMeetingChairs } from './meeting-clearance';
 import { fitNovaBase } from './desk-kit';
 // features/furniture/workspace-library.ts
 // Browser runtime installer & Pascal AssetInput resolver for the expanded
@@ -26,7 +27,6 @@ import {
   WORKSPACE_LIBRARY_BY_ID,
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
-  WORKSPACE_THUMB_SVG,
   buildWorkspaceLibraryRecipe,
   findMatchingSceneItemIds,
   getWorkspaceLibraryThumbnail,
@@ -106,7 +106,7 @@ export async function resolveWorkspaceLibraryAsset(
       tags: ['floor', ...item.tags],
       name: item.name,
       src: item.directGlbUrl,
-      thumbnail: item.directThumbUrl || WORKSPACE_THUMB_SVG,
+      thumbnail: getWorkspaceLibraryThumbnail(item, originOverride),
       dimensions: [...item.dimensionsM],
       offset: [0, item.offsetY ?? 0, 0],
       rotation: [0, 0, 0],
@@ -185,7 +185,7 @@ export async function resolveWorkspaceLibraryAsset(
     tags: ['floor', ...item.tags],
     name: item.name,
     src,
-    thumbnail: WORKSPACE_THUMB_SVG,
+    thumbnail: getWorkspaceLibraryThumbnail(item, originOverride),
     dimensions: [...item.dimensionsM],
     offset: [0, item.offsetY ?? 0, 0],
     rotation: [0, 0, 0],
@@ -280,7 +280,7 @@ export async function installWorkspaceLibraryModel(
       kind: item.kind,
       subtype: item.subtype,
       room: item.category === 'meeting' ? 'meeting' : 'office',
-      shape: item.procedural?.shape ?? 'rect',
+      shape: item.tags.includes('round') ? 'round' : item.procedural?.shape ?? 'rect',
       sizeM: [item.dimensionsM[0], item.dimensionsM[2]],
       ...(item.seats ? { seats: item.seats } : {}),
       ...(catalogId ? { catalogId } : {}),
@@ -289,6 +289,7 @@ export async function installWorkspaceLibraryModel(
   } as never) as AnyNode;
 
   scene.createNodes([{ node, parentId: spot.levelId }]);
+  clearMeetingChairs(getPascalStores().useScene.getState() as unknown as Parameters<typeof clearMeetingChairs>[0], new Set([nodeId]));
   return { nodeId, item };
 }
 
@@ -358,6 +359,7 @@ export async function swapSceneItemWithLibraryModel(
 
     const nextMeta: Record<string, unknown> = {
       ...prevMeta,
+      shape: item.tags.includes('round') ? 'round' : item.procedural?.shape ?? 'rect',
       source: typeof prevMeta.source === 'string' ? prevMeta.source : PLAN_FURNITURE_SOURCE,
       libraryId: item.id,
       libraryCategory: item.category,
@@ -389,6 +391,7 @@ export async function swapSceneItemWithLibraryModel(
     swappedIds.push(id);
   }
 
+  clearMeetingChairs(getPascalStores().useScene.getState() as unknown as Parameters<typeof clearMeetingChairs>[0], new Set(swappedIds));
   opts.onInvalidate?.();
   return { swappedIds, item };
 }

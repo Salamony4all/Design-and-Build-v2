@@ -71,7 +71,7 @@ import {
   updateWallPropertiesLive,
 } from './architectural-features';
 import {
-  applyProducts, disposePlanFurnitureAssets, installPlanFurniture, isArchitectural3DLockedPiece,
+  applyProducts, swapDeskReturn, disposePlanFurnitureAssets, installPlanFurniture, isArchitectural3DLockedPiece,
   planFurnitureNodes, removePlanFurniture, syncWorkstationDividers, type PlanFurniturePiece,
 } from './plan-furniture';
 
@@ -649,7 +649,7 @@ it('measures an already installed workstation once and protects a later opening 
   }
 });
 
-it('keeps the six plan corners in the installed GLB through an L-desk product match', async () => {
+it('fits a low return to a locked CAD desk and preserves the six corners when switched to flush', async () => {
   // GLTFExporter uses FileReader in its binary export path, including in Node.
   vi.stubGlobal('FileReader', class {
     result?: ArrayBuffer;
@@ -666,7 +666,7 @@ it('keeps the six plan corners in the installed GLB through an L-desk product ma
     outlineM: [[3.8, 3], [3.8, 3.8], [2, 3.8], [2, 2.17], [2.5, 2.17], [2.5, 3]].map(([x, y]) => ({ x, y })),
   };
   const plan = { pieces: [desk] };
-  const checkCorners = async () => {
+  const checkCorners = async (flush = false) => {
     const node = planFurnitureNodes().get(desk.id)?.node;
     expect(node).toMatchObject({
       position: [desk.centerM.x, 0, desk.centerM.y], rotation: [0, 0, 0],
@@ -674,6 +674,17 @@ it('keeps the six plan corners in the installed GLB through an L-desk product ma
     });
     const src = (node!.asset as { src: string }).src;
     const { scene } = await new GLTFLoader().parseAsync(await (await fetch(src)).arrayBuffer(), '');
+    if (!flush) {
+      const cabinet = scene.getObjectByName('DQF-141');
+      expect(cabinet).toBeDefined();
+      const box = new THREE.Box3().setFromObject(cabinet!);
+      expect(box.max.y).toBeCloseTo(.57);
+      expect(box.min.x + desk.centerM.x).toBeCloseTo(2.01, 2);
+      expect(box.min.z + desk.centerM.y).toBeCloseTo(2.17, 2);
+      expect(scene.getObjectByName('flip-top')).toBeDefined();
+      expect(scene.getObjectByName('front-screen')).toBeDefined();
+      return;
+    }
     const top: THREE.Vector3[] = [];
     scene.updateMatrixWorld(true);
     scene.traverse(obj => {
@@ -681,7 +692,7 @@ it('keeps the six plan corners in the installed GLB through an L-desk product ma
       const positions = obj.geometry.getAttribute('position');
       for (let i = 0; i < positions.count; i++) {
         const v = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(obj.matrixWorld);
-        if (v.y > 0.74) top.push(v);
+        if (v.y > 0.739) top.push(v);
       }
     });
     for (const { x, y } of desk.outlineM) {
@@ -698,11 +709,60 @@ it('keeps the six plan corners in the installed GLB through an L-desk product ma
     }]);
     expect(result).toMatchObject({ placed: 1, withPhotos: 0 });
     await checkCorners();
+    await swapDeskReturn(planFurnitureNodes().get(desk.id)!.id);
+    await checkCorners(true);
     await applyProducts(plan, []);
+    await checkCorners(true);
     expect(planFurnitureNodes().get(desk.id)?.node.name).toBe('L-Shaped Office Desk');
   } finally {
     removePlanFurniture();
     delete mockState.nodes.officeLevel;
+    disposePlanFurnitureAssets();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('upgrades legacy L-desks and restores only missing desks supporting installed equipment', async () => {
+  vi.stubGlobal('FileReader', class {
+    result?: ArrayBuffer;
+    onloadend?: () => void;
+    async readAsArrayBuffer(blob: Blob) {
+      this.result = await blob.arrayBuffer();
+      this.onloadend?.();
+    }
+  });
+  const original = { ...mockState.nodes };
+  const desk: PlanFurniturePiece = {
+    id:'missing', typeId:'desk', layer:'TABLE', family:'furniture', kind:'desk', subtype:'workstation',
+    shape:'rect', widthM:1.44, depthM:.73, heightM:.75, angle:0, facing:Math.PI/2,
+    centerM:{x:.72,y:.365}, areaM2:1.05,
+    outlineM:[{x:0,y:0},{x:1.44,y:0},{x:1.44,y:.73},{x:0,y:.73}],
+  };
+  const old = { ...desk, id:'legacy', shape:'l-shape', customModel:true, widthM:1.8, depthM:1.63,
+    centerM:{x:2.755,y:3.218}, outlineM:[[3.8,3],[3.8,3.8],[2,3.8],[2,2.17],[2.5,2.17],[2.5,3]].map(([x,y])=>({x,y})) };
+  const adjacent = { ...desk, id:'adjacent', centerM:{x:.72,y:1.095},
+    outlineM:desk.outlineM.map(q=>({...q,y:q.y+.73})) };
+  const monitor = { ...desk, id:'monitor', kind:'equipment', subtype:'equipment', centerM:{x:.75,y:.6} };
+  const plan = {pieces:[old,desk,adjacent,monitor]};
+  try {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    mockState.nodes.level = { type:'level' };
+    mockState.nodes.old = { type:'item', parentId:'level', metadata:{source:'plan-furniture',pieceId:'legacy',
+      architecturalLock:true, geometrySpec:{...old,v:1} } };
+    mockState.nodes.monitor = { type:'item', parentId:'level', position:[.75,.75,.6],
+      metadata:{source:'plan-furniture',pieceId:'monitor',modelSource:{id:'monitor'}} };
+    await applyProducts(plan, []);
+    const nodes = planFurnitureNodes();
+    expect(nodes.get('legacy')?.node.metadata).toMatchObject({geometrySpec:{subtype:'workstation-l-modern',kit:{returnStyle:'cabinet'}}});
+    const meta = nodes.get('missing')?.node.metadata;
+    expect(meta).toMatchObject({geometrySpec:{hideMonitors:true}});
+    expect(meta).toStrictEqual(JSON.parse(JSON.stringify(meta)));
+    expect(nodes.has('adjacent')).toBe(false);
+    await applyProducts(plan, []);
+    expect(planFurnitureNodes().size).toBe(3);
+  } finally {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    Object.assign(mockState.nodes, original);
     disposePlanFurnitureAssets();
     vi.unstubAllGlobals();
   }
@@ -730,4 +790,30 @@ it('fits the VE manufacturer model to the measured anchor without a photo overla
     metadata:{pieceId:'fp_1',product:{photo:false},modelSource:{provider:'Manufacturer product'}},
   });
   delete mockState.nodes[node];
+});
+
+it('replaces generic boardroom bays on Furnish and clears existing armchairs', async () => {
+  const original = {...mockState.nodes};
+  try {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    mockState.nodes.level = {type:'level'};
+    for (let i=0;i<3;i++) mockState.nodes['bay'+i] = {
+      type:'item', parentId:'level', position:[(i-1)*2.8,0,0], rotation:[0,0,0],
+      metadata:{source:'plan-furniture', pieceId:i?'t__bay_'+i:'t',parentPieceId:'t',
+        tiledBayIndex:i,tiledBayCount:3,kind:'table',subtype:'meeting-table'} };
+    mockState.nodes.seat = {type:'item',parentId:'level',position:[0,0,.68],
+      asset:{dimensions:[.62,1,.7]},metadata:{kind:'seat',subtype:'task-chair'}};
+    const p: PlanFurniturePiece = {id:'t',typeId:'mt',kind:'table',layer:'TABLE',family:'furniture',
+      subtype:'meeting-table',shape:'rect',widthM:8.4,depthM:1.2,heightM:.74,areaM2:10.08,
+      angle:0,centerM:{x:0,y:0},outlineM:[]};
+    await applyProducts({pieces:[p]},[]);
+    expect(mockState.nodes.bay2).toBeUndefined();
+    expect(mockState.nodes.bay0.asset.src).toContain('/plana/cpm420-');
+    expect(mockState.nodes.bay0.position[0]).toBeCloseTo(-2.1);
+    expect(mockState.nodes.bay1.position[0]).toBeCloseTo(2.1);
+    expect(mockState.nodes.seat.position[2]).toBeCloseTo(.995);
+  } finally {
+    for (const id of Object.keys(mockState.nodes)) delete mockState.nodes[id];
+    Object.assign(mockState.nodes,original);
+  }
 });

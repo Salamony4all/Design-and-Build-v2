@@ -1,3 +1,4 @@
+import publishedPaths from './published-models.json';
 import { publishedModelUrl } from './published-models';
 import { meetingLibrary } from './meeting-tables';
 import { deskKit, novaParts } from './desk-kit';
@@ -1577,7 +1578,38 @@ export function buildWorkspaceLibraryRecipe(item: WorkspaceLibraryItem): CustomM
   };
 }
 
-/** Thumbnail URL for UI cards (direct Supabase URL, verified commercial WebP preview, or crisp architectural SVG icon). */
+// Keep the generated kit and the bare chassis distinct. A published assembly
+// replaces its procedural preset, and a direct GLB replaces its local reference.
+export function workspaceCatalogue(uploads: readonly WorkspaceLibraryItem[]) {
+  const urls = new Set(uploads.map(m => m.directGlbUrl).filter(Boolean));
+  const presets = new Set(uploads.filter(m => m.tags.includes('pack:narbutas-v1'))
+    .map(m => m.tags.find(t => t.startsWith('code:'))?.slice(5)));
+  const builtins = WORKSPACE_MODEL_LIBRARY.filter(m =>
+    !presets.has(m.id) && !(m.directGlbUrl && urls.has(m.directGlbUrl)));
+  const priority = (m: WorkspaceLibraryItem) =>
+    m.category === 'narbutas' && m.kind === 'seat' ? 0 :
+    m.tags.includes('role:base') || m.tags.includes('role:component') ? 2 : 1;
+  return [...uploads, ...builtins].sort((a,b) => priority(a) - priority(b));
+}
+
+export function filterWorkspaceCatalogue(items: readonly WorkspaceLibraryItem[],
+  category: WorkspaceLibraryCategory | 'all', query: string, family = '') {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return items.filter(item => {
+    if (family && item.family !== family) return false;
+    if (category === 'custom' ? !item.tags.includes('uploaded') :
+        category !== 'all' && item.category !== category) return false;
+    if (!terms.length) return true;
+    const text = [item.name,item.shortLabel,item.brand,item.family,item.subtype,item.summary,...item.tags]
+      .join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+const packPreviews = new Map(Object.keys(publishedPaths).map(code =>
+  [publishedModelUrl(code), '/model-previews/pack-' + code + '.webp']));
+
+/** Prefer the upload's own image, then previews rendered from the model geometry. */
 export function getWorkspaceLibraryThumbnail(item: WorkspaceLibraryItem, originOverride?: string): string {
   if (item.directThumbUrl) {
     return item.directThumbUrl;
@@ -1588,6 +1620,9 @@ export function getWorkspaceLibraryThumbnail(item: WorkspaceLibraryItem, originO
       return resolveCommercialAssetUrl(entry.thumbnail, entry.cdnThumbnail, originOverride);
     }
   }
+  const preview = item.directGlbUrl && packPreviews.get(item.directGlbUrl);
+  if (preview) return preview;
+  if (item.procedural && WORKSPACE_LIBRARY_BY_ID.has(item.id)) return '/model-previews/' + item.id + '.webp';
   return PROCEDURAL_THUMB_BY_SUBTYPE[item.subtype] ?? WORKSPACE_THUMB_SVG;
 }
 

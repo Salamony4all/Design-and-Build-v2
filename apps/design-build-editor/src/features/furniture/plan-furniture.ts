@@ -1,4 +1,5 @@
-import { matchMeetingTable } from './meeting-tables';
+import { meetingLayout } from './meeting-tables';
+import { clearMeetingChairs } from './meeting-clearance';
 import { deskKit, fitNovaBase, hasReturn } from './desk-kit';
 // features/furniture/plan-furniture.ts
 // Furniture read from geometric drawing layers or normalized AI candidates becomes
@@ -603,6 +604,117 @@ function planFurnitureName(piece: PlanFurniturePiece): string {
   return (piece.subtype ? SUBTYPE_LABEL[piece.subtype] : undefined) ?? KIND_LABEL[piece.kind] ?? 'Furniture';
 }
 
+// A traced desk is locked against generic catalogue replacements, but the
+// workstation builder itself respects the measured arms and handedness.
+function tracedDesk(p: PlanFurniturePiece) {
+  return p.kind === 'desk' && p.shape === 'l-shape' && p.customModel &&
+    !ARCHITECTURAL_LOCK_SUBTYPES.has(p.subtype ?? '');
+}
+
+function facingMetadata(p: PlanFurniturePiece) {
+  return typeof p.facing === 'number' && Number.isFinite(p.facing)
+    ? { facing: p.facing, ...(p.facingBy ? { facingBy: p.facingBy } : {}) }
+    : {};
+}
+
+function containsEquipment(outline: PlanFurniturePiece['outlineM'], x: number, z: number) {
+  let inside = false;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const a = outline[i], b = outline[j];
+    if ((a.y > z) !== (b.y > z) && x < (b.x-a.x)*(z-a.y)/(b.y-a.y)+a.x) inside = !inside;
+  }
+  return inside;
+}
+
+const skippedDesks = new WeakSet<PlanFurniturePiece>();
+
+async function workstationNode(p: PlanFurniturePiece, modernWs: ModernWorkstationSpec, parentId: string) {
+  const recipe = toCustomModelRecipe(p, modernWs.tint, {
+    subtype: modernWs.subtype,
+    heightM: modernWs.heightM,
+    accentTint: modernWs.accentTint,
+    tertiaryTint: modernWs.tertiaryTint,
+    materialPreset: modernWs.materialPreset,
+    kit: deskKit(p.label || ''),
+    hideMonitors: modernWs.hideMonitors,
+  });
+  const model = buildCustomFurnitureGroup(recipe);
+  const panels = workstationPanels(model, p.centerM);
+  const [w, h, d] = boxOf(model);
+  const src = await recipeModelUrl(recipe);
+  const id = uid('item');
+  const baseCode = mountedNovaBases.get(src);
+  const wsName =
+    modernWs.subtype === 'workstation-linear'
+      ? 'Linear Workstation Train'
+      : modernWs.subtype === 'workstation'
+        ? 'Back-to-Back Workstation Train'
+        : modernWs.subtype === 'workstation-l-modern'
+          ? 'L-Shaped Architectural Workstation'
+          : 'Modern Workstation Bay';
+  return ItemNode.parse({
+    id,
+    name: wsName,
+    parentId,
+    position: [p.centerM.x, 0, p.centerM.y],
+    rotation: [0, 0, 0],
+    asset: {
+      id: `plan-${p.id}`,
+      category: 'furniture',
+      name: wsName,
+      thumbnail: THUMB,
+      src,
+      dimensions: [w, h, d],
+      offset: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    },
+    metadata: {
+      source: PLAN_FURNITURE_SOURCE,
+      pieceId: p.id,
+      typeId: p.typeId,
+      kind: p.kind,
+      subtype: p.subtype || 'workstation',
+      ...(p.room ? { room: p.room } : {}),
+      ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+      shape: p.shape,
+      layer: p.layer,
+      sizeM: [p.widthM, p.depthM],
+      ...(p.customModel ? { customModel: true } : {}),
+      ...(isArchitectural3DLockedPiece(p) ? { architecturalLock: true } : {}),
+      geometrySpec: recipe,
+      workstationPanels: panels,
+      modelSource: {
+        provider: baseCode ? 'NARBUTAS' : 'Design & Build Architectural Studio',
+        id: baseCode || modernWs.subtype,
+        license: baseCode ? 'custom-upload' : 'internal',
+        purpose: 'modern-workstation',
+      },
+      ...facingMetadata(p),
+    },
+  } as never) as AnyNode;
+}
+
+function meetingNode(p: PlanFurniturePiece, meeting: NonNullable<ReturnType<typeof meetingLayout>>, parentId: string, i: number) {
+  const [width,,depth] = meeting.asset.dimensions;
+  const offset = (i - (meeting.count-1)/2) * width;
+  return ItemNode.parse({
+    id: uid('item'), name: meeting.item.name, parentId,
+    position: [p.centerM.x + offset*Math.cos(meeting.rotationY), 0, p.centerM.y - offset*Math.sin(meeting.rotationY)],
+    rotation: [0,meeting.rotationY,0],
+    asset: { ...meeting.asset, thumbnail: THUMB },
+    metadata: {
+      source: PLAN_FURNITURE_SOURCE, pieceId: i ? p.id + '__bay_' + i : p.id,
+      ...(meeting.count > 1 ? {parentPieceId:p.id, tiledBayIndex:i, tiledBayCount:meeting.count} : {}),
+      typeId:p.typeId, kind:p.kind, subtype:'meeting-table',
+      ...(p.room ? { room: p.room } : {}),
+      ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+      shape:meeting.item.tags.includes('round') ? 'round' : p.shape, layer:p.layer, sizeM:[width,depth],
+      catalogId:meeting.item.id, libraryId:meeting.item.id, modelSource:meeting.source,
+    },
+  } as never);
+}
+
 /** Put the drawing's furniture in the model (replacing any from an earlier plan). */
 export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set<string>; isCurrent?: () => boolean; deferDividers?: boolean } = {}): Promise<{ installed: number }> {
   if (opts.isCurrent && !opts.isCurrent()) return { installed: 0 };
@@ -632,24 +744,15 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       const name = planFurnitureName(p);
 
       // 0. User-uploaded / Supabase custom_glb_models take top automatic priority when matched
-      const meeting = !archLocked ? matchMeetingTable(p) : null;
+      const meeting = !archLocked ? meetingLayout(p, undefined, f.pieces) : null;
       if (meeting) {
-        const node = ItemNode.parse({
-          id: uid('item'), name: meeting.item.name, parentId,
-          position: [p.centerM.x, 0, p.centerM.y], rotation: [0,meeting.rotationY,0],
-          asset: { ...meeting.asset, thumbnail: THUMB },
-          metadata: {
-            source: PLAN_FURNITURE_SOURCE, pieceId:p.id, typeId:p.typeId, kind:p.kind, subtype:p.subtype || 'meeting-table',
-            ...(p.room ? { room: p.room } : {}),
-            ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
-            shape:p.shape, layer:p.layer, sizeM:[p.widthM,p.depthM],
-            catalogId:meeting.item.id, libraryId:meeting.item.id, modelSource:meeting.source,
-          },
-        } as never) as AnyNode;
-        ops.push({ node, parentId });
+        for (let i = 0; i < meeting.count; i++) {
+          const node = meetingNode(p, meeting, parentId, i);
+          ops.push({ node, parentId });
+        }
         continue;
       }
-      const modernWs = !archLocked ? resolveModernWorkstationSpec(p, f.pieces) : null;
+      const modernWs = !archLocked || tracedDesk(p) ? resolveModernWorkstationSpec(p, f.pieces) : null;
       const uploadedGlb = !modernWs && !archLocked && customGlbResolver && customGlbItems.length > 0
         ? customGlbResolver.resolveCustomGlbForPiece(p, undefined, customGlbItems)
         : null;
@@ -699,7 +802,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
               src: uploadedGlb.directGlbUrl,
               purpose: 'custom-glb-auto-priority',
             },
-            ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+            ...facingMetadata(p),
           },
         } as never) as AnyNode;
         ops.push({ node, parentId });
@@ -707,68 +810,8 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       }
 
       if (modernWs) {
-        const recipe = toCustomModelRecipe(p, modernWs.tint, {
-          subtype: modernWs.subtype,
-          heightM: modernWs.heightM,
-          accentTint: modernWs.accentTint,
-          tertiaryTint: modernWs.tertiaryTint,
-          materialPreset: modernWs.materialPreset,
-          kit: deskKit(p.label || ''),
-          hideMonitors: modernWs.hideMonitors,
-        });
-        const model = buildCustomFurnitureGroup(recipe);
-        const panels = workstationPanels(model, p.centerM);
-        const [w, h, d] = boxOf(model);
-        const src = await recipeModelUrl(recipe);
-        const id = uid('item');
-        const baseCode = mountedNovaBases.get(src);
-        const wsName =
-          modernWs.subtype === 'workstation-linear'
-            ? 'Linear Workstation Train'
-            : modernWs.subtype === 'workstation'
-              ? 'Back-to-Back Workstation Train'
-              : modernWs.subtype === 'workstation-l-modern'
-                ? 'L-Shaped Architectural Workstation'
-                : 'Modern Workstation Bay';
-        const node = ItemNode.parse({
-          id,
-          name: wsName,
-          parentId,
-          position: [p.centerM.x, 0, p.centerM.y],
-          rotation: [0, 0, 0],
-          asset: {
-            id: `plan-${p.id}`,
-            category: 'furniture',
-            name: wsName,
-            thumbnail: THUMB,
-            src,
-            dimensions: [w, h, d],
-            offset: [0, 0, 0],
-            rotation: [0, 0, 0],
-            scale: [1, 1, 1],
-          },
-          metadata: {
-            source: PLAN_FURNITURE_SOURCE,
-            pieceId: p.id,
-            typeId: p.typeId,
-            kind: p.kind,
-            subtype: p.subtype || 'workstation',
-            ...(p.room ? { room: p.room } : {}),
-            ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
-            shape: p.shape,
-            layer: p.layer,
-            sizeM: [p.widthM, p.depthM],
-            geometrySpec: recipe,
-            workstationPanels: panels,
-            modelSource: {
-              provider: baseCode ? 'NARBUTAS' : 'Design & Build Architectural Studio',
-              id: baseCode || modernWs.subtype,
-              license: baseCode ? 'custom-upload' : 'internal',
-              purpose: 'modern-workstation',
-            },
-            ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
-          },
-        } as never) as AnyNode;
+        const node = await workstationNode(p, modernWs, parentId);
+        skippedDesks.delete(p);
         ops.push({ node, parentId });
         continue;
       }
@@ -808,7 +851,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
                 attribution: bay.match.entry.attribution,
               },
               ...(archLocked ? { architecturalLock: true } : {}),
-              ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+              ...facingMetadata(p),
             },
           } as never) as AnyNode;
           ops.push({ node, parentId });
@@ -875,17 +918,19 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
           ...(geometrySpec ? { geometrySpec } : {}),
           ...(archLocked ? { architecturalLock: true } : {}),
           // Plan angle of the piece's front (the item stands unturned, so it is the item's own).
-          ...(typeof p.facing === 'number' ? { facing: p.facing, facingBy: p.facingBy } : {}),
+          ...facingMetadata(p),
         },
       } as never) as AnyNode;
       ops.push({ node, parentId });
     } catch (e) {
+      if (p.kind === 'desk') skippedDesks.add(p);
       console.warn('[plan-furniture] skipped piece', p.id, e);
     }
   }
   if ((opts.isCurrent && !opts.isCurrent()) || parentId !== levelId()) return { installed: 0 };
   removePlanFurniture();
   if (ops.length) scene().createNodes(ops);
+  clearMeetingChairs(scene());
   if (!opts.deferDividers) syncWorkstationDividers(f);
   installDefaultArchitecturalFeatures(f.zones);
   // Room paint scheme: base colour per room, one feature wall where the room has a focus
@@ -992,6 +1037,7 @@ export async function rehydratePlanFurnitureModels(): Promise<number> {
       /* skip unrebuildable sculta node */
     }
   }
+  clearMeetingChairs(scene());
   return rebuilt;
 }
 
@@ -1049,6 +1095,36 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
   const archResult = applyArchitecturalFeaturesToScene(f.zones, products);
   const match = matchProducts(f.pieces, products);
   const installed = planFurnitureNodes();
+  // Rebuild failed placements without resetting the rest of an edited scene.
+  // Older scenes have no failure log, so require a legacy desk and orphaned equipment.
+  const level = levelId();
+  const legacy = f.pieces.some(p => {
+    const meta = installed.get(p.id)?.node.metadata as Record<string, unknown> | undefined;
+    const spec = meta?.geometrySpec as CustomModelRecipe | undefined;
+    return tracedDesk(p) && meta?.architecturalLock && spec && !spec.kit && !meta.libraryId;
+  });
+  if (level && (legacy || f.pieces.some(p => skippedDesks.has(p)))) {
+    const equipment = f.pieces.filter(p => p.kind === 'equipment' || /monitor|keyboard|desktop|laptop/i.test(p.label ?? ''))
+      .map(p => installed.get(p.id)?.node)
+      .filter(n => n?.parentId === level && n?.visible !== false)
+      .map(n => n?.position).filter((pos): pos is number[] => Array.isArray(pos) && pos.length === 3);
+    for (const p of f.pieces) {
+      if (p.kind !== 'desk' || !p.outlineM || p.outlineM.length < 3 ||
+          installed.has(p.id) || planNodesForPiece(p.id).length) continue;
+      const ws = resolveModernWorkstationSpec(p, f.pieces);
+      const hasEquipment = equipment.some(([x,,z]) => containsEquipment(p.outlineM, x, z));
+      if (!ws || (!skippedDesks.has(p) && !(legacy && hasEquipment))) continue;
+      try {
+        const node = await workstationNode(p, { ...ws, hideMonitors: ws.hideMonitors || hasEquipment }, level);
+        if (level !== levelId() || planNodesForPiece(p.id).length) continue;
+        scene().createNodes([{ node, parentId: level }]);
+        skippedDesks.delete(p);
+      } catch (error) {
+        skippedDesks.add(p);
+        console.warn('[plan-furniture] could not restore desk', p.id, error);
+      }
+    }
+  }
   let customGlbResolver: typeof import('./custom-glb-store') | null = null;
   let customGlbItems: import('./workspace-library-catalog').WorkspaceLibraryItem[] = [];
   try {
@@ -1098,6 +1174,40 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     const archLocked = isArchitectural3DLockedPiece(piece);
     const meta = { ...(hit.node.metadata as Record<string, unknown>) };
 
+    const supplied = product?.modelGlbUrl;
+    const generic = !supplied || resolveCommercialEntryFromGlbUrl(supplied) || /\/(?:api\/models|items\/commercial)\//i.test(supplied);
+    const meeting = !archLocked && generic ? meetingLayout(piece, product, f.pieces) : null;
+    const tiled = typeof meta.tiledBayIndex === 'number';
+    // Upgrade legacy commercial bays even when Furnish has no product for the row.
+    if (meeting && (tiled || meeting.count > 1)) {
+      const parentId = hit.node.parentId;
+      if (typeof parentId !== 'string' || pieceHits.some(b =>
+        (b.node.metadata as {modelSource?:{purpose?:string}})?.modelSource?.purpose === 'user-library-swap')) continue;
+      const index = (node: Record<string,unknown>) =>
+        (node.metadata as {tiledBayIndex?:number}).tiledBayIndex ?? 0;
+      const bays = [...pieceHits].sort((a,b) => index(a.node) - index(b.node));
+      const name = product ? productLabel(product) : meeting.item.name;
+      const replacements = Array.from({length:meeting.count}, (_,i) => {
+        const node = meetingNode(piece,meeting,parentId,i);
+        const metadata = { ...(node.metadata as Record<string,unknown>),
+          ...(product ? { product: { id:product.id, description:product.description,
+            ...(product.finishes ? {finishes:product.finishes} : {}), productSpecificModel:meeting.exact } } : {}) };
+        return { ...node, name, metadata };
+      });
+      for (const [i,node] of replacements.entries()) {
+        const prior = bays[i];
+        if (prior) {
+          const { name, position, rotation, asset, metadata } = node;
+          scene().updateNode(prior.id, { name, asset, metadata,
+            ...(bays.length !== meeting.count ? { position, rotation } : {}) });
+        } else scene().createNodes([{node,parentId}]);
+      }
+      if (bays.length > meeting.count) scene().deleteNodes(bays.slice(meeting.count).map(b=>b.id));
+      if (product) placed++;
+      if (product && meeting.exact) linkedModels.add(product.id);
+      continue;
+    }
+
     // Tiled modular bays (workstation benches & straight modular kitchen runs): keep shared modular
     // bay GLBs and sync product metadata/variant across all sibling bays without collapsing to 1 mesh.
     if (pieceHits.length > 1 || typeof meta.tiledBayIndex === 'number') {
@@ -1135,7 +1245,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     }
 
     // a curated commercial or free model found for an unmatched piece stays until a product is matched to it
-    if (!product && meta.modelSource && !meta.product) continue;
+    if (!product && meta.modelSource && !meta.product && (!meeting || meta.libraryId) && (!tracedDesk(piece) || meta.libraryId)) continue;
     delete meta.modelSource;
     delete meta.workstationPanels;
     if (archLocked) meta.architecturalLock = true;
@@ -1160,11 +1270,9 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     // Photo cards must never obscure a GLB in the live viewer.
     const localCommercialEntry = glbUrl ? resolveCommercialEntryFromGlbUrl(glbUrl) : null;
     const genericDesk = localCommercialEntry && ['workstation-bay-oak', 'l-desk-corner-oak', 'l-desk-corner-black'].includes(localCommercialEntry.slug);
-    const workstation = !effArchLocked && (!glbUrl || genericDesk)
+    const workstation = tracedDesk(piece) || (!effArchLocked && (!glbUrl || genericDesk))
       ? resolveModernWorkstationSpec({ ...piece, subtype: effectiveSubtype }, f.pieces, product) : null;
-    const meeting = !effArchLocked &&
-      (!glbUrl || localCommercialEntry || /\/(?:api\/models|items\/commercial)\//i.test(glbUrl))
-      ? matchMeetingTable(piece,product) : null;
+
     const photo = !meeting && !workstation && !!product && !product.typeIds?.length && !glbUrl && !effArchLocked && hasProductPhoto(product.id);
     const commercialFallbackMatch = !photo && !glbUrl && !effArchLocked
       ? resolveCommercialGlbAsset({ ...piece, subtype: effectiveSubtype }, product)
@@ -1219,6 +1327,8 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     } else if (meeting) {
       asset = { ...meeting.asset, name, thumbnail: product?.imageUrl || THUMB };
       rotation = [0,meeting.rotationY,0];
+      meta.subtype = 'meeting-table';
+      meta.shape = meeting.item.tags.includes('round') ? 'round' : piece.shape;
       meta.catalogId = meeting.item.id;
       meta.libraryId = meeting.item.id;
       meta.modelSource = meeting.source;
@@ -1417,6 +1527,7 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
     }
     scene().updateNode(hit.id, { name, rotation, metadata: meta, asset });
   }
+  clearMeetingChairs(scene());
   if (!opts.openingsPending?.()) syncWorkstationDividers(f);
   return {
     match,

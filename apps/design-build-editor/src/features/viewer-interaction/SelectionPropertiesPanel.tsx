@@ -75,20 +75,16 @@ import {
   type ManualSlabTreatment,
   type ManualWallTreatment,
 } from '../furniture/architectural-features';
+import { useWorkspaceCatalogue } from '../furniture/use-workspace-catalogue';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
-  WORKSPACE_MODEL_LIBRARY,
   countMatchingSceneItems,
   getWorkspaceLibraryThumbnail,
   swapSceneItemWithLibraryModel,
   type WorkspaceLibraryCategory,
   type WorkspaceLibraryItem,
 } from '../furniture/workspace-library';
-import {
-  fetchCustomGlbModels,
-  getCachedCustomGlbModels,
-  onCustomGlbModelsChange,
-} from '../furniture/custom-glb-store';
+
 
 let preserveStudioOnNextSelection = false;
 
@@ -1484,34 +1480,21 @@ function ItemSwapModelSection({
   const [applyToMatching, setApplyToMatching] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [customModels, setCustomModels] = useState<WorkspaceLibraryItem[]>(() => getCachedCustomGlbModels());
+  const { uploads: customModels, items: allItems, filtered, family, setFamily, familyOptions } =
+    useWorkspaceCatalogue(cat, query);
 
   useEffect(() => {
     setCat(defaultSwapCategory(nodes[itemId]));
+    setFamily('');
     setQuery('');
     setStatus(null);
     setApplyToMatching(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId]);
 
-  useEffect(() => {
-    const unsub = onCustomGlbModelsChange(setCustomModels);
-    void fetchCustomGlbModels();
-    return unsub;
-  }, []);
-
   if (!node || node.type !== 'item') return null;
 
   const matchCount = countMatchingSceneItems(itemId);
-  const allItems = [...customModels, ...WORKSPACE_MODEL_LIBRARY];
-  const q = query.trim().toLowerCase();
-  const filtered = allItems.filter((item) => {
-    if (cat === 'custom' && !item.directGlbUrl) return false;
-    if (cat !== 'all' && cat !== 'custom' && item.category !== cat) return false;
-    if (!q) return true;
-    const hay = `${item.name} ${item.shortLabel} ${item.brand ?? ''} ${item.subtype} ${item.tags.join(' ')}`.toLowerCase();
-    return hay.includes(q);
-  });
 
   const handleSwap = async (item: WorkspaceLibraryItem) => {
     setBusyId(item.id);
@@ -1592,21 +1575,28 @@ function ItemSwapModelSection({
             className={`db-wall-chip ${cat === c.id ? 'on' : ''}`}
             onClick={() => setCat(c.id)}
           >
-            {c.id === 'custom' ? `GLBs (${customModels.length})` : c.label}
+            {c.id === 'custom' ? `Uploaded GLBs (${customModels.length})` : c.label}
           </button>
         ))}
       </div>
+      {familyOptions.length > 0 && (
+        <select aria-label="Filter swaps by product family" value={family} onChange={e => setFamily(e.target.value)}
+          style={{ fontSize: 12, padding: '4px 6px', marginBottom: 6, maxWidth: '100%' }}>
+          <option value="">All families</option>
+          {familyOptions.map(f => <option key={f} value={f}>{f}</option>)}
+        </select>
+      )}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
           gap: 5,
-          maxHeight: 215,
+          maxHeight: 290,
           overflowY: 'auto',
           paddingRight: 2,
         }}
       >
-        {filtered.slice(0, 36).map((item) => {
+        {filtered.map((item) => {
           const thumb = getWorkspaceLibraryThumbnail(item);
           const isBusy = busyId === item.id;
           return (
@@ -1629,11 +1619,11 @@ function ItemSwapModelSection({
                 textAlign: 'left',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, width: '100%' }}>
+              <div style={{ display: 'grid', gap: 4, width: '100%', gridTemplateColumns: 'minmax(0, 1fr)' }}>
                 <img
-                  src={thumb}
+                  loading="lazy" decoding="async" src={thumb}
                   alt=""
-                  style={{ width: 26, height: 26, borderRadius: 4, objectFit: 'cover', background: '#f1f5f9', flexShrink: 0 }}
+                  style={{ width: '100%', height: 68, borderRadius: 5, objectFit: 'contain', background: '#f1f5f9', flexShrink: 0 }}
                 />
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontSize: 10.5, fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

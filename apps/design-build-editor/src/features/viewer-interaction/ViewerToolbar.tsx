@@ -5,7 +5,7 @@
 // navigation stay with the official OrbitControls.
 
 'use client';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useViewer } from '@pascal-app/viewer';
 import { hasReturn } from '../furniture/desk-kit';
 import type { CustomModelRecipe } from '../furniture/custom-model-builder';
@@ -20,20 +20,18 @@ import {
   fetchAvailableBrandNames,
   fetchCustomGlbModels,
   inspectGlbFile,
-  onCustomGlbModelsChange,
   searchCatalogProductsForLinking,
   uploadCustomGlbModel,
   type CatalogProductLinkCandidate,
   type InspectedGlbResult,
 } from '../furniture/custom-glb-store';
+import { useWorkspaceCatalogue } from '../furniture/use-workspace-catalogue';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
-  WORKSPACE_MODEL_LIBRARY,
   getWorkspaceLibraryThumbnail,
   installWorkspaceLibraryModel,
   preloadImportantCommercialGlbs,
   type WorkspaceLibraryCategory,
-  type WorkspaceLibraryItem,
 } from '../furniture/workspace-library';
 import {
   Box,
@@ -136,7 +134,6 @@ export function ViewerToolbar({
   const addRefInput = useRef<HTMLInputElement | null>(null);
 
   // Enriched Supabase GLB catalog + "Import 3D" form state
-  const [customGlbModels, setCustomGlbModels] = useState<WorkspaceLibraryItem[]>([]);
   const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
   const [modelUnit, setModelUnit] = useState('auto');
   const [glbFile, setGlbFile] = useState<File | null>(null);
@@ -144,7 +141,6 @@ export function ViewerToolbar({
   const [glbName, setGlbName] = useState('');
   const [glbFamily,setGlbFamily] = useState('');
   const [glbSubtype,setGlbSubtype] = useState('');
-  const [familyFilter,setFamilyFilter] = useState('');
   const [placeAfterSave,setPlaceAfterSave] = useState(true);
   const [glbBrand, setGlbBrand] = useState('NARBUTAS');
   const [glbCategory, setGlbCategory] = useState<WorkspaceLibraryCategory>('narbutas');
@@ -159,9 +155,6 @@ export function ViewerToolbar({
 
   useEffect(() => {
     preloadImportantCommercialGlbs();
-    const unsub = onCustomGlbModelsChange(setCustomGlbModels);
-    void fetchCustomGlbModels();
-    return unsub;
   }, []);
 
   useEffect(() => {
@@ -189,35 +182,8 @@ export function ViewerToolbar({
     };
   }, [addTab, glbBrand, glbLinkQuery]);
 
-  const allLibraryItems = useMemo(
-    () => {
-      const published = new Set(customGlbModels.filter(m => m.tags.includes('pack:narbutas-v1'))
-        .map(m => m.tags.find(t => t.startsWith('code:'))?.slice(5)));
-      return [...customGlbModels, ...WORKSPACE_MODEL_LIBRARY.filter(m =>
-        !published.has(m.id) && !published.has(m.id.replace(/^meeting-/, '').replace(/^skp-nova-/, 'SketchUp-')))];
-    },
-    [customGlbModels],
-  );
-
-  const filteredWorkspaceItems = useMemo(() => {
-    const q = wsQuery.trim().toLowerCase();
-    return allLibraryItems.filter((item) => {
-      if (familyFilter && item.family !== familyFilter) return false;
-      if (wsCategory === 'custom') {
-        if (!item.directGlbUrl) return false;
-      } else if (wsCategory !== 'all' && item.category !== wsCategory) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.shortLabel.toLowerCase().includes(q) ||
-        (item.brand ? item.brand.toLowerCase().includes(q) : false) ||
-        item.summary.toLowerCase().includes(q) ||
-        item.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [allLibraryItems, wsCategory, wsQuery, familyFilter]);
+  const { uploads: customGlbModels, items: allLibraryItems, filtered: filteredWorkspaceItems,
+    family: familyFilter, setFamily: setFamilyFilter, familyOptions } = useWorkspaceCatalogue(wsCategory, wsQuery);
 
   // In PRO the drawing tools live in the editor's build dock (ProOverlay), with
   // labels; this bar keeps the views, history and the way out.
@@ -448,10 +414,10 @@ export function ViewerToolbar({
                     {addStatus && (
                       <div style={{ fontSize: 11, color: '#0f766e', marginBottom: 7 }}>{addStatus}</div>
                     )}
-                    {customGlbModels.some(m => m.family) && (
+                    {familyOptions.length > 0 && (
                       <select aria-label="Filter by product family" value={familyFilter} onChange={e=>setFamilyFilter(e.target.value)}>
                         <option value="">All families</option>
-                        {[...new Set(customGlbModels.map(m=>m.family).filter(Boolean))].sort().map(f=><option key={f}>{f}</option>)}
+                        {familyOptions.map(f=><option key={f}>{f}</option>)}
                       </select>
                     )}
                     <div className="db-model-popover__grid">
@@ -482,10 +448,10 @@ export function ViewerToolbar({
                           }}
                         >
                           <img
-                            src={getWorkspaceLibraryThumbnail(item)}
+                            loading="lazy" decoding="async" src={getWorkspaceLibraryThumbnail(item)}
                             alt=""
-                            width={38}
-                            height={38}
+                            width={52}
+                            height={52}
                             className="db-model-popover__card-thumb"
                           />
                           <div className="db-model-popover__card-info">

@@ -29,19 +29,15 @@ import { Check, ListTree, PanelLeftClose, Trash2, X } from 'lucide-react';
 import { performSafeDelete } from './safeDelete';
 import { SafeInspector, ProPanelErrorBoundary } from './SafeInspector';
 import { ViewerToolbar } from '@/features/viewer-interaction/ViewerToolbar';
+import { useWorkspaceCatalogue } from '../furniture/use-workspace-catalogue';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
-  WORKSPACE_MODEL_LIBRARY,
   getWorkspaceLibraryThumbnail,
   installWorkspaceLibraryModel,
   resolveWorkspaceLibraryAsset,
   type WorkspaceLibraryCategory,
-  type WorkspaceLibraryItem,
 } from '@/features/furniture/workspace-library';
-import {
-  fetchCustomGlbModels,
-  onCustomGlbModelsChange,
-} from '@/features/furniture/custom-glb-store';
+
 
 export type BuildToolId =
   | 'wall'
@@ -495,37 +491,7 @@ function CatalogTab() {
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [customModels, setCustomModels] = useState<WorkspaceLibraryItem[]>([]);
-
-  useEffect(() => {
-    const unsub = onCustomGlbModelsChange(setCustomModels);
-    void fetchCustomGlbModels();
-    return unsub;
-  }, []);
-
-  const allModels = useMemo(
-    () => [...customModels, ...WORKSPACE_MODEL_LIBRARY],
-    [customModels],
-  );
-
-  const filtered = useMemo(() => {
-    const q = wsQuery.trim().toLowerCase();
-    return allModels.filter((item) => {
-      if (wsCategory === 'custom') {
-        if (!item.directGlbUrl) return false;
-      } else if (wsCategory !== 'all' && item.category !== wsCategory) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.shortLabel.toLowerCase().includes(q) ||
-        (item.brand ? item.brand.toLowerCase().includes(q) : false) ||
-        item.summary.toLowerCase().includes(q) ||
-        item.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [allModels, wsCategory, wsQuery]);
+  const { items: allModels, filtered, family, setFamily, familyOptions } = useWorkspaceCatalogue(wsCategory, wsQuery);
 
   const handleArmOrPlace = async (itemId: string) => {
     const item = allModels.find((m) => m.id === itemId);
@@ -639,6 +605,12 @@ function CatalogTab() {
               </button>
             ))}
           </div>
+          {familyOptions.length > 0 && (
+            <select aria-label="Filter library by product family" value={family} onChange={e => setFamily(e.target.value)} className="pro-search-input">
+              <option value="">All families</option>
+              {familyOptions.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
             {filtered.map((item) => (
               <button
@@ -661,7 +633,7 @@ function CatalogTab() {
                 }}
               >
                 <img
-                  src={getWorkspaceLibraryThumbnail(item)}
+                  loading="lazy" decoding="async" src={getWorkspaceLibraryThumbnail(item)}
                   alt=""
                   width={44}
                   height={44}

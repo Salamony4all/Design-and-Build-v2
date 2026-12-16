@@ -2860,9 +2860,9 @@ button { cursor: pointer; }
   box-shadow: 0 3px 10px rgba(79, 70, 229, 0.1);
 }
 .db-toolbar .db-model-popover .db-model-popover__card-thumb {
-  width: 38px;
-  height: 38px;
-  object-fit: cover;
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
   border-radius: 7px;
   background: #f1f5f9;
   border: 1px solid #e2e8f0;

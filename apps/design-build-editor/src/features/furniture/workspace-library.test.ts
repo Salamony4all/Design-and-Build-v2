@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { publishedModelUrl } from './published-models';
+import publishedPaths from './published-models.json';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -6,6 +9,7 @@ import {
 } from './commercial-glb-catalog';
 import { buildCustomFurnitureGroup, disposeObject3D } from './custom-model-builder';
 import {
+  workspaceCatalogue, filterWorkspaceCatalogue, getWorkspaceLibraryThumbnail,
   PRELOAD_PRIORITY_GLB_SLUGS,
   WORKSPACE_LIBRARY_CATEGORIES,
   WORKSPACE_MODEL_LIBRARY,
@@ -245,5 +249,35 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
     };
     const matched = findMatchingSceneItemIds(nodes, 'item_1');
     expect(matched).toEqual(['item_1', 'item_2', 'item_3']);
+  });
+});
+
+describe('shared placement and swap catalogue', () => {
+  const uploads = Object.keys(publishedPaths).map((code): WorkspaceLibraryItem => ({
+    id: 'upload-' + code, name: code, shortLabel: code, brand: 'NARBUTAS',
+    kind: 'desk', category: 'narbutas', subtype: 'desk', dimensionsM: [1.6,.74,.8],
+    family: code.startsWith('CAQ') ? 'ARQUS' : 'NOVA', summary: 'Imported model',
+    tags: ['uploaded', 'pack:narbutas-v1', 'code:' + code], directGlbUrl: publishedModelUrl(code),
+  }));
+  const items = workspaceCatalogue(uploads);
+  it('keeps the complete category and puts chairs above large packs', () => {
+    const results = filterWorkspaceCatalogue(items, 'narbutas', '');
+    expect(results.length).toBeGreaterThan(uploads.length);
+    expect(results.slice(0, 5).map(m => m.id)).toEqual(expect.arrayContaining([
+      'nb-dchair-task', 'nb-ofy-task', 'nb-sandie-exec', 'nb-wind-conference',
+    ]));
+    expect(filterWorkspaceCatalogue(items, 'custom', '')).toHaveLength(uploads.length);
+    expect(filterWorkspaceCatalogue(items, 'all', 'Chair Narbutas').some(m => m.id === 'nb-ofy-task')).toBe(true);
+    expect(filterWorkspaceCatalogue(items, 'all', 'CAQ240', 'ARQUS')).toHaveLength(1);
+    expect(items.some(m => m.id === 'nova-set-O-6')).toBe(false);
+    expect(items.some(m => m.id === 'upload-nova-set-O-6')).toBe(true);
+  });
+  it('serves model previews for all bundled and published items', () => {
+    for (const item of items) {
+      const url = getWorkspaceLibraryThumbnail(item, 'http://localhost');
+      expect(url, item.id).not.toMatch(/^data:/);
+      const file = new URL(url, 'http://localhost').pathname;
+      expect(existsSync('public' + file), item.id + ' ' + file).toBe(true);
+    }
   });
 });
