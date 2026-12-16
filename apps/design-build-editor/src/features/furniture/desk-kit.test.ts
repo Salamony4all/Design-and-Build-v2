@@ -13,6 +13,12 @@ describe('bench sets', () => {
     }
     for (const [code] of novaParts) expect(published).toHaveProperty(code);
   });
+  it('keeps optional product codes out of JSON scene metadata when absent', () => {
+    for (const name of ['NOVA O bench with side returns', 'NOVA U', 'DNA160-A']) {
+      const kit = deskKit(name);
+      expect(kit).toStrictEqual(JSON.parse(JSON.stringify(kit)));
+    }
+  });
   it('uses configured assemblies and leaves nonstandard CAD details intact', () => {
     for (const id of ['nova-set-U-6','nova-set-A-6','nova-set-O-3','nova-set-Wood-3','nova-service-left','nova-service-right']) {
       const recipe = buildWorkspaceLibraryRecipe(WORKSPACE_LIBRARY_BY_ID.get(id)!);

@@ -20,7 +20,8 @@ export function deskKit(text: string): DeskKit {
   const family = text.match(/\bnova[\s-]*(wood|a|u|o)\b/i)?.[1].toUpperCase();
   return {
     family: family === 'WOOD' ? 'Wood' : family === 'U' || family === 'O' ? family : 'A',
-    code, power: /\b(power|electrification|socket|usb|outlet)\b/i.test(text) && !/\b(no|without) (power|electrification|sockets?)\b/i.test(text),
+    ...(code ? { code } : {}),
+    power: /\b(power|electrification|socket|usb|outlet)\b/i.test(text) && !/\b(no|without) (power|electrification|sockets?)\b/i.test(text),
     returns: /\b(side returns?|bench(?:es)? with sides|service units?|side units?|side cabinets?|dqf[ -]?141)\b/i.test(text),
     returnStyle: /\b(flush|same[- ]level|same[- ]height)\b/i.test(text) ? 'flush' : 'cabinet',
     sidePanel: /side (screen|partition|panel)|privacy wing/i.test(text),

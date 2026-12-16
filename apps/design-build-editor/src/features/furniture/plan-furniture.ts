@@ -640,7 +640,9 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
           asset: { ...meeting.asset, thumbnail: THUMB },
           metadata: {
             source: PLAN_FURNITURE_SOURCE, pieceId:p.id, typeId:p.typeId, kind:p.kind, subtype:p.subtype || 'meeting-table',
-            room:p.room, sourceMode:p.sourceMode, shape:p.shape, layer:p.layer, sizeM:[p.widthM,p.depthM],
+            ...(p.room ? { room: p.room } : {}),
+            ...(p.sourceMode ? { sourceMode: p.sourceMode } : {}),
+            shape:p.shape, layer:p.layer, sizeM:[p.widthM,p.depthM],
             catalogId:meeting.item.id, libraryId:meeting.item.id, modelSource:meeting.source,
           },
         } as never) as AnyNode;
