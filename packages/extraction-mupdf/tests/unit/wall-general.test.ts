@@ -50,6 +50,16 @@ function sheet() {
 }
 
 describe('general wall detector', () => {
+  it('treats a uniform zero-width PDF pen as visible wall evidence', () => {
+    const { vectors, hinge, closed } = sheet();
+    const hairlines = vectors.map(v => ({ ...v, strokeWidth: 0, strokeWidthPt: 0 }));
+    const segs = collectSegments(hairlines);
+    const diag: Record<string, unknown> = {};
+    const walls = detectWallsGeneral(segs, S, undefined, { openings: [{ a: hinge, b: closed }] }, diag);
+    expect(diag.seedPens).toContain(0);
+    expect(walls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('finds a hollow-walled room and runs the wall on through its door', () => {
     const { vectors, hinge, W, t } = sheet();
     const segs = collectSegments(vectors as any);

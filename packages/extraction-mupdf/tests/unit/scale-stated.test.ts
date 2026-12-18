@@ -33,3 +33,9 @@ describe('the scale a sheet states for itself', () => {
     expect(parseTitleScales(texts, A3[0], A3[1]).forThisSheet).toBeCloseTo(50 * MM_PER_PT, 3);
   });
 });
+
+it('pairs split title fields by position, not content stream order', () => {
+  const texts = [t('1/100', 81), t('1/50', 81, 800), t('SCALE:')];
+  expect(estimateScale(texts, [], ...A3)?.mmPerPt).toBeCloseTo(100 * MM_PER_PT, 3);
+  expect(estimateScale([t('SCALE:'), t('1/50', 81, 800)], [], ...A3)).toBeNull();
+});

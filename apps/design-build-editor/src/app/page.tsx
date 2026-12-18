@@ -20,7 +20,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PageChooser, roughPdfPageCount, type SheetList } from '@/features/conversation/PageChooser';
+import { prepareSheets, type SheetFile } from '@/features/conversation/pdf-sheets';
+import { PageChooser, type SheetList } from '@/features/conversation/PageChooser';
 import { PlacementReview } from '@/features/furniture/PlacementReview';
 
 // Temporary development feature flag (Change Set 2, §8). Default stays frozen
@@ -2198,23 +2199,62 @@ export default function Home() {
    */
   const extractionAbortRef = useRef<AbortController | null>(null);
   /** The page chooser on screen for a multi-page set, with the answer it is waiting to give. */
-  const [pageChoice, setPageChoice] = useState<{ fileName: string; sheets: SheetList; findLabel?: string; resolve: (page: number | null) => void } | null>(null);
-  /** Ask which sheet to build. Resolves the 1-based sheet, 0 for "find it", null for cancel;
-   *  a single-sheet PDF (or a set the server cannot list) resolves 0 without asking. */
-  const askWhichSheet = useCallback(async (
+  const [pageChoice, setPageChoice] = useState<{ fileName: string; sheets: SheetList; findLabel?: string; onBuild?: (pages: number[]) => void; resolve: (page: number | null) => void } | null>(null);
+  type PlanSource = import('design-build-conversation-core').AttachmentRef;
+  const [batch, setBatch] = useState<{source: PlanSource; files: SheetFile[]; current: number} | null>(null);
+  const [previewStatus, setPreviewStatus] = useState('');
+  const choosePdf = useCallback(async (name: string, bytes: Uint8Array, single = false) => {
+    setPreviewStatus('Reading PDF locally…');
+    try {
+      return await prepareSheets(name, bytes, sheets => new Promise(resolve => {
+        setPreviewStatus('');
+        setPageChoice({ fileName: name, sheets, findLabel: 'Use suggested sheet',
+          onBuild: single ? undefined : resolve,
+          resolve: p => resolve(p === null ? null : [p || sheets.suggested]),
+        });
+      }), setPreviewStatus);
+    } finally { setPreviewStatus(''); }
+  }, []);
+
+  // Keep each scene independent. Queue one geometry-only request at a time,
+  // without running a paid AI review on every selected sheet.
+  useEffect(() => {
+    if (!batch || extractionBusy || importing) return;
+    const next = batch.files.find(f => f.page !== batch.current && !f.cached && !f.failed && !f.visited);
+    if (!next) return;
+    const controller = new AbortController();
+    const finish = (cached?: Blob) => setBatch(prev => prev !== batch ? prev : {
+      ...prev, files: prev.files.map(f => f === next ? {...f, cached, failed: !cached} : f),
+    });
+    void (async () => {
+      try {
+        const res = await fetch('/api/extraction/mupdf?stream=true&furniture=on', {
+          method:'POST', signal: controller.signal, body:next.bytes as BodyInit,
+          headers:{'content-type':'application/pdf','x-file-name':encodeURIComponent(next.name), accept:'application/x-ndjson'},
+        });
+        if (!res.ok) throw Error('Sheet extraction failed');
+        const blob = await res.blob();
+        const last = (await blob.slice(-8192).text()).trim().split('\n').pop();
+        if (!last || JSON.parse(last).type !== 'stage-complete') throw Error('Incomplete sheet');
+        if (!controller.signal.aborted) finish(blob);
+      } catch { if (!controller.signal.aborted) finish(); }
+    })();
+    return () => controller.abort();
+  }, [batch, extractionBusy, importing]);
+
+  // Native drawings still use the CAD layout service.
+  const chooseCadLayout = useCallback(async (
     fileName: string,
     bytes: Uint8Array,
-    options: { autoSuggested?: boolean; pipeline?: 'geometric' | 'ai' } = {},
   ): Promise<number | null> => {
-    const isCad = /\.(dwg|dxf)$/i.test(fileName);
-    if (!isCad && roughPdfPageCount(bytes) === 1) return 0;
+
     let sheets: SheetList | null = null;
-    setExtractionProgress({ isExtracting: true, pipeline: options.pipeline ?? 'geometric', stageText: isCad ? 'Inspecting CAD layouts & layers…' : 'Looking at the sheets…', progressPercent: 5, fileName });
+    setExtractionProgress({ isExtracting: true, pipeline: 'geometric', stageText: 'Inspecting CAD layouts & layers…', progressPercent: 5, fileName });
     try {
       const r = await fetch('/api/extraction/pages', {
         method: 'POST',
         headers: {
-          'content-type': isCad ? 'application/octet-stream' : 'application/pdf',
+          'content-type': 'application/octet-stream',
           'x-file-name': encodeURIComponent(fileName),
         },
         body: bytes as unknown as BodyInit,
@@ -2227,15 +2267,14 @@ export default function Home() {
     return new Promise((resolve) => setPageChoice({
       fileName,
       sheets: list,
-      ...(options.autoSuggested ? { findLabel: 'Use suggested sheet' } : {}),
-      resolve: (page) => resolve(options.autoSuggested && page === 0 ? list.suggested : page),
+      resolve,
     }));
   }, []);
   /** Holds the current run's PDF bytes so the (separate-scope) import-completed
    *  handler can fetch live window specs without re-reading the attachment. */
   const extractionBytesRef = useRef<Uint8Array | null>(null);
 
-  const runLiveGeometricExtraction = useCallback(async (source: import('design-build-conversation-core').AttachmentRef) => {
+  const runLiveGeometricExtraction = useCallback(async (source: PlanSource, prepared?: SheetFile) => {
     if (extractionBusy || extractionStartRef.current) {
       console.warn('[Extract] ignored — a run is already in flight (extractionBusy=true). Cancel it or wait for completion.');
       return;
@@ -2259,13 +2298,35 @@ export default function Home() {
       return;
     }
 
-    // A drawing set: ask which sheet to build (only that sheet is then read)
     let chosenSheet = 0;
+    let bytes: Uint8Array;
     try {
-      const picked = await askWhichSheet(source.name, new Uint8Array(await file.arrayBuffer()));
-      if (picked === null) { extractionStartRef.current = false; return; }
-      chosenSheet = picked;
-    } catch { chosenSheet = 0; }
+      bytes = prepared?.bytes ?? new Uint8Array(await file.arrayBuffer());
+      if (isCadUpload) {
+        const picked = await chooseCadLayout(source.name, bytes);
+        if (picked === null) { extractionStartRef.current = false; return; }
+        chosenSheet = picked;
+        setBatch(null);
+      } else {
+        if (!prepared) {
+          const files = await choosePdf(source.name, bytes);
+          if (!files) { extractionStartRef.current = false; return; }
+          prepared = files[0]!;
+          setBatch(files.length > 1 ? {source, files, current: prepared.page} : null);
+        }
+        if (!prepared.cached) {
+          const current = prepared;
+          // Mark the foreground sheet as visited so switching cannot queue it again.
+          setBatch(prev => prev && prev.files.includes(current) ? {...prev, files: prev.files.map(f => f === current ? {...f, visited:true} : f)} : prev);
+        }
+        bytes = prepared.bytes;
+        source = {...source, name: prepared.name, byteSize: bytes.length};
+      }
+    } catch (err) {
+      extractionStartRef.current = false;
+      push({type:'error', message: err instanceof Error ? err.message : 'Cannot prepare the drawing.'});
+      return;
+    }
 
     const ac = new AbortController();
     extractionAbortRef.current = ac;
@@ -2290,8 +2351,7 @@ export default function Home() {
     push({ type: 'extraction-progress', event: { phase: 'document', progress: 0.05, message: 'Opening vector PDF drawing' } });
 
     try {
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
+
       extractionBytesRef.current = bytes;
       DIAG.extractionState = 'extracting';
       push({ type: 'extraction-progress', event: { phase: 'document', progress: 0.1, message: 'Locating the building' } });
@@ -2336,7 +2396,7 @@ export default function Home() {
       // supplements the in-house dimension vote; furniture naming remains user-toggleable.
       const providerHeaders = providerRequestHeaders('extraction', 'scale-recognition');
       const checkFurniture = furnitureCheckRef.current && Object.keys(providerHeaders).length > 0;
-      const res = await fetchDrawingRead({
+      const res = prepared?.cached ? new Response(prepared.cached, {headers:{'content-type':'application/x-ndjson'}}) : await fetchDrawingRead({
         // The AI inventory and numbered read must agree on a measured symbol before adding it.
         request: (signal) => fetch(`/api/extraction/mupdf?stream=true&furniture=on${chosenSheet ? `&page=${chosenSheet}` : ''}${checkFurniture ? '&furnitureCheck=ai' : ''}${checkFurniture && extendedReviewRef.current ? '&roomReview=extended' : ''}`, {
           method: 'POST',
@@ -2409,6 +2469,9 @@ export default function Home() {
                   embedPostRef.current('progress', { stage: message, state: 'building', committed: 0, total: 0 });
                 }
               } else if (chunk.type === 'stage-walls') {
+                if (chunk.scaleSource === 'reduced-plot') {
+                  push({type:'message', role:'assistant', id:nid(), text: source.name + ' appears to be a reduced print. Scale was estimated from repeated door symbols. Check a known dimension before using quantities.'});
+                }
                 wallsArrived = true;
                 planFurnitureRef.current = null;
                 furnitureInstalledRef.current = null;
@@ -2633,7 +2696,7 @@ export default function Home() {
       setExtractionBusy(false);
       extractionStartRef.current = false;
     }
-  }, [push, startLiveImport, showPlanShell, nid, extractionBusy, askWhichSheet]);
+  }, [push, startLiveImport, showPlanShell, nid, extractionBusy, chooseCadLayout, choosePdf]);
 
   /**
    * Change Set 3: AI (Gemini Multipass) extraction — active dynamic provider
@@ -2689,12 +2752,13 @@ export default function Home() {
       const isPdf = source.mime?.toLowerCase().includes('pdf') || source.kind === 'pdf' || /\.pdf$/i.test(source.name);
       let selectedPage = 0;
       if (isPdf) {
-        const picked = await askWhichSheet(source.name, bytes, { autoSuggested: true, pipeline: 'ai' });
-        if (picked === null) {
-          DIAG.extractionState = 'idle';
-          return;
-        }
-        selectedPage = picked;
+        const files = await choosePdf(source.name, bytes, true);
+        if (!files) { DIAG.extractionState = 'idle'; return; }
+        bytes = files[0]!.bytes;
+        extractionBytesRef.current = bytes;
+        source = {...source, name:files[0]!.name};
+        selectedPage = 1;
+        setBatch(null);
       }
       const pageNumber = selectedPage || 1;
 
@@ -2770,7 +2834,7 @@ export default function Home() {
       setExtractionProgress((prev) => ({ ...prev, isExtracting: false }));
       extractionStartRef.current = false;
     }
-  }, [push, startLiveImport, nid, extractionBusy, askWhichSheet]);
+  }, [push, startLiveImport, nid, extractionBusy, choosePdf]);
 
   // ── Progressive Pure AI V3 extraction (spec §17). Streams NDJSON from
   // /api/extraction/ai/progressive, applies each event via the shared installer.
@@ -3240,6 +3304,13 @@ export default function Home() {
       }
       if (!bytes || bytes.length === 0) { push({ type: 'error', message: 'Attachment has no readable bytes.' }); return; }
 
+      if (/\.pdf$/i.test(source.name) || source.kind === 'pdf') {
+        const files = await choosePdf(source.name, bytes, true);
+        if (!files) return;
+        bytes = files[0]!.bytes;
+        source = {...source, name:files[0]!.name};
+        setBatch(null);
+      }
       const form = new FormData();
       const mime = source.mime || (source.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream');
       form.append('file', new Blob([bytes as BlobPart], { type: mime }), source.name);
@@ -3448,7 +3519,7 @@ export default function Home() {
       extractionStartRef.current = false;
       setTimeout(() => setProgActive(false), 4000);
     }
-  }, [push, startAiExtraction, nid, extractionBusy, setSceneReadyTick, PROGRESSIVE_ENABLED]);
+  }, [push, startAiExtraction, nid, extractionBusy, setSceneReadyTick, PROGRESSIVE_ENABLED, choosePdf]);
 
   // Accept a single furniture review candidate through the shared installer.
   const acceptReviewItem = useCallback((item: FurnitureCandidate) => {
@@ -3851,6 +3922,7 @@ export default function Home() {
       window.setTimeout(() => setConfirmNew(false), 12000);
       return;
     }
+    setBatch(null);
     planFurnitureRef.current = null;
     furnitureInstalledRef.current = null;
     void import('@/features/furniture/architectural-features')
@@ -5039,6 +5111,15 @@ export default function Home() {
           <span>Design &amp; Build Copilot</span>
         </div>
         <div className="db-header-actions">
+          {batch && <select className="db-header-btn" aria-label="Selected PDF sheets" disabled={extractionBusy || importing || !!previewStatus}
+            value={batch.current} onChange={e => {
+              const file = batch.files.find(f=>f.page === Number(e.target.value));
+              if (!file || !window.confirm('Open sheet ' + file.page + '? Unsaved changes to this model will be lost.')) return;
+              setBatch({...batch, current:file.page});
+              void runLiveGeometricExtraction(batch.source, file);
+            }}>
+            {batch.files.map(f => <option key={f.page} value={f.page}>Sheet {f.page}{f.simplified ? ' · simplified' : ''}{f.page === batch.current ? '' : f.cached ? ' · ready' : f.failed ? ' · retry' : f.visited ? ' · rebuild' : ' · queued'}</option>)}
+          </select>}
           {docked && !extractionBusy && !importing && !embedded && (
             <button
               type="button"
@@ -5473,11 +5554,13 @@ export default function Home() {
         onSave={(next) => setProjectMeta(next)}
         onClose={() => setProjectSettingsOpen(false)}
       />
+      {previewStatus && <div role="status" style={{position:'fixed',zIndex:10000,top:'38%',left:'50%',transform:'translateX(-50%)',borderRadius:12,padding:20,color:'#162237',background:'white',boxShadow:'0 6px 32px #0003'}}>{previewStatus}</div>}
       {pageChoice && (
         <PageChooser
           fileName={pageChoice.fileName}
           sheets={pageChoice.sheets}
           findLabel={pageChoice.findLabel}
+          onBuild={pageChoice.onBuild ? pages => { pageChoice.onBuild!(pages); setPageChoice(null); } : undefined}
           onPick={(page) => { pageChoice.resolve(page); setPageChoice(null); }}
           onCancel={() => { pageChoice.resolve(null); setPageChoice(null); }}
         />

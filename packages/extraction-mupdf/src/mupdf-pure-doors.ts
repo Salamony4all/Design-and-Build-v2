@@ -299,7 +299,12 @@ export function wallGapWitness(
   const search = half + 220; // wide enough to capture full local wall context
   const intervals: Array<[number, number]> = [];
   let near = 0;
+  const cx = A.x + axis.x * centreAlong, cy = A.y + axis.y * centreAlong;
+  const dx = Math.abs(axis.x) * search + Math.abs(axis.y) * pad;
+  const dy = Math.abs(axis.y) * search + Math.abs(axis.x) * pad;
   for (const v of vectors) {
+    const b = v.bounds;
+    if (b && (b[2] < cx - dx || b[0] > cx + dx || b[3] < cy - dy || b[1] > cy + dy)) continue;
     const subs = v.subpaths && v.subpaths.length ? v.subpaths : [v.points];
     for (const s of subs) {
       for (let i = 0; i + 1 < s.length; i++) {
@@ -348,6 +353,8 @@ export function hingeFanWitness(leaf: DoorPrimitive, vectors: MuVector[], scaleM
     let n = 0;
     const angles: number[] = [];
     for (const v of vectors) {
+      const b = v.bounds;
+      if (b && (b[2] < H.x - 5 || b[0] > H.x + 5 || b[3] < H.y - 5 || b[1] > H.y + 5)) continue;
       const subs = v.subpaths && v.subpaths.length ? v.subpaths : [v.points];
       for (const s of subs) {
         for (let i = 0; i + 1 < s.length; i++) {
@@ -443,7 +450,15 @@ export function buildWallSourceCoverage(
     const pad = w.thickness + 6 / scaleMmPerPt;
     const intervals: Array<[number, number]> = [];
     let segCount = 0;
+    // A segment midpoint must fall inside the padded wall corridor. Its
+    // axis-aligned envelope expands by at most sqrt(2)*pad even on a diagonal.
+    const B = w.centerline.b;
+    const margin = Math.SQRT2 * pad;
+    const left = Math.min(A.x, B.x) - margin, right = Math.max(A.x, B.x) + margin;
+    const top = Math.min(A.y, B.y) - margin, bottom = Math.max(A.y, B.y) + margin;
     for (const v of vectors) {
+      const b = v.bounds;
+      if (b && (b[2] < left || b[0] > right || b[3] < top || b[1] > bottom)) continue;
       const subs = v.subpaths && v.subpaths.length ? v.subpaths : [v.points];
       for (const s of subs) {
         for (let i = 0; i + 1 < s.length; i++) {
@@ -729,13 +744,13 @@ export function resolveDoorHost(
   // primary host witness; the free leaf endpoint must NOT be the primary anchor.
   const h = hinge ?? centre;
   const ldir = leafDir ?? sub(centre, h);
-  const scored = scoreDoorHostCandidates(candidate, centre, h, ldir, walls, cfg, annotationCentre)
+  // Reject out-of-corridor walls before scoring. A full scan for each
+  // score made legacy door recovery quadratic in the number of walls.
+  const possible = walls.filter(w =>
+    pointSegmentDistance(h, w.centerline.a, w.centerline.b) <= w.thickness + cfg.hostCorridorPadPt);
+  const scored = scoreDoorHostCandidates(candidate, centre, h, ldir, possible, cfg, annotationCentre)
     .filter((x) => {
-      // Hinge must lie on a face of the candidate wall (primary witness).
-      const wall = walls.find((w) => w.physicalWallId === x.physicalWallId)!;
-      const perpH = x.hingeToCentrelineDistance;
-      const onFace = perpH <= wall.thickness + cfg.hostCorridorPadPt;
-      return onFace && x.intervalContained && x.totalHostScore > 0;
+      return x.intervalContained && x.totalHostScore > 0;
     })
     .sort((a, b) => b.totalHostScore - a.totalHostScore || a.physicalWallId.localeCompare(b.physicalWallId));
   if (!scored.length) {

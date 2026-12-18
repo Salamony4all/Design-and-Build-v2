@@ -4,6 +4,7 @@
 // apps/editor at runtime. Returns the neutral ExtractionResult (or typed errors).
 
 import { NextRequest, NextResponse, after } from 'next/server';
+import { planViewport } from './plan-viewport';
 import type { ExtractionResult } from 'design-build-extraction-contracts';
 import type { MuPdfPureWindowResult, MuPdfPureDoorResult } from 'design-build-extraction-mupdf';
 import { completeWalls } from 'design-build-extraction-mupdf';
@@ -54,20 +55,57 @@ async function extractMultiPagePlanCandidate(
   doc: any,
   bytes: Uint8Array,
   collectPageVectors: (page: any, skipImages: boolean, pageIndex: number) => any,
-  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: boolean, aiScaleHintMmPerPt?: number, exactCadScaleMmPerPt?: number) => any,
+  extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: false, aiScaleHintMmPerPt?: number, exactCadScaleMmPerPt?: number, precollected?: any) => any,
   step?: (message: string) => Promise<void>,
   /** 0-based page the user chose in the page chooser; skips the search for the plan. */
   chosenPage?: number,
   scaleHintForPage?: (page: any) => Promise<number | undefined>,
   exactCadScaleMmPerPt?: number,
 ) {
+  function trace(pageIndex: number, page: any, captured: any, hint?: number) {
+    if (!exactCadScaleMmPerPt) {
+      try {
+        const text = page.toStructuredText();
+        try {
+          if (/\b(section|elevation)\b/i.test(text.asText())) {
+            const labels = JSON.parse(text.asJSON()).blocks.flatMap((b: any) => b.lines ?? []);
+            captured.vectors = planViewport(captured.vectors, labels);
+          }
+        } finally { text.destroy(); }
+      } catch { /* Unreadable captions leave the sheet intact. */ }
+    }
+    const all = captured.vectors;
+    // Dense layered plots often contain more floor hatch and equipment marks
+    // than architecture. Keep furniture for the symbol detector, not wall pairing.
+    const dense = all.length > 40000;
+    const wallLayer = /(?:^|[-_])(?:WALLS?|WLL)(?:[-_]|$)/i;
+    const structural = /(?:^|[-_])(?:WALLS?|WLL|GLAZ|CURT|COLS?|DOOR|WIND|OPN|PART|SPS-BW|FNS-SWF|FNS-CRT)(?:[-_]|$)/i;
+    const layered = dense && all.filter((v: any) => wallLayer.test(v.layer)).length >= 500;
+    const frame = layered ? all.filter((v: any) => structural.test(v.layer) && !/PATT|HATCH/i.test(v.layer)
+      && Math.max(v.bounds[2]-v.bounds[0], v.bounds[3]-v.bounds[1]) >= 1) : all;
+    // Keep short swing arcs for scale checks. Their chords are often
+    // below the minimum drawing detail kept for furniture placement.
+    const plotVectors = layered ? all.filter((v: any) =>
+      !/PATT|HATCH|G-IMPT|[-_]VIDEO|[-_]GRID|HSL|CSX/i.test(v.layer)) : undefined;
+    const result = extractPureWallResult(bytes, pageIndex, undefined, undefined, false, hint, exactCadScaleMmPerPt,
+      {...captured, vectors: frame, plotVectors});
+    if (dense) {
+      const minSpan = Math.min(8, 160 / (result.scaleMmPerPt || 25));
+      captured.vectors = all.filter(({bounds: b, layer}: any) => {
+        if (/door|wind|glaz|[-_]OPN[-_]/i.test(layer)) return true;
+        if (layered && /PATT|HATCH|G-IMPT|[-_]VIDEO|[-_]GRID/i.test(layer)) return false;
+        return Math.max(b[2]-b[0], b[3]-b[1]) >= minSpan;
+      });
+    }
+    return result;
+  }
   const count = typeof doc.countPages === 'function' ? doc.countPages() : 1;
   if (chosenPage !== undefined && chosenPage >= 0 && chosenPage < count && count > 1) {
     const page = doc.loadPage(chosenPage);
     const captured = collectPageVectors(page, false, chosenPage);
     await step?.(`Tracing the walls of page ${chosenPage + 1}`);
     const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
-    const wallRaw = extractPureWallResult(bytes, chosenPage, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
+    const wallRaw = trace(chosenPage, page, captured, scaleHint);
     return { pageIndex: chosenPage, page, captured, wallRaw };
   }
   if (count <= 1) {
@@ -75,7 +113,7 @@ async function extractMultiPagePlanCandidate(
     const captured = collectPageVectors(page, false, 0);
     await step?.('Tracing the walls');
     const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
-    const wallRaw = extractPureWallResult(bytes, 0, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
+    const wallRaw = trace(0, page, captured, scaleHint);
     return { pageIndex: 0, page, captured, wallRaw };
   }
   const limit = Math.min(count, 25);
@@ -122,7 +160,7 @@ async function extractMultiPagePlanCandidate(
     const captured = collectPageVectors(page, false, planIdx);
     await step?.(`Tracing the walls of page ${planIdx + 1}`);
     const scaleHint = exactCadScaleMmPerPt ? undefined : await scaleHintForPage?.(page);
-    const wallRaw = extractPureWallResult(bytes, planIdx, undefined, undefined, true, scaleHint, exactCadScaleMmPerPt);
+    const wallRaw = trace(planIdx, page, captured, scaleHint);
     return { pageIndex: planIdx, page, captured, wallRaw };
 }
 
@@ -1086,7 +1124,8 @@ export async function POST(req: NextRequest) {
             const b = page.getBounds() as unknown as number[];
             return [b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, b[3] ?? 0];
           })();
-          const pureResult = wallRaw.pureResult;
+          const pureResult = wallRaw;
+
           applyCadGlazingToStraightWalls(pureResult);
           if (pureResult.ocgLayerFilter) {
             console.log(
@@ -1124,6 +1163,7 @@ export async function POST(req: NextRequest) {
           } catch (de) {
             console.warn('[MuPdfRoute Stream] door extraction warning:', de);
           }
+
           const doorHosts = new Set((earlyDoorResult?.accepted ?? []).map((a) => String(a.selectedPhysicalWallId ?? '')));
           const { full: wallsForOpenings, gone: notWalls } = dropWallsNotWalls({ wallsNotWalls, furnitureTextsFromStructuredText }, pureResult, captured.vectors as any[], page, doorHosts);
           if (notWalls.size) console.log(`[MuPdfRoute Stream] dropped ${notWalls.size} walls that are furniture or label boxes`);
@@ -1229,6 +1269,7 @@ export async function POST(req: NextRequest) {
           // STAGE 2 CHUNK: the walls (the plan went first)
           await sendChunk({
             type: 'stage-walls',
+            scaleSource: pureResult.scaleSource,
             result: wallsResult,
             completionWalls,
             curvedWalls: curved.walls,
@@ -1481,7 +1522,8 @@ export async function POST(req: NextRequest) {
     // The pure wall extractor reads this selected sheet into the neutral result.
     // Windows below REUSE the captured vectors above so
     // the geometric window pipeline never re-opens or re-parses the PDF.
-    const pureResult = wallRaw.pureResult;
+    const pureResult = wallRaw;
+
     applyCadGlazingToStraightWalls(pureResult);
     console.log(`[MuPdfRoute] Scale resolved: ${pureResult.scaleSource} (${Number(pureResult.scaleMmPerPt).toFixed(4)} mm/PDF pt) on sheet ${pageIndex + 1}.`);
     // doors are read first, against every wall: a wall that holds one stays
@@ -1501,7 +1543,7 @@ export async function POST(req: NextRequest) {
     const doorHosts = new Set((earlyDoorResult?.accepted ?? []).map((a) => String(a.selectedPhysicalWallId ?? '')));
     const { full: wallsForOpenings, gone: notWalls } = dropWallsNotWalls({ wallsNotWalls, furnitureTextsFromStructuredText }, pureResult, captured.vectors as any[], page, doorHosts);
     if (notWalls.size) console.log(`[MuPdfRoute] dropped ${notWalls.size} walls that are furniture or label boxes`);
-    const lineageStore = wallRaw.lineageStore;
+
     const tWallMs = Date.now() - tPdf0;
 
     const geometryHash = acceptedGeometryHash(pureResult.accepted);

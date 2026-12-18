@@ -558,7 +558,10 @@ export function detectWallsGeneral(
   for (const [p, v] of Lpen) if (v >= 0.05 * totPen && p > wMax) wMax = p;
   if (wMax <= 0) wMax = 1;
   const penScore = new Map<string, number>();
-  for (const [p, v] of Lpen) penScore.set(`pen:${p}`, v * Math.min(1, p / wMax));
+  // PDF hairlines (width zero) are visible. When every face uses the
+  // same hairline pen, width cannot distinguish walls from other marks.
+  const hairlinesOnly = Lpen.size === 1 && Lpen.has(0);
+  for (const [p, v] of Lpen) penScore.set(`pen:${p}`, hairlinesOnly ? v : v * Math.min(1, p / wMax));
   if (Ledge) penScore.set('edge', Ledge);
   let bestPen = 0;
   for (const v of penScore.values()) bestPen = Math.max(bestPen, v);

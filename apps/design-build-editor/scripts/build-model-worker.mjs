@@ -18,3 +18,11 @@ buildSync({
   outfile: join(dest,'model.worker.js'), platform:'browser', bundle:true,
   minify:true, target:'es2022', legalComments:'eof',
 });
+
+const pdfDir = dirname(require.resolve('mupdf'));
+const pdfDest = join(root,'public/pdf-import');
+mkdirSync(pdfDest,{recursive:true});
+for (const file of ['mupdf.js','mupdf-wasm.js','mupdf-wasm.wasm']) {
+  copyFileSync(join(pdfDir,file),join(pdfDest,file));
+}
+copyFileSync(join(pdfDir,'../LICENSE'),join(pdfDest,'LICENSE.txt'));

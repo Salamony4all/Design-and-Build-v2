@@ -65,6 +65,18 @@ export function parseTitleScales(texts: ScaleText[], pageWidthPt: number, pageHe
   // A bare "1:50" beside it is usually a scale bar's label or a key plan's, so a single
   // stated value is taken as this sheet's scale when nothing tags one to the sheet size.
   const stated = new Set<number>();
+  // CAD plotters often emit the field and its value in unrelated text blocks.
+  // Pair only a standalone metric ratio immediately to the right on the same row.
+  const labels = texts.filter(t => /^\s*scale\s*[:=]?\s*$/i.test(t.text));
+  for (const t of texts) {
+    const ratio = /^\s*1\s*[:/]\s*(\d{1,4})\s*$/.exec(t.text);
+    if (!ratio || +ratio[1]! < 5 || +ratio[1]! > 1000) continue;
+    if (labels.some(l => {
+      const h = Math.max(1, l.h, t.h);
+      const gap = t.x - l.x - l.w;
+      return gap >= -h/2 && gap <= 3*h && Math.abs(t.y + t.h/2 - l.y - l.h/2) <= h/2;
+    })) stated.add(+(Number(ratio[1]) * MM_PER_PT_AT_1_TO_1).toFixed(4));
+  }
   for (const t of texts) {
     // (not an imperial "1/8\" = 1'-0\"": that is an inch fraction, not a ratio)
     for (const m of t.text.matchAll(/\bscale\s*[:=]?\s*1\s*[:/]\s*(\d{1,4})\b(?!\s*(?:["'\u2032\u2033\u201d]|in\b|inch))/gi)) {
@@ -190,6 +202,11 @@ export function estimateScale(texts: ScaleText[], segments: ScaleSegment[], page
     let snap = titleScales.find((s) => Math.abs(s - median) / s <= 0.015);
     const own = title.forThisSheet;
     if (!snap && own && Math.abs(own - median * 10) / own <= 0.015) snap = own;
+    // Repeated furniture tags can vote for a miniature plan. Prefer an explicit
+    // title field when that would shrink the drawing by more than threefold.
+    if (!snap && own && own > median * 3 && titleScales.length === 1) {
+      return { mmPerPt: own, source: 'title-block', votes: best.votes, distinctValues: best.distinct, titleScales };
+    }
     return {
       mmPerPt: snap ?? median,
       source: snap ? 'dimension-vote+title' : 'dimension-vote',

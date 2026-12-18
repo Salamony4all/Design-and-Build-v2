@@ -18,6 +18,7 @@
  */
 import * as mupdf from 'mupdf';
 import { collectSegments, detectDoorSymbols, hostDoorSymbols, type SymbolWall } from './door-symbols';
+import { reducedPlotFactor } from './reduced-plot';
 import { estimateScale, textsFromStructuredTextJson } from './scale-detection';
 import { detectWallsGeneral, type WallRaster } from './wall-general';
 import { withoutDeskLinework } from './corner-desk';
@@ -1456,7 +1457,7 @@ function derivePureScaleMmPerPt(
   return { mmPerPt: 1, source: 'fallback' };
 }
 
-export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block' | 'ai-assisted' | 'cad-exact';
+export type PureScaleSource = 'dim-text' | 'fallback' | 'dimension-vote' | 'dimension-vote+title' | 'title-block' | 'ai-assisted' | 'cad-exact' | 'reduced-plot';
 
 /**
  * Final scale. The legacy rule above (largest number on the sheet / building width)
@@ -1513,6 +1514,7 @@ export function extractPureWallResult(
   captureLineage?: false,
   aiScaleHintMmPerPt?: number,
   exactCadScaleMmPerPt?: number,
+  precollected?: ReturnType<typeof collectPageVectors> & { plotVectors?: MuVector[] },
 ): MuPdfPureResult;
 
 export function extractPureWallResult(
@@ -1533,6 +1535,7 @@ export function extractPureWallResult(
   captureLineage = false,
   aiScaleHintMmPerPt?: number,
   exactCadScaleMmPerPt?: number,
+  precollected?: ReturnType<typeof collectPageVectors> & { plotVectors?: MuVector[] },
 ): MuPdfPureResult | MuPdfLineageAuditResult {
   const t0 = Date.now();
   const doc = mupdf.Document.openDocument(data as any, 'application/pdf');
@@ -1541,7 +1544,7 @@ export function extractPureWallResult(
   const pbRaw = page.getBounds() as unknown as number[];
   const pageBoundsMupdf: Bounds = [pbRaw[0] ?? 0, pbRaw[1] ?? 0, pbRaw[2] ?? 0, pbRaw[3] ?? 0];
   const tVc0 = Date.now();
-  const collected = collectPageVectors(page, captureLineage, pageNumber);
+  const collected = precollected ?? collectPageVectors(page, captureLineage, pageNumber);
   const layerFilter = filterVectorsForStructuralExtraction(collected.vectors);
   const vectors = layerFilter.vectors;
   const tVc = Date.now() - tVc0;
@@ -1940,7 +1943,7 @@ export function extractPureWallResult(
   };
 
   const total = Date.now() - t0;
-  const { mmPerPt: scaleMmPerPt, source: scaleSource } = resolveScale(
+  let { mmPerPt: scaleMmPerPt, source: scaleSource } = resolveScale(
     page,
     vectors,
     pageBoundsMupdf,
@@ -1948,6 +1951,18 @@ export function extractPureWallResult(
     aiScaleHintMmPerPt,
     exactCadScaleMmPerPt,
   );
+  // A scale field may belong to the original sheet before printing at a
+  // smaller size. Never override CAD coordinates or a dimension-line vote.
+  if (scaleSource === 'title-block' && precollected?.plotVectors) {
+    const symbols = detectDoorSymbols(collectSegments(precollected.plotVectors), scaleMmPerPt, {
+      minLeafMm: 210, maxLeafMm: 1400, hostCorridorPadPt: 18,
+    });
+    const factor = reducedPlotFactor(symbols.map(s => s.radiusPt * scaleMmPerPt));
+    if (factor !== 1) {
+      scaleMmPerPt *= factor;
+      scaleSource = 'reduced-plot';
+    }
+  }
   const pureResult: MuPdfPureResult = {
     pageBoundsMupdf,
     activeBuildingRegionMupdf: roiMupdf,

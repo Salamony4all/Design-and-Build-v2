@@ -1,76 +1,125 @@
-// features/conversation/PageChooser.tsx
-// Which sheet of a multi-page drawing set to build. The app used to guess by reading the walls
-// of up to six sheets (a minute or two on a large set, and sometimes the wrong sheet); picking
-// one reads that sheet only. "Find it for me" keeps the old search.
 'use client';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import styles from './PageChooser.module.css';
 
 export interface SheetSummary { page: number; title: string; likely: boolean; thumbnail: string }
-export interface SheetList { pageCount: number; shown: number; suggested: number; pages: SheetSummary[] }
+export interface SheetList {
+  pageCount: number;
+  shown: number;
+  suggested: number;
+  pages: SheetSummary[];
+  detail?: (page: number, show: (image: Blob) => void) => () => void;
+}
 
 export interface PageChooserProps {
   fileName: string;
   sheets: SheetList;
   findLabel?: string;
-  /** page: 1-based sheet, 0 = let the app find the plan */
+  onBuild?: (pages: number[]) => void;
   onPick: (page: number) => void;
   onCancel: () => void;
 }
 
-export function PageChooser({ fileName, sheets, findLabel, onPick, onCancel }: PageChooserProps) {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
-  if (!mounted || typeof document === 'undefined') return null;
+type Hover = { sheet: SheetSummary; side: 'left' | 'right' };
 
-  return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="Choose the sheet to build"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}
-      style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(2,6,23,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-      <div style={{ width: 'min(920px, 100%)', maxHeight: '90vh', overflow: 'auto', background: '#0f172a', color: '#e2e8f0', borderRadius: 16, border: '1px solid rgba(148,163,184,0.25)', padding: 20, boxShadow: '0 24px 64px rgba(0,0,0,0.5)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-          <div>
-            <div style={{ fontSize: 17, fontWeight: 700 }}>Which sheet is the floor plan?</div>
-            <div style={{ fontSize: 13, color: '#94a3b8', marginTop: 4 }}>
-              {fileName} has {sheets.pageCount} sheets{sheets.shown < sheets.pageCount ? ` (the first ${sheets.shown} are shown)` : ''}. Pick the one to build; only that sheet is read.
-            </div>
-          </div>
-          <button type="button" onClick={onCancel} aria-label="Close" style={{ background: 'none', border: 0, color: '#94a3b8', fontSize: 22, cursor: 'pointer', lineHeight: 1 }}>×</button>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 12, marginTop: 16 }}>
-          {sheets.pages.map((s) => (
-            <button key={s.page} type="button" onClick={() => onPick(s.page)}
-              style={{ textAlign: 'left', background: s.page === sheets.suggested ? 'rgba(37,99,235,0.18)' : 'rgba(30,41,59,0.7)', border: s.page === sheets.suggested ? '2px solid #3b82f6' : '1px solid rgba(148,163,184,0.2)', borderRadius: 12, padding: 8, cursor: 'pointer', color: 'inherit' }}>
-              <div style={{ background: '#fff', borderRadius: 8, height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                <img src={s.thumbnail} alt={`Sheet ${s.page}`} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
-              </div>
-              <div style={{ fontSize: 12, fontWeight: 700, marginTop: 6 }}>
-                Sheet {s.page}
-                {s.page === sheets.suggested ? <span style={{ marginLeft: 6, color: '#60a5fa' }}>· suggested</span> : s.likely ? <span style={{ marginLeft: 6, color: '#93c5fd' }}>· plan?</span> : null}
-              </div>
-              {s.title && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={s.title}>{s.title}</div>}
-            </button>
-          ))}
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
-          <button type="button" onClick={onCancel} style={{ background: 'transparent', border: '1px solid rgba(148,163,184,0.35)', color: '#cbd5e1', borderRadius: 10, padding: '8px 14px', cursor: 'pointer' }}>Cancel</button>
-          <button type="button" onClick={() => onPick(0)} style={{ background: '#334155', border: 0, color: '#fff', borderRadius: 10, padding: '8px 14px', cursor: 'pointer' }}>{findLabel ?? 'Find it for me (slower)'}</button>
-          <button type="button" onClick={() => onPick(sheets.suggested)} style={{ background: '#2563eb', border: 0, color: '#fff', borderRadius: 10, padding: '8px 14px', cursor: 'pointer', fontWeight: 600 }}>Build sheet {sheets.suggested}</button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+function Preview({hover, detail}: {hover: Hover; detail: SheetList['detail']}) {
+  const [image, setImage] = useState('');
+  useEffect(() => {
+    let url = '';
+    const cancel = detail?.(hover.sheet.page, blob => {
+      url = URL.createObjectURL(blob);
+      setImage(url);
+    });
+    return () => {
+      cancel?.();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [hover.sheet.page, detail]);
+  return (
+    <aside className={styles.preview} data-side={hover.side} aria-label="Sheet preview">
+      <div><strong>Sheet {hover.sheet.page}</strong> {hover.sheet.title}</div>
+      <img src={image || hover.sheet.thumbnail} alt={`Preview of sheet ${hover.sheet.page}`} />
+    </aside>
   );
 }
 
-/** Pages in a PDF by its page objects; 0 when it cannot tell (compressed object streams). */
-export function roughPdfPageCount(bytes: Uint8Array): number {
-  const text = new TextDecoder('latin1').decode(bytes.length > 8_000_000 ? bytes.subarray(0, 8_000_000) : bytes);
-  const m = text.match(/\/Type\s*\/Page(?![a-zA-Z])/g);
-  return m ? m.length : 0;
+export function PageChooser({ fileName, sheets, findLabel, onBuild, onPick, onCancel }: PageChooserProps) {
+  const [selected, select] = useState<number[]>([]);
+  const [target, setTarget] = useState<Hover | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
+  function hide() { setTarget(null); setHover(null); }
+  function inspect(sheet: SheetSummary, element: HTMLElement) {
+    if (!sheet.thumbnail) return;
+    const rect = element.getBoundingClientRect();
+    setTarget({sheet, side: rect.left + rect.width / 2 < window.innerWidth / 2 ? 'right' : 'left'});
+  }
+  useEffect(() => {
+    if (!target) return;
+    const timer = window.setTimeout(() => setHover(target), 320);
+    return () => window.clearTimeout(timer);
+  }, [target]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (hover) hide(); else onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hover, onCancel]);
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="Choose the sheet to build" className={styles.backdrop}
+      onMouseDown={e => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div className={styles.panel}>
+        <div className={styles.header}>
+          <div>
+            <h2>{onBuild ? 'Select floor plans' : 'Choose a floor plan'}</h2>
+            <p>{fileName} · {sheets.shown < sheets.pageCount ? `First ${sheets.shown} of ` : ''}{sheets.pageCount} sheets</p>
+            <p>Hover to preview. {onBuild ? 'Select sheets in the order you want them built.' : 'Choose one sheet to build.'}</p>
+          </div>
+          <button type="button" onClick={onCancel} aria-label="Close" className={styles.close}>×</button>
+        </div>
+        <div className={styles.grid} onScroll={hide}>
+          {sheets.pages.map(s => {
+            const active = onBuild ? selected.includes(s.page) : s.page === sheets.suggested;
+            return (
+              <button key={s.page} type="button" className={styles.card} data-active={active}
+                aria-pressed={onBuild ? active : undefined}
+                onPointerEnter={e => { if (e.pointerType === 'mouse') inspect(s, e.currentTarget); }}
+                onPointerLeave={hide} onBlur={hide}
+                onFocus={e => { if (e.currentTarget.matches(':focus-visible')) inspect(s, e.currentTarget); }}
+                onClick={() => {
+                  hide();
+                  if (!onBuild) return onPick(s.page);
+                  select(prev => prev.includes(s.page) ? prev.filter(i => i !== s.page) : [...prev, s.page]);
+                }}>
+                <span className={styles.paper}>
+                  {s.thumbnail ? <img src={s.thumbnail} alt={`Sheet ${s.page}`} /> : 'No preview'}
+                </span>
+                <strong>Sheet {s.page}
+                  {active ? <span>{onBuild ? '✓ Selected' : 'Suggested'}</span> : s.likely && <span>Plan</span>}
+                </strong>
+                {s.title && <small>{s.title}</small>}
+              </button>
+            );
+          })}
+        </div>
+        <div className={styles.footer}>
+          {onBuild && <small>Switching sheets discards unsaved edits. Dense sheets may omit imported graphics and patterns.</small>}
+          <button type="button" onClick={onCancel}>Cancel</button>
+          {onBuild ? <>
+            <button type="button" onClick={() => select(selected.length ? [] : sheets.pages.map(p => p.page))}>{selected.length ? 'Clear' : 'Select all'}</button>
+            <button type="button" className={styles.primary} disabled={!selected.length} onClick={() => onBuild(selected)}>Build selected ({selected.length})</button>
+          </> : <>
+            <button type="button" onClick={() => onPick(0)}>{findLabel ?? 'Find it for me (slower)'}</button>
+            <button type="button" className={styles.primary} onClick={() => onPick(sheets.suggested)}>Build sheet {sheets.suggested}</button>
+          </>}
+        </div>
+      </div>
+      {hover && <Preview key={hover.sheet.page} hover={hover} detail={sheets.detail} />}
+    </div>,
+    document.body,
+  );
 }
