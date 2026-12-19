@@ -781,7 +781,7 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
         : null;
       if (uploadedGlb?.directGlbUrl) {
         const fitted = fitFreeModel(
-          { widthM: p.widthM, depthM: p.depthM, heightM: p.heightM, angle: p.angle, facing: p.facing },
+          { kind: p.kind, subtype: p.subtype, widthM: p.widthM, depthM: p.depthM, heightM: p.heightM, angle: p.angle, facing: p.facing },
           {
             provider: uploadedGlb.brand || 'Custom GLB',
             id: uploadedGlb.id,

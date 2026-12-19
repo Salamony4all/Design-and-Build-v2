@@ -42,6 +42,14 @@ describe('free models', () => {
     const ped = fitFreeModel({ widthM: 0.42, depthM: 0.58, heightM: 0.6, angle: 0 }, chest);
     expect((ped.asset.dimensions as number[])[1]).toBeCloseTo(0.6, 2);
   });
+  it('keeps the entire task chair proportional when the plan reports only seat height', () => {
+    const model: FreeModel = { provider: 'Custom GLB', id: 'chair', name: 'Chair', license: 'custom-upload',
+      authors: [], pageUrl: '/chair.glb', src: '/chair.glb', dimensionsM: [0.723, 1.021, 0.674] };
+    const chair = { kind: 'seat', subtype: 'task-chair', widthM: 0.787, depthM: 0.627, heightM: 0.45, angle: 0 };
+    const { asset } = fitFreeModel(chair, model);
+    expect(asset.scale).toEqual([1.089, 1.089, 1.089]);
+    expect(fitFreeModel({ ...chair, heightM: 1.021 }, model).asset.scale).toEqual([1, 1, 1]);
+  });
   it('packs a valid self-contained GLB 2.0 binary with embedded BIN chunk and no external URI', () => {
     const g = { asset: { version: '2.0' }, images: [{}], textures: [{}], samplers: [{}], materials: [{}], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }], buffers: [{ uri: 'x.bin', byteLength: 5 }] };
     const glb = packShapeOnlyGlb(g, new Uint8Array([1, 2, 3, 4, 5]));

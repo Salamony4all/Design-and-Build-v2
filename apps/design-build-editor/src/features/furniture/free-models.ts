@@ -148,16 +148,23 @@ const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** The model sized to the piece's outline and turned to its front, as an item asset. */
 export function fitFreeModel(
-  piece: { widthM: number; depthM: number; heightM?: number; angle: number; facing?: number },
+  piece: { kind?: string; subtype?: string; widthM: number; depthM: number; heightM?: number; angle: number; facing?: number },
   model: FreeModel,
 ): { asset: Record<string, unknown>; rotationY: number } {
   const [natW, natH, natD] = model.dimensionsM;
   const swap = natD > natW * 1.15 && piece.widthM >= piece.depthM;
-  // the outline decides width and depth; the piece's own height (when the reader gives one)
-  // decides height, so a tall chest found for a desk pedestal is cut down to pedestal height
-  const rw = clamp((swap ? piece.depthM : piece.widthM) / Math.max(natW, 0.1), 0.2, 3);
-  const rd = clamp((swap ? piece.widthM : piece.depthM) / Math.max(natD, 0.1), 0.2, 3);
-  const rh = piece.heightM && piece.heightM > 0.2 ? clamp(piece.heightM / Math.max(natH, 0.1), 0.25, 2.5) : 1;
+  // A plan's 450 mm seat height excludes the backrest. Keep individual chairs
+  // proportional even when the symbol shows only the cushion or a tucked chair.
+  const chair = piece.kind === 'seat' && (!piece.subtype || /chair|stool/.test(piece.subtype));
+  const uniform = chair ? clamp(
+    piece.heightM && piece.heightM > 0.65
+      ? piece.heightM / Math.max(natH, 0.1)
+      : Math.max(piece.widthM, piece.depthM) / Math.max(natW, natD, 0.1),
+    0.85, 1.2,
+  ) : undefined;
+  const rw = uniform ?? clamp((swap ? piece.depthM : piece.widthM) / Math.max(natW, 0.1), 0.2, 3);
+  const rd = uniform ?? clamp((swap ? piece.widthM : piece.depthM) / Math.max(natD, 0.1), 0.2, 3);
+  const rh = uniform ?? (piece.heightM && piece.heightM > 0.2 ? clamp(piece.heightM / Math.max(natH, 0.1), 0.25, 2.5) : 1);
   const hasFacing = typeof piece.facing === 'number' && Number.isFinite(piece.facing);
   const rotationY = r3(hasFacing ? Math.PI / 2 - (piece.facing as number) : -piece.angle + (swap ? Math.PI / 2 : 0));
   return {
