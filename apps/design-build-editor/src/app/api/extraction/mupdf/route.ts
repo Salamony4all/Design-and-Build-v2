@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse, after } from 'next/server';
 import { planViewport } from './plan-viewport';
+import { specialistFurniture } from './specialist-furniture';
 import type { ExtractionResult } from 'design-build-extraction-contracts';
 import type { MuPdfPureWindowResult, MuPdfPureDoorResult } from 'design-build-extraction-mupdf';
 import { completeWalls } from 'design-build-extraction-mupdf';
@@ -91,6 +92,9 @@ async function extractMultiPagePlanCandidate(
       {...captured, vectors: frame, plotVectors});
     if (dense) {
       const minSpan = Math.min(8, 160 / (result.scaleMmPerPt || 25));
+      // Short strokes are useful to the bench reader but join neighbouring
+      // seats into a single cluster in the main furniture detector.
+      captured.benchVectors = all.filter((v: any) => /(?:^|[-_])FURN(?:ITURE)?$/i.test(v.layer));
       captured.vectors = all.filter(({bounds: b, layer}: any) => {
         if (/door|wind|glaz|[-_]OPN[-_]/i.test(layer)) return true;
         if (layered && /PATT|HATCH|G-IMPT|[-_]VIDEO|[-_]GRID/i.test(layer)) return false;
@@ -576,6 +580,7 @@ async function furnitureFor(
   ai?: FurnitureAi | null,
   onDetected?: (furniture: any) => Promise<void> | void,
   cadBlocks?: readonly CadSemanticBlock[],
+  benchVectors?: import('design-build-extraction-mupdf').MuVector[],
 ) {
   const none = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
   if (pureResult.scaleSource === 'fallback') return none;
@@ -600,10 +605,17 @@ async function furnitureFor(
     ];
     let dropped: any[] = [];
     const read = lib.detectFurniture(
-      { vectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds, roomVision: !!ai },
+      { vectors, benchVectors, scaleMmPerPt: pureResult.scaleMmPerPt, within, texts, walls, claimedVectorIds, roomVision: !!ai },
       undefined,
       ai ? { broadPieces: (rows) => { dropped = rows.filter((r) => !r.decision); } } : undefined,
     );
+    const enrich = (initial: typeof read.pieces) => {
+      const pieces = specialistFurniture(initial, vectors, texts, pureResult.scaleMmPerPt / 1000, within);
+      if (pieces === initial) return {};
+      return { pieces, types: lib.groupFurnitureTypes(pieces),
+        layers: [...new Set([...read.layers,...pieces.map(p=>p.layer)])] };
+    };
+    if (!ai) Object.assign(read, enrich(read.pieces));
     // Keep the drawing anchors internal until recognition finishes. Streaming an
     // early furniture payload installs provisional models and can bind stale VE types.
     if (!ai && onDetected) {
@@ -635,6 +647,7 @@ async function furnitureFor(
       check = checked.check;
       console.log(`[MuPdfRoute] Furniture check (${check.model}): ${check.asked} asked, ${check.answered} answered, ${check.changes.length} changes in ${check.ms} ms${check.skipped ? ` (${check.skipped}${check.refused ? `: ${check.refused}` : ''})` : ''}.`);
     }
+    if (ai) Object.assign(found, enrich(found.pieces));
     const output = serializeFurniture(lib, createCoordinateFrame, pureResult, found, check, cadBlocks);
     const facing = output.pieces.filter((p: any) => typeof p.facing === 'number').length;
     const broadCount = output.pieces.filter((p: any) => p.sourceMode === 'broad').length;
@@ -702,6 +715,8 @@ function serializeFurniture(
     angle: p.angle,
     ...(p.label ? { label: p.label } : {}),
     ...(typeof p.facing === 'number' ? { facing: planAngle(p.center, p.facing), facingBy: p.facingBy } : {}),
+    ...(p.libraryModelId ? {libraryModelId:p.libraryModelId} : {}),
+    ...(p.rowPath ? {rowPathM:p.rowPath.map(toM)} : {}),
     centerM: toM(p.center),
     outlineM: p.outline.map(toM),
     ...(Array.isArray(p.subParts) && p.subParts.length
@@ -1096,7 +1111,7 @@ export async function POST(req: NextRequest) {
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
       // A read with the AI furniture check is a read of its own (another answer for the same file).
-      const runKey = extractionKey(originalBytesForHash) + ':desk-panels-v1' + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.extendedReview ? 'extended' : 'standard'}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
+      const runKey = extractionKey(originalBytesForHash) + ':specialist-furniture-v2' + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.extendedReview ? 'extended' : 'standard'}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
       const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
           if (cadImportSummary) {
@@ -1438,7 +1453,7 @@ export async function POST(req: NextRequest) {
                   initialFurnitureSent = true;
                 }
               },
-              cadImportInfo?.cadBlocks,
+              cadImportInfo?.cadBlocks, captured.benchVectors,
             );
           }
 
@@ -1874,7 +1889,7 @@ export async function POST(req: NextRequest) {
     // found (its own readers set aside what is furniture), so a dropped tag or bar never comes
     // back as a piece
     const furniture = readFurniture
-      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi, undefined, cadImportInfo?.cadBlocks)
+      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi, undefined, cadImportInfo?.cadBlocks, captured.benchVectors)
       : NO_FURNITURE;
     const wallsResult = curved.dropWallIds.size
       ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }

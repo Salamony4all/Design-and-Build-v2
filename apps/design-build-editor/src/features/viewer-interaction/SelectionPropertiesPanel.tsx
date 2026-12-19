@@ -1456,6 +1456,9 @@ function ScultaItemStudioSection({
 
 function defaultSwapCategory(node?: Record<string, unknown>): WorkspaceLibraryCategory | 'all' {
   const meta = (node?.metadata ?? {}) as Record<string, unknown>;
+  const libraryId = String(meta.libraryId ?? meta.catalogId ?? '');
+  if (libraryId.startsWith('auditorium-')) return 'auditorium';
+  if (/^(library-|workspace-bay|archive-shelf)/.test(libraryId)) return 'workstations';
   const hay = `${meta.kind ?? ''} ${meta.subtype ?? ''} ${node?.name ?? ''}`.toLowerCase();
   if (/workstation|desk|cubicle|task-chair|office/.test(hay)) return 'narbutas';
   if (/bed|nightstand|wardrobe|dresser|hotel/.test(hay)) return 'beddings';

@@ -29,6 +29,7 @@
  */
 import type { Bounds, MuVector, Vec2 } from './vector-device';
 import { labelledShowerTrays } from './shower-trays';
+import { pairedBenchRuns } from './paired-bench-runs';
 import { closedCornerLinework, pairedCornerPanels, readCornerTop } from './corner-desk';
 import { fitCircle } from './curved-walls';
 import { pieceFacings, type FacingCue, type FacingWall } from './furniture-facing';
@@ -283,7 +284,10 @@ export const FURNITURE_DEFAULTS: FurnitureConfig = {
 /** Layers that hold furniture, fittings or fixtures. */
 export const FURNITURE_LAYER_RE = /furn|mobil|am[eé]nag|seat|chair|sofa|ff&?e|\bffe\b|ffande|planter|plant|verdure|v[eé]g[eé]t|eq(ui)?p|eqmp|appliance|casework|millwork|joinery|sanit|plumb|toilet|lavatory|sink|shower|bath\b|kitch|cuisine|culinar|wardrobe|cabinet|cupboard|workstation|loose|fixture|fixt/i;
 /** Layers that are something else even when their name mentions furniture. */
-export const NOT_FURNITURE_LAYER_RE = /menuis|door|porte|window|fen[eê]tre|glaz|vitr|\bwall|mur\b|dim|cotat|text|txt|anno|axe|axis|grid|hatch|hach|ceil|plafond|floor|\bsol\b|stair|escalier|tblock|title|cartouche/i;
+// IDEN layers hold boxed identifiers and leaders. Their text is still available
+// for labelling, but tracing the boxes produces hundreds of false desks.
+// SPS-RCN is a structural concrete layer. Its grid of columns resembles seats.
+export const NOT_FURNITURE_LAYER_RE = /menuis|door|porte|window|fen[eê]tre|glaz|vitr|\bwall|mur\b|dim|cotat|text|txt|anno|(?:^|[-_ ])(?:iden|sps[-_]rcn)(?:$|[-_ ])|axe|axis|grid|hatch|hach|ceil|plafond|floor|\bsol\b|stair|escalier|tblock|title|cartouche/i;
 
 export function furnitureFamily(layer: string): FurnitureFamily {
   if (/sanit|plumb|toilet|wc\b/i.test(layer)) return 'sanitary';
@@ -867,6 +871,8 @@ export function groupFurnitureTypes(pieces: FurniturePiece[]): FurnitureType[] {
 export function detectFurniture(
   input: {
     vectors: MuVector[];
+    /** Dense plots can omit chair detail from the general symbol reader. */
+    benchVectors?: readonly MuVector[];
     scaleMmPerPt: number;
     within?: Bounds | null;
     texts?: FurnitureText[];
@@ -2126,6 +2132,41 @@ export function detectFurniture(
       const u=p.outline.map(q=>c*q.x+s*q.y), v=p.outline.map(q=>-s*q.x+c*q.y);
       const a=(Math.min(...u)+Math.max(...u))/2, b=(Math.min(...v)+Math.max(...v))/2;
       p.center={x:c*a-s*b, y:s*a+c*b};
+    }
+  }
+
+  // Restore interrupted benches before the opposed seats can suggest a meeting table.
+  if (mode === 'auto' && readable && !scene) {
+    const benchVectors = input.benchVectors ?? strokes
+      .filter(s => s.family === 'furniture' && s.sourceMode === 'layer')
+      .map(s => s.v);
+    const restored = new Set<FurniturePiece>();
+    for (const run of pairedBenchRuns(benchVectors, mPerPt)) {
+      const [desk, ...seats] = run;
+      if (within && desk.outline.some(p => p.x < within[0] || p.x > within[2] ||
+        p.y < within[1] || p.y > within[3])) continue;
+      if (distinctWallsCrossed([[...desk.outline, desk.outline[0]]]) ||
+          seats.some(s => segCrossesWall(s.center, desk.center))) continue;
+      const ids = new Set(run.flatMap(p => p.vectorIds));
+      const displaced = new Set<number>();
+      let conflict = false;
+      for (const [i, p] of out.entries()) {
+        // Adjacent kits share the side edge at their joint.
+        if (!restored.has(p) && p.vectorIds.some(id => ids.has(id))) displaced.add(i);
+        else if (run.some(q => pointInPolygon(p.center, q.outline) || pointInPolygon(q.center, p.outline))) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) continue;
+      for (const i of [...displaced].reverse()) {
+        out.splice(i, 1);
+        outLines.splice(i, 1);
+      }
+      out.push(...run);
+      for (const p of run) restored.add(p);
+      outLines.push(...run.map(p => [p.outline]));
+      out.forEach((p, i) => { p.id = `fp_${i + 1}`; });
     }
   }
 

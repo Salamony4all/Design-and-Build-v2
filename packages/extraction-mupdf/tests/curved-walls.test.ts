@@ -100,6 +100,16 @@ function stroke(commands: Cmd[], widthPt: number, color: number[] = [0, 0, 0]): 
 const C = { x: 600, y: 600 };
 
 describe('curved walls from drawing arcs', () => {
+  it('keeps seating arcs out of the shell while retaining dedicated pod layers', () => {
+    const read = (layer: string) => detectCurvedWalls({
+      vectors: [2.5,2.7].map(r=>({...stroke(arcCommands(C.x,C.y,pt(r),.5,.5+deg(300)),1.4),layer})),
+      scaleMmPerPt:SCALE,
+    });
+    expect(read('7-DCR-FRN').segments).toHaveLength(0);
+    expect(read('I-FURN').segments).toHaveLength(0);
+    expect(read('I-FURN-POD').pods).toHaveLength(1);
+  });
+
   it('finds a round pod with its door gap from two heavy concentric faces', () => {
     const a0 = 0.5, a1 = 0.5 + deg(300);
     const vectors = [

@@ -75,6 +75,12 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
           COMMERCIAL_GLB_BY_SLUG.has(item.commercialSlug),
           `Missing commercial GLB slug "${item.commercialSlug}" for ${item.id}`,
         ).toBe(true);
+      } else if (item.directGlbUrl) {
+        expect(item.directGlbUrl).toMatch(/\.glb($|\?)/);
+        if (item.directGlbUrl.startsWith('/items/')) {
+          expect(existsSync('public'+item.directGlbUrl),item.id).toBe(true);
+          expect(existsSync('public'+getWorkspaceLibraryThumbnail(item)),item.id).toBe(true);
+        }
       } else {
         expect(item.procedural).toBeDefined();
       }
@@ -93,7 +99,7 @@ describe('Expanded Commercial 3D Models Library & Brand GLB Hardening', () => {
   });
 
   it('builds non-empty 3D Three.js geometry for every procedural workspace, retail, fashion, kiosk & booth model', () => {
-    const proceduralItems = WORKSPACE_MODEL_LIBRARY.filter((m) => !m.commercialSlug);
+    const proceduralItems = WORKSPACE_MODEL_LIBRARY.filter((m) => m.procedural);
     expect(proceduralItems.length).toBeGreaterThanOrEqual(25);
 
     for (const item of proceduralItems) {

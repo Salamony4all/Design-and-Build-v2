@@ -75,8 +75,67 @@ describe('furniture layers', () => {
     expect(isFurnitureLayer('A57 Furniture')).toBe(true);
     expect(isFurnitureLayer('VERDURE ARBRE POOL')).toBe(true);
     expect(isFurnitureLayer('A-WALL')).toBe(false);
+    expect(isFurnitureLayer('I-FURN-IDEN')).toBe(false);
+    expect(isFurnitureLayer('M-EQPM_IDEN_02')).toBe(false);
+    expect(isFurnitureLayer('Residential Furniture')).toBe(true);
     expect(isFurnitureLayer('FURNITURE layout_Office$0$2D Menuiserie - Aluminium')).toBe(false);
     expect(isFurnitureLayer(undefined)).toBe(false);
+  });
+});
+
+describe('back-to-back benches with chair breaks in the desktop', () => {
+  function bench(vertical: boolean, occupied: boolean, pairs = 2) {
+    const vectors: MuVector[] = [];
+    const p = (u: number, v: number) => ({
+      x: O.x + pt(vertical ? v : u), y: O.y + pt(vertical ? u : v),
+    });
+    const add = (a: Vec2, b: Vec2) => vectors.push(line(a, b, 'I-FURN'));
+    for (let i = 0; i < pairs; i++) {
+      const u = i * 1.6;
+      add(p(u, 0), p(u + 1.6, 0));
+      for (const sign of [-1, 1]) {
+        const front = sign * 0.8;
+        for (const x of [u, u + 1.6]) add(p(x, 0), p(x, front));
+        add(p(u, front), p(u + 0.59, front));
+        add(p(u + 1.014, front), p(u + 1.6, front));
+        if (!occupied) continue;
+        const rim = (i: number) => p(u + 0.8 + 0.33 * Math.cos(i * Math.PI / 12),
+          sign * (1.06 + 0.3 * Math.sin(i * Math.PI / 12)));
+        for (let i = 0; i < 24; i++) add(rim(i), rim(i + 1));
+      }
+    }
+    return vectors;
+  }
+
+  it.each([false, true])('keeps the measured run and four seats, vertical = %s', (vertical) => {
+    const { pieces } = detectFurniture({ vectors: bench(vertical, true), scaleMmPerPt: SCALE });
+    const desks = pieces.filter(p => p.subtype === 'workstation');
+    expect(desks).toHaveLength(1);
+    expect(desks[0]).toMatchObject({ widthM: 3.2, depthM: 1.6, angle: vertical ? Math.PI / 2 : 0 });
+    const seats = pieces.filter(p => p.subtype === 'task-chair');
+    expect(seats).toHaveLength(4);
+    expect(pieces).toHaveLength(5);
+    for (const seat of seats) {
+      const axis = vertical ? 'x' : 'y';
+      expect(Math.abs(seat.center[axis] - desks[0].center[axis])).toBeGreaterThan(pt(0.8 + seat.depthM / 2));
+    }
+  });
+
+  it('does not invent chairs at repeated panel lines', () => {
+    const { pieces } = detectFurniture({ vectors: bench(false, false), scaleMmPerPt: SCALE });
+    expect(pieces.some(p => p.subtype === 'task-chair')).toBe(false);
+  });
+
+  it('tiles a longer run with no missing or duplicate chairs', () => {
+    const { pieces } = detectFurniture({ vectors: bench(false, true, 5), scaleMmPerPt: SCALE });
+    expect(pieces.filter(p => p.subtype === 'workstation').map(p => p.widthM)).toEqual([4.8, 3.2]);
+    expect(pieces.filter(p => p.subtype === 'task-chair')).toHaveLength(10);
+  });
+
+  it('reads small chair strokes retained separately on dense sheets and respects the viewport', () => {
+    const input = { vectors: bench(true, false), benchVectors: bench(true, true), scaleMmPerPt: SCALE };
+    expect(detectFurniture(input).pieces.filter(p => p.subtype === 'task-chair')).toHaveLength(4);
+    expect(detectFurniture({ ...input, within: [0, 0, 40, 40] }).pieces).toHaveLength(0);
   });
 });
 
@@ -169,7 +228,7 @@ describe('detectFurniture', () => {
   });
 
   it('ignores the same drawing on wall and door layers', () => {
-    const vectors = [...chair(O, 1, 1, 'A-WALL'), ...chair(O, 3, 1, 'Menuiserie - Bois')];
+    const vectors = [...chair(O, 1, 1, 'A-WALL'), ...chair(O, 3, 1, 'Menuiserie - Bois'), ...chair(O, 5, 1, '2-SPS-RCN')];
     expect(detectFurniture({ vectors, scaleMmPerPt: SCALE }).pieces).toHaveLength(0);
   });
 

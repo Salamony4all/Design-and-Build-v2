@@ -23,6 +23,7 @@ import {
   registerManagedGlbBlob,
 } from './plan-furniture';
 import {
+  libraryAssetUrl,
   PRELOAD_PRIORITY_GLB_SLUGS,
   WORKSPACE_LIBRARY_BY_ID,
   WORKSPACE_LIBRARY_CATEGORIES,
@@ -105,7 +106,7 @@ export async function resolveWorkspaceLibraryAsset(
       category: 'furniture',
       tags: ['floor', ...item.tags],
       name: item.name,
-      src: item.directGlbUrl,
+      src: libraryAssetUrl(item.directGlbUrl, originOverride),
       thumbnail: getWorkspaceLibraryThumbnail(item, originOverride),
       dimensions: [...item.dimensionsM],
       offset: [0, item.offsetY ?? 0, 0],

@@ -1,3 +1,4 @@
+import { specialistLayout } from './specialist-layout';
 import { meetingLayout } from './meeting-tables';
 import { clearMeetingChairs } from './meeting-clearance';
 import { deskKit, fitNovaBase, hasReturn } from './desk-kit';
@@ -53,6 +54,8 @@ import {
 } from './architectural-features';
 
 export interface PlanFurniturePiece {
+  libraryModelId?: string;
+  rowPathM?: {x:number; y:number}[];
   id: string;
   typeId: string;
   layer: string;
@@ -743,6 +746,26 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       const archLocked = isArchitectural3DLockedPiece(p);
       const name = planFurnitureName(p);
 
+      const specialist = specialistLayout(p);
+      if (specialist.length) {
+        specialist.forEach(({asset,position,rotation},i) => {
+          const node = ItemNode.parse({
+            id:uid('item'), parentId, name:p.rowPathM ? 'Auditorium row · indicative seating' : asset.name,
+            position,rotation,asset,
+            metadata:{
+              source:PLAN_FURNITURE_SOURCE, pieceId:i ? p.id+'__bay_'+i : p.id,
+              ...(specialist.length>1 ? {parentPieceId:p.id,tiledBayIndex:i,tiledBayCount:specialist.length} : {}),
+              typeId:p.typeId,kind:p.kind,subtype:p.subtype,shape:p.shape,layer:p.layer,
+              libraryId:asset.id,catalogId:asset.id,sizeM:[asset.dimensions[0],asset.dimensions[2]],
+              modelSource:{provider:'Design & Build',id:asset.id,src:asset.src,purpose:'specialist-layout'},
+              ...facingMetadata(p),
+            },
+          } as never) as AnyNode;
+          ops.push({node,parentId});
+        });
+        continue;
+      }
+
       // 0. User-uploaded / Supabase custom_glb_models take top automatic priority when matched
       const meeting = !archLocked ? meetingLayout(p, undefined, f.pieces) : null;
       if (meeting) {
@@ -1176,6 +1199,20 @@ export async function applyProducts(f: PlanFurniture, products: MatchProduct[], 
 
     const supplied = product?.modelGlbUrl;
     const generic = !supplied || resolveCommercialEntryFromGlbUrl(supplied) || /\/(?:api\/models|items\/commercial)\//i.test(supplied);
+    // Keep measured hall banks and reading furniture when Furnish has
+    // only a generic dining, bench or office substitute.
+    if (piece.libraryModelId && (generic || piece.rowPathM) &&
+        (meta.modelSource as {purpose?:string})?.purpose === 'specialist-layout') {
+      if (product) placed++;
+      for (const node of pieceHits) {
+        const metadata = {...node.node.metadata as Record<string,unknown>};
+        if (product) metadata.product = {id:product.id,description:product.description,
+          brand:product.brand,model:product.model,finishes:product.finishes,productSpecificModel:false};
+        else delete metadata.product;
+        scene().updateNode(node.id,{metadata});
+      }
+      continue;
+    }
     const meeting = !archLocked && generic ? meetingLayout(piece, product, f.pieces) : null;
     const tiled = typeof meta.tiledBayIndex === 'number';
     // Upgrade legacy commercial bays even when Furnish has no product for the row.

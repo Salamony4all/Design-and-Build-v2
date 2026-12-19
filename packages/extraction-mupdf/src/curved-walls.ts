@@ -413,6 +413,10 @@ function findFaces(vectors: MuVector[], cfg: CurvedWallConfig, mPerPt: number) {
     return true;
   };
   for (const v of vectors) {
+    // Concentric upholstery edges, study screens and folded seat banks can
+    // otherwise become full-height walls. Keep explicit pod and partition layers.
+    if (/(?:^|[-_ ])(?:FRN|FURT|FURN|FURNITURE|SEATING)(?:$|[-_ ])/i.test(v.layer ?? '') &&
+        !/POD|WALL|GLAZ|PARTITION/i.test(v.layer ?? '')) continue;
     const cmds = v.commands as Array<Record<string, any>> | undefined;
     if (!cmds || cmds.length < 2) continue;
     let nC = 0, nL = 0;

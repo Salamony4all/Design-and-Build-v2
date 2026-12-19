@@ -1,3 +1,5 @@
+import { auditoriumLibrary } from './auditorium-library';
+import { additionalWorkspaces } from './additional-workspaces';
 import publishedPaths from './published-models.json';
 import { publishedModelUrl } from './published-models';
 import { meetingLibrary } from './meeting-tables';
@@ -14,9 +16,17 @@ import type { CustomModelRecipe, MaterialFinishPreset } from './custom-model-bui
 import type { MatchProduct } from './match-products';
 import type { PlanPieceLike } from './pascal-catalog-map';
 
+// Pascal treats root-relative model paths as paths on its own external CDN.
+export function libraryAssetUrl(src: string, origin?: string) {
+  const base = origin ?? (typeof window !== 'undefined' ? window.location.origin : undefined);
+  return base && /^https?:\/\//.test(base) && src.startsWith('/items/')
+    ? new URL(src, base).href : src;
+}
+
 export type WorkspaceLibraryCategory =
   | 'narbutas'
   | 'workstations'
+  | 'auditorium'
   | 'meeting'
   | 'cubicles'
   | 'beddings'
@@ -34,6 +44,7 @@ export interface WorkspaceLibraryCategoryMeta {
 export const WORKSPACE_LIBRARY_CATEGORIES: readonly WorkspaceLibraryCategoryMeta[] = [
   { id: 'narbutas', label: 'NARBUTAS' },
   { id: 'workstations', label: 'Workstations' },
+  { id: 'auditorium', label: 'Auditorium' },
   { id: 'meeting', label: 'Meeting Rooms' },
   { id: 'cubicles', label: 'Cubicles & Pods' },
   { id: 'beddings', label: 'Beddings & Hotel' },
@@ -112,6 +123,8 @@ export interface WorkspaceLibraryItem {
 }
 
 export const WORKSPACE_MODEL_LIBRARY: readonly WorkspaceLibraryItem[] = [
+  ...additionalWorkspaces,
+  ...auditoriumLibrary,
   ...(process.env.NODE_ENV === 'development' ? meetingLibrary : []),
   ...(['A','U','O','Wood'] as const).flatMap(family =>
     [[1.4,.7], [1.6,.8], [1.6,1.64], [3.2,1.64], [4.8,1.64], [1.6,1.6], [3.2,2.8]].map(([w,d], i): WorkspaceLibraryItem => {
