@@ -1,0 +1,204 @@
+import { existsSync } from 'node:fs';
+import type { Server } from 'node:http';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { expect, it, vi } from 'vitest';
+import { encodePng } from '../../harness/encode-png';
+import { POST } from '../../app/api/models/sculta/photo-wall/route';
+import { fitPhotoWall } from './photo-wall-fit';
+import { photoWallCad, smoothBoundary } from './photo-wall-cad';
+import { wallProjection } from './photo-wall-crop';
+
+it('straightens a trapezoid and rejects crossed corners', () => {
+  const corners = [
+    { x: 60, y: 0 },
+    { x: 360, y: 20 },
+    { x: 420, y: 320 },
+    { x: 0, y: 300 },
+  ];
+  const { map } = wallProjection(corners);
+  for (const [i, p] of [map(0, 0), map(1, 0), map(1, 1), map(0, 1)].entries()) {
+    expect(p.x).toBeCloseTo(corners[i].x);
+    expect(p.y).toBeCloseTo(corners[i].y);
+  }
+  expect(() => wallProjection([corners[0], corners[2], corners[1], corners[3]])).toThrow();
+});
+
+function fixture(type = 'mixed') {
+  const width = 480,
+    height = 320;
+  const rgb = Buffer.alloc(3 * width * height),
+    rgba = Buffer.alloc(4 * width * height, 255),
+    depth = new Float32Array(width * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      let c = 195,
+        d = 0.2;
+      if (type === 'mixed') {
+        if (x < 96 || x >= 384) {
+          c = x % 8 >= 4 ? 150 : 58;
+          d = 0.36;
+        } else if (x < 230 + 38 * Math.sin((2 * Math.PI * y) / height)) {
+          c = 104;
+          d = 0.65;
+        }
+        if (Math.hypot(x - 304, y - 160) < 48) {
+          c = 244;
+          d = 0.91;
+        }
+      } else if (type === 'dark') {
+        if (x < 144 || x >= 336) c = x % 8 >= 4 ? 19 : 13;
+        else if (y > 174 + 42 * Math.sin(((x - 144) * Math.PI) / 96)) {
+          c = 92;
+          d = 0.8;
+        }
+      } else if (type === 'panels') {
+        c = (x < 240 ? 96 : 204) + (y > 160 ? 32 : 0);
+        d = x < 240 ? 0.3 : 0.7;
+      } else if (type === 'organic') c = Math.round(150 + 40 * Math.sin((x + y) / 24));
+      for (let channel = 0; channel < 3; channel++) rgb[3 * i + channel] = rgba[4 * i + channel] = c;
+      depth[i] = d;
+    }
+  return { width, height, rgb, depth, rgba };
+}
+const hostWall = {
+  wallId: 'w',
+  side: 'interior' as const,
+  wallLengthMm: 4500,
+  wallHeightMm: 3000,
+  wallThicknessMm: 150,
+  openingsMm: [],
+};
+const request = async (body: object) => {
+  const res = await POST(
+    new Request('http://localhost/api/models/sculta/photo-wall', {
+      method: 'POST',
+      body: JSON.stringify({ assemblyId: 'wall', hostWall, ...body }),
+    }),
+  );
+  return res.json();
+};
+it('fits the S sweep, repeated flutes and circle independently', () => {
+  const fit = fitPhotoWall(fixture());
+  expect(fit.circle?.x).toBeCloseTo(304 / 480, 2);
+  expect(fit.circle?.ry).toBeCloseTo(0.15, 2);
+  expect(fit.panels.filter((p) => p.slats).map((p) => p.slats)).toEqual([12, 12]);
+  expect(fit.sweep?.horizontal).toBe(false);
+  expect(fit.sweep?.nearStart).toBe(true);
+  expect(smoothBoundary(fit.sweep!.samples)[16]).toBeCloseTo(268 / 480, 1);
+  expect(fitPhotoWall(fixture())).toEqual(fit);
+  const sweep = photoWallCad(fit, hostWall)
+    .script.split('\n')
+    .find((line) => line.startsWith('gypsum_sweep_'))!;
+  expect(sweep).not.toContain('(-2250,');
+  expect(sweep).toContain('extrude2d');
+});
+it('limits a horizontal sweep to the space between dark fluted banks', () => {
+  const fit = fitPhotoWall(fixture('dark'));
+  expect(fit.panels.filter((p) => p.slats).map((p) => p.slats)).toEqual([18, 18]);
+  expect(fit.sweep?.horizontal).toBe(true);
+  expect(fit.sweep?.start).toBeCloseTo(0.3, 2);
+  expect(fit.sweep?.end).toBeCloseTo(0.7, 2);
+  expect(fit.sweep?.nearStart).toBe(false);
+});
+it('keeps orthogonal panel seams straight and uses depth to separate surfaces', () => {
+  const fit = fitPhotoWall(fixture('panels'));
+  expect(fit.panels.length).toBe(4);
+  expect(fit.circle).toBeUndefined();
+  expect(fit.sweep).toBeUndefined();
+  expect(fit.panels[0].depth).toBeLessThan(fit.panels[3].depth);
+  const cad = photoWallCad(fit, hostWall);
+  expect(cad.script).toContain('box(2234.6, 26.1');
+  expect(photoWallCad(fit, hostWall, { gap: 14 }).script).not.toEqual(cad.script);
+});
+it('rejects missing workers without substituting a template', async () => {
+  vi.stubEnv('SCULTA_WORKER_URL', '');
+  vi.stubEnv('SCULTA_CLI_PATH', '');
+  try {
+    expect(await request({ photoWall: fitPhotoWall(fixture()) })).toMatchObject({ ok: false });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+const dir = resolve(process.cwd(), '../../tools');
+const ready =
+  existsSync(
+    resolve(dir, 'depth-worker/.cache/onnx-community/depth-anything-v2-small/onnx/model_quantized.onnx'),
+  ) &&
+  existsSync(resolve(dir, 'depth-worker/node_modules/@huggingface/transformers')) &&
+  existsSync(resolve(dir, 'sculta-worker/node_modules/sculta-3d'));
+it.skipIf(!ready)(
+  'uses real Depth and Sculta workers, edits the saved fit offline from depth, and cuts openings',
+  async () => {
+    const servers: Server[] = [];
+    const serve = async (folder: string, method: string) => {
+      const worker = await import(pathToFileURL(resolve(dir, folder, 'server.mjs')).href);
+      const server: Server = worker[method]();
+      servers.push(server);
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('No worker address');
+      return 'http://127.0.0.1:' + addr.port;
+    };
+    const image = (type: string) => {
+      const f = fixture(type);
+      return 'data:image/png;base64,' + encodePng(f.rgba, f.width, f.height).toString('base64');
+    };
+    try {
+      vi.stubEnv('DEPTH_OFFLINE_ONLY', '1');
+      vi.stubEnv('SCULTA_WORKER_URL', await serve('sculta-worker', 'createScultaWorkerServer'));
+      vi.stubEnv('DEPTH_WORKER_URL', await serve('depth-worker', 'createDepthWorkerServer'));
+      const legacy = await fetch(process.env.DEPTH_WORKER_URL + '/v1/extract-relief', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + (process.env.DEPTH_WORKER_TOKEN ?? ''),
+        },
+        body: JSON.stringify({ imageDataUrl: image('mixed'), gridSize: 160 }),
+      }).then((r) => r.json());
+      expect(legacy.ok, legacy.error).toBe(true);
+      expect(legacy.width).toBe(160);
+      expect(legacy.photo).toBeUndefined();
+      const result = await request({ referenceImageDataUrl: image('mixed'), includeStep: true });
+      expect(result.ok, result.error).toBe(true);
+      expect(result.engine).toBe('sculta-worker');
+      expect(result.manifest.clashCount).toBe(0);
+      expect(result.photoWall.sweep).toBeDefined();
+      expect(result.script).toContain('medallion_disk');
+      expect(result.script).toContain('fluted_slat');
+      expect(result.stepBase64).toBeTruthy();
+      const organic = await request({ referenceImageDataUrl: image('organic') });
+      expect(organic.ok, organic.error).toBe(true);
+      expect(organic.basReliefSpec.heightmapEngine).toBe('depth-anything-v2-small');
+      vi.stubEnv('DEPTH_WORKER_URL', '');
+      const replay = await request({ photoWall: result.photoWall, params: result.params });
+      expect(replay.ok, replay.error).toBe(true);
+      expect(replay.glbBase64 === result.glbBase64).toBe(true);
+      const edited = await request({
+        photoWall: result.photoWall,
+        params: { diameter: 520, led: 16, slats1: 9 },
+      });
+      expect(edited.ok, edited.error).toBe(true);
+      expect(edited.script).toContain('cyl(260,');
+      expect(edited.script).toContain('curved_cove_led');
+      expect(edited.glbBase64 === result.glbBase64).toBe(false);
+      const cut = await request({
+        photoWall: result.photoWall,
+        hostWall: {
+          ...hostWall,
+          curveOffsetMm: 220,
+          openingsMm: [{ kind: 'door', u0: 480, u1: 1400, z0: 0, z1: 2100 }],
+        },
+      });
+      expect(cut.ok, cut.error).toBe(true);
+      expect(cut.curvedWallRadiusMm).toBeGreaterThan(0);
+      expect(cut.manifest.clashCount).toBe(0);
+      expect(cut.stepBase64).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      for (const server of servers) server.close();
+    }
+  },
+  90000,
+);

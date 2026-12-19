@@ -1869,6 +1869,7 @@ export function buildScultaTemplateScript(
 }
 
 export interface ScultaCompiledAssemblyResult {
+  photoWall?: Record<string, unknown>;
   ok: true;
   engine: 'sculta-worker' | 'sculta-cli' | 'parametric-ts';
   elapsedMs: number;

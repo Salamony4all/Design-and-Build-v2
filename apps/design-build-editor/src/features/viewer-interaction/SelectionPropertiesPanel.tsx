@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
+import { PhotoWallCrop } from '../sculta/PhotoWallCrop';
 import {
   SCULTA_TEMPLATE_CATALOG,
   type ScultaTemplateId,
@@ -156,8 +157,10 @@ function WallCladdingDecorSection({
   const [lastClicked, setLastClicked] = useState<LastClickedWallInfo | null>(() => getLastClickedWall());
   const [scultaBusy, setScultaBusy] = useState(false);
   const [scultaPrompt, setScultaPrompt] = useState('');
-  const [scultaRefImage, setScultaRefImage] = useState<{ dataUrl: string; title: string } | null>(null);
-  const [forceDepthRelief, setForceDepthRelief] = useState(false);
+  const [scultaRefImage, setScultaRefImage] = useState<{ dataUrl: string; title: string; file?: File } | null>(null);
+  const [referenceMode, setReferenceMode] = useState('ai');
+  const photoCad = !!scultaRefImage && referenceMode === 'photo-cad';
+  const forceDepthRelief = !!scultaRefImage && referenceMode === 'relief';
   const [scultaStatus, setScultaStatus] = useState<string | null>(null);
   const artFileRef = useRef<HTMLInputElement | null>(null);
   const wallRefInputRef = useRef<HTMLInputElement | null>(null);
@@ -659,36 +662,37 @@ function WallCladdingDecorSection({
               <button
                 type="button"
                 className="db-wall-reset"
-                onClick={() => setScultaRefImage(null)}
+                disabled={scultaBusy}
+                onClick={() => { setScultaRefImage(null); setScultaStatus(null); }}
               >
                 Clear
               </button>
             </div>
-            <label
-              title="Carve real 3D photo relief + CNC heightmap directly via Depth Anything V2 (no AI Studio key required). Leave unchecked for AI Studio multi-part joinery decomposition."
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 10.5,
-                fontWeight: 600,
-                color: forceDepthRelief ? '#0f766e' : '#334155',
-                background: forceDepthRelief ? 'rgba(15,118,110,0.09)' : 'rgba(241,245,249,0.9)',
-                border: `1px solid ${forceDepthRelief ? 'rgba(15,118,110,0.35)' : 'rgba(148,163,184,0.35)'}`,
-                borderRadius: 6,
-                padding: '4px 7px',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={forceDepthRelief}
+            <label style={{ display: 'grid', gap: 4, fontSize: 11, fontWeight: 600 }}>
+              Build from reference
+              <select
+                value={referenceMode}
                 disabled={scultaBusy}
-                onChange={(e) => setForceDepthRelief(e.target.checked)}
-                style={{ margin: 0, accentColor: '#0f766e' }}
-              />
-              <span>3D Carved Relief (Depth Anything V2 · no AI key needed)</span>
+                onChange={(e) => { setReferenceMode(e.target.value); setScultaStatus(null); }}
+                style={{ padding: 5, border: '1px solid #cbd5e1', borderRadius: 6, color: '#0f172a' }}
+              >
+                <option value="ai">AI Studio match</option>
+                <option value="photo-cad">Photo-to-Parametric CAD</option>
+                <option value="relief">3D Carved Relief</option>
+              </select>
             </label>
+            {(photoCad || forceDepthRelief) && (
+              <div style={{ fontSize: 11, color: '#0f766e' }}>
+                {photoCad
+                  ? 'Use a tight, front-facing wall crop. Fit panels, slats, curves and discs or carve organic relief. Depth is estimated and editable.'
+                  : 'Carve a continuous relief from the photo using Depth Anything V2.'}
+                {' '}No AI Studio key needed.
+              </div>
+            )}
+            {photoCad && (
+              <PhotoWallCrop src={scultaRefImage.dataUrl} file={scultaRefImage.file} disabled={scultaBusy}
+                onApply={(dataUrl) => { setScultaRefImage({ title: scultaRefImage.title, dataUrl }); setScultaStatus(null); }} />
+            )}
           </div>
         )}
         <input
@@ -702,7 +706,8 @@ function WallCladdingDecorSection({
             if (!file) return;
             try {
               const resized = await resizeReferenceImageFile(file);
-              setScultaRefImage(resized);
+              setScultaRefImage({ ...resized, file });
+              setScultaStatus(null);
             } catch {
               setScultaStatus('Could not read reference image');
             }
@@ -710,7 +715,7 @@ function WallCladdingDecorSection({
         />
       </div>
       <div className="db-wall-upload" style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
-        <input
+        {!photoCad && <input
           type="text"
           value={scultaPrompt}
           onChange={(e) => setScultaPrompt(e.target.value)}
@@ -725,7 +730,7 @@ function WallCladdingDecorSection({
             background: 'rgba(255,255,255,0.85)',
             color: '#0f172a',
           }}
-        />
+        />}
         <button
           type="button"
           className="db-wall-btn"
@@ -734,7 +739,9 @@ function WallCladdingDecorSection({
             if (!wallIds[0] || (!scultaPrompt.trim() && !scultaRefImage)) return;
             setScultaBusy(true);
             setScultaStatus(
-              forceDepthRelief && scultaRefImage
+              photoCad
+                ? 'Reading depth, fitting shapes and building CAD parts...'
+                : forceDepthRelief
                 ? 'Extracting 3D bas-relief heightfield via Depth Anything V2...'
                 : scultaRefImage
                   ? 'Analyzing reference photo & space context...'
@@ -743,7 +750,8 @@ function WallCladdingDecorSection({
             try {
               const res = await installScultaWallAddon({
                 wallId: wallIds[0],
-                prompt: scultaPrompt.trim() || undefined,
+                prompt: photoCad ? undefined : scultaPrompt.trim() || undefined,
+                photoCad,
                 referenceImageDataUrl: scultaRefImage?.dataUrl,
                 referenceImageTitle: scultaRefImage?.title,
                 forceDepthRelief,
@@ -763,10 +771,10 @@ function WallCladdingDecorSection({
             }
           }}
         >
-          {scultaBusy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} Build
+          {scultaBusy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} {photoCad ? 'Build photo wall' : 'Build'}
         </button>
       </div>
-      <div className="db-wall-swatches">
+      {!photoCad && <div className="db-wall-swatches">
         {SCULTA_TEMPLATE_CATALOG.filter((t) => t.placement === 'wall-side').map((tpl) => (
           <button
             key={tpl.id}
@@ -805,7 +813,7 @@ function WallCladdingDecorSection({
             <Box size={11} /> {tpl.shortLabel}
           </button>
         ))}
-      </div>
+      </div>}
       {scultaStatus && (
         <div style={{ fontSize: 11, color: '#0f766e', marginTop: 4 }}>{scultaStatus}</div>
       )}
@@ -1047,7 +1055,7 @@ function ScultaItemStudioSection({
   const [showSliders, setShowSliders] = useState(false);
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState('');
-  const [refImage, setRefImage] = useState<{ dataUrl: string; title: string } | null>(() =>
+  const [refImage, setRefImage] = useState<{ dataUrl: string; title: string; file?: File } | null>(() =>
     sculta?.referenceImageDataUrl
       ? { dataUrl: sculta.referenceImageDataUrl, title: sculta.referenceImageTitle || 'Reference' }
       : null,
@@ -1056,16 +1064,16 @@ function ScultaItemStudioSection({
   const refInputRef = useRef<HTMLInputElement | null>(null);
 
   const scultaKey = sculta?.sourceScript ? `${sculta.sourceScript.length}:${JSON.stringify(sculta.params)}` : '';
+  useEffect(() => { setShowSliders(false); }, [itemId]);
   useEffect(() => {
     setDraftParams({ ...(sculta?.params ?? {}) });
-    setShowSliders(false);
     setRefImage(
       sculta?.referenceImageDataUrl
         ? { dataUrl: sculta.referenceImageDataUrl, title: sculta.referenceImageTitle || 'Reference' }
         : null,
     );
     setStatus(null);
-  }, [itemId, scultaKey]);
+  }, [itemId, scultaKey, sculta?.referenceImageDataUrl]);
 
   if (!node) return null;
 
@@ -1075,7 +1083,7 @@ function ScultaItemStudioSection({
     if (!file) return;
     try {
       const resized = await resizeReferenceImageFile(file);
-      setRefImage(resized);
+      setRefImage({ ...resized, file });
     } catch {
       setStatus('Could not read reference image');
     }
@@ -1127,8 +1135,8 @@ function ScultaItemStudioSection({
           <div
             style={{
               fontSize: 10,
-              color: sculta.aiSynthesized ? '#0f766e' : '#92400e',
-              background: sculta.aiSynthesized ? 'rgba(15,118,110,0.08)' : 'rgba(217,119,6,0.08)',
+              color: sculta.aiSynthesized || sculta.photoWall ? '#0f766e' : '#92400e',
+              background: sculta.aiSynthesized || sculta.photoWall ? 'rgba(15,118,110,0.08)' : 'rgba(217,119,6,0.08)',
               borderRadius: 5,
               padding: '3px 6px',
               marginBottom: 6,
@@ -1280,10 +1288,14 @@ function ScultaItemStudioSection({
             </div>
           )}
           <input ref={refInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={handleRefFile} />
+          {sculta.photoWall && refImage && (
+            <PhotoWallCrop src={refImage.dataUrl} file={refImage.file} disabled={busy}
+              onApply={(dataUrl) => { setRefImage({ title: refImage.title, dataUrl }); setStatus(null); }} />
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
-          <input
+          {!sculta.photoWall && <input
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -1298,14 +1310,14 @@ function ScultaItemStudioSection({
               background: 'rgba(255,255,255,0.85)',
               color: '#0f172a',
             }}
-          />
+          />}
           <button
             type="button"
             className="db-wall-btn"
-            disabled={busy || (!prompt.trim() && !refImage)}
+            disabled={busy || (!refImage && (!!sculta.photoWall || !prompt.trim()))}
             onClick={async () => {
               setBusy(true);
-              setStatus(refImage ? 'Analyzing reference photo & space context...' : 'Refining model with AI + Sculta...');
+              setStatus(sculta.photoWall ? 'Fitting a new photo wall...' : refImage ? 'Analyzing reference photo & space context...' : 'Refining model with AI + Sculta...');
               try {
                 const res = await recompileScultaItemNode(itemId, {
                   prompt: prompt.trim() || undefined,
@@ -1324,7 +1336,7 @@ function ScultaItemStudioSection({
               }
             }}
           >
-            {busy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} Refine
+            {busy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} {sculta.photoWall ? 'Rebuild from photo' : 'Refine'}
           </button>
         </div>
         {status && <div style={{ fontSize: 11, color: '#0f766e', marginTop: 4 }}>{status}</div>}

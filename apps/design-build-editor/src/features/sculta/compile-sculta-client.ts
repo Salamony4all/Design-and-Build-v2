@@ -123,6 +123,8 @@ function resolveActiveLevelId(nodes: Record<string, Record<string, unknown>>, fa
 
 export async function compileScultaViaApi(payload: {
   assemblyId: string;
+  photoCad?: boolean;
+  photoWall?: Record<string, unknown>;
   name?: string;
   templateId?: ScultaTemplateId;
   script?: string;
@@ -135,6 +137,28 @@ export async function compileScultaViaApi(payload: {
   includePng?: boolean;
   boqRef?: string;
 }): Promise<ScultaCompiledAssemblyResult> {
+  if (payload.photoCad || payload.photoWall) {
+    // Reuse the normalized fit on every subsequent edit. Never replace a
+    // saved photo wall with the generic template when a worker is unavailable.
+    const res = await fetch('/api/models/sculta/photo-wall', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assemblyId: payload.assemblyId,
+        hostWall: payload.hostWall,
+        photoWall: payload.photoWall,
+        params: payload.params,
+        includeStep: payload.includeStep,
+        applyReferenceSkin: !!payload.referenceSkin,
+        referenceImageDataUrl: payload.photoWall && !payload.referenceSkin ? undefined : payload.referenceImageDataUrl,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok || !data.photoWall || !data.glbBase64 || !data.manifest || data.engine === 'parametric-ts') {
+      throw new Error(data?.error || `Photo wall could not be built (HTTP ${res.status}). Try a smaller, clearer wall crop.`);
+    }
+    return data;
+  }
   try {
     const res = await fetch('/api/models/sculta', {
       method: 'POST',
@@ -217,6 +241,7 @@ function buildAssemblyMetadata(
     projectedViews: compiled.projectedViews ?? compiled.manifest.projectedViews,
   };
   const raw: ScultaAssemblyMetadata = {
+    ...(compiled.photoWall ? { photoWall: compiled.photoWall } : {}),
     engineVersion: compiled.engine === 'sculta-worker' ? 'sculta-0.4.6' : compiled.engine,
     ...(compiled.templateId ? { templateId: compiled.templateId } : {}),
     sourceScript: compiled.script,
@@ -289,6 +314,7 @@ function computeWallMountedPose(
  */
 export async function installScultaWallAddon(opts: {
   wallId: string;
+  photoCad?: boolean;
   templateId?: ScultaTemplateId;
   prompt?: string;
   locationDescription?: string;
@@ -309,7 +335,7 @@ export async function installScultaWallAddon(opts: {
   const levelId = resolveActiveLevelId(nodes, wallGeom.parentId);
   if (!levelId) return null;
 
-  const sceneContext = extractSceneDesignContext(nodes, {
+  const sceneContext = opts.photoCad ? undefined : extractSceneDesignContext(nodes, {
     hostWall: wallGeom.context,
     wallMidM: [wallGeom.midX, wallGeom.midZ],
     archFeatures: getActiveArchitecturalFeatures(),
@@ -317,8 +343,16 @@ export async function installScultaWallAddon(opts: {
   });
 
   const nodeId = uid('item');
-  const compiled =
-    opts.prompt || opts.referenceImageDataUrl
+  const compiled = opts.photoCad
+    ? await compileScultaViaApi({
+        assemblyId: nodeId,
+        photoCad: true,
+        referenceImageDataUrl: opts.referenceImageDataUrl,
+        params: opts.params,
+        hostWall: wallGeom.context,
+        includeStep: true,
+      })
+    : opts.prompt || opts.referenceImageDataUrl
       ? await generateScultaViaApi({
           assemblyId: nodeId,
           prompt: opts.prompt,
@@ -553,7 +587,16 @@ export async function recompileScultaItemNode(
       : prev.referenceSkinEnabled === true && Boolean(nextRefUrl);
 
   let compiled: ScultaCompiledAssemblyResult;
-  if (updates.prompt || updates.referenceImageDataUrl) {
+  if (prev.photoWall && updates.referenceImageDataUrl) {
+    compiled = await compileScultaViaApi({
+      assemblyId: nodeId,
+      photoCad: true,
+      referenceImageDataUrl: updates.referenceImageDataUrl,
+      referenceSkin: wantSkin ? { imageDataUrl: updates.referenceImageDataUrl, projection: 'planar-front' } : null,
+      hostWall,
+      includeStep: true,
+    });
+  } else if (!prev.photoWall && (updates.prompt || updates.referenceImageDataUrl)) {
     const sceneContext = extractSceneDesignContext(nodes, {
       targetNodeId: nodeId,
       hostWall,
@@ -575,7 +618,7 @@ export async function recompileScultaItemNode(
     });
   } else {
     const templateId = prev.templateId as ScultaTemplateId | undefined;
-    const nextScript = updates.script ?? (!templateId && prev.sourceScript ? applyScultaParamOverrides(prev.sourceScript, mergedParams).script : undefined);
+    const nextScript = updates.script ?? (!prev.photoWall && !templateId && prev.sourceScript ? applyScultaParamOverrides(prev.sourceScript, mergedParams).script : undefined);
     const isCyl = !hostWall && /revolve\(|sculpted_core|tulip/i.test(nextScript ?? prev.sourceScript ?? '');
     const refSkin: ReferenceSkinOptions | null =
       wantSkin && nextRefUrl
@@ -587,6 +630,7 @@ export async function recompileScultaItemNode(
         : null;
     compiled = await compileScultaViaApi({
       assemblyId: nodeId,
+      photoWall: prev.photoWall,
       name: typeof node.name === 'string' ? node.name : prev.manifest?.name,
       templateId,
       script: nextScript,
@@ -657,6 +701,7 @@ export async function rehydrateScultaItemNode(
       : null;
   const res = await compileScultaViaApi({
     assemblyId: nodeId,
+    photoWall: sculta.photoWall,
     name: typeof node.name === 'string' ? node.name : sculta.manifest?.name,
     templateId: sculta.templateId as ScultaTemplateId | undefined,
     script: sculta.templateId ? undefined : sculta.sourceScript,

@@ -177,6 +177,8 @@ export interface HostWallContextMm {
 }
 
 export interface ScultaAssemblyMetadata {
+  /** Normalized photo geometry used to regenerate parts when dimensions change. */
+  photoWall?: Record<string, unknown>;
   engineVersion: string;
   templateId?: string;
   sourceScript: string;

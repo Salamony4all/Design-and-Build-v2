@@ -278,7 +278,8 @@ export async function extractBasReliefHeightmap(payload = {}) {
   }
 
   const cropUV = normalizeCropUV(payload.cropUV);
-  const gridMax = clamp(Math.round(Number(payload.gridSize) || 144), 64, 224);
+  const photoCad = payload.photoCad === true;
+  const gridMax = photoCad ? 320 : clamp(Math.round(Number(payload.gridSize) || 144), 64, 224);
   const detrend = payload.detrendPlane !== false;
   const localWeight = clamp(Number(payload.localContrast ?? 0.42), 0, 0.85);
   const invert = payload.invert === true;
@@ -345,6 +346,89 @@ export async function extractBasReliefHeightmap(payload = {}) {
 
   let field = resampleFloat2D(rawFloat, predW, predH, outW, outH);
 
+  // A raised architectural feature may be the nearest object. Keep it in
+  // the photo CAD grid and measure color edges separately from depth.
+  if (photoCad) {
+    if (detrend) field = detrendPlane2D(field, outW, outH);
+  } else {
+    field = buildCarvedField(field, img, outW, outH, detrend, localWeight);
+  }
+
+  // Step 3: Gentle 1-px Gaussian polish to suppress camera sensor / JPEG grain on CNC plaster surfaces
+  field = boxBlur2D(field, outW, outH, 1);
+
+  // Step 4: Robust percentile normalization [p3..p97] -> [0..1]
+  const sorted = Float32Array.from(field).sort();
+  const loVal = sorted[Math.floor(sorted.length * 0.03)] ?? 0;
+  const hiVal = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.97))] ?? 1;
+  const span = Math.max(1e-6, hiVal - loVal);
+
+  const u16Buf = Buffer.alloc(outW * outH * 2);
+  const u8Preview = new Uint8Array(outW * outH);
+  let minNorm = 1;
+  let maxNorm = 0;
+  let meanNorm = 0;
+
+  for (let i = 0; i < field.length; i++) {
+    let t = clamp((field[i] - loVal) / span, 0, 1);
+    if (invert) t = 1 - t;
+    // Slight sculptural S-curve contrast for crisp plaster ledges & clean shadow troughs
+    t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;
+    if (t < minNorm) minNorm = t;
+    if (t > maxNorm) maxNorm = t;
+    meanNorm += t;
+    u16Buf.writeUInt16LE(Math.round(t * 65535), i * 2);
+    u8Preview[i] = Math.round(t * 255);
+  }
+  meanNorm /= Math.max(1, field.length);
+
+  const cncPngBuf = encodeGrayscalePng(u8Preview, outW, outH);
+
+  let photo;
+  if (photoCad) {
+    // Sample the same crop at higher resolution for narrow slats and seams.
+    const scale = Math.min(1, 768 / Math.max(croppedW, croppedH));
+    const rgb = (await img.resize(Math.max(1, Math.round(croppedW * scale)), Math.max(1, Math.round(croppedH * scale)))).rgb();
+    photo = { width: rgb.width, height: rgb.height, rgbBase64: Buffer.from(rgb.data).toString('base64') };
+  }
+  const result = {
+    ok: true,
+    ...(photo ? { photo } : {}),
+    engine: 'depth-anything-v2-small',
+    modelId: MODEL_ID,
+    license: 'Apache-2.0',
+    dtype: MODEL_DTYPE,
+    width: outW,
+    height: outH,
+    encoding: 'u16-le',
+    sourceAspect,
+    cropUV,
+    dataBase64: u16Buf.toString('base64'),
+    cncHeightmapPngBase64: cncPngBuf.toString('base64'),
+    stats: {
+      origSize: [origW, origH],
+      croppedSize: [croppedW, croppedH],
+      minNorm: Number(minNorm.toFixed(4)),
+      maxNorm: Number(maxNorm.toFixed(4)),
+      meanNorm: Number(meanNorm.toFixed(4)),
+    },
+    cached: false,
+    elapsedMs: Date.now() - started,
+  };
+
+  // Do not retain the uploaded wall pixels in the relief cache.
+  if (photoCad) return result;
+  if (resultCache.size >= CACHE_LIMIT) {
+    const oldest = resultCache.keys().next().value;
+    if (oldest) resultCache.delete(oldest);
+  }
+  resultCache.set(cacheKey, result);
+  return result;
+}
+
+function buildCarvedField(field, img, outW, outH, detrend, localWeight) {
+  const croppedW = img.width;
+  const croppedH = img.height;
   // Extract grayscale luminance from the cropped photo for subtle gypsum-crease detail fusion
   const lumaSrc = new Float32Array(croppedW * croppedH);
   const imgCh = img.channels || 3;
@@ -435,66 +519,7 @@ export async function extractBasReliefHeightmap(payload = {}) {
     field = blended;
   }
 
-  // Step 3: Gentle 1-px Gaussian polish to suppress camera sensor / JPEG grain on CNC plaster surfaces
-  field = boxBlur2D(field, outW, outH, 1);
-
-  // Step 4: Robust percentile normalization [p3..p97] -> [0..1]
-  const sorted = Float32Array.from(field).sort();
-  const loVal = sorted[Math.floor(sorted.length * 0.03)] ?? 0;
-  const hiVal = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.97))] ?? 1;
-  const span = Math.max(1e-6, hiVal - loVal);
-
-  const u16Buf = Buffer.alloc(outW * outH * 2);
-  const u8Preview = new Uint8Array(outW * outH);
-  let minNorm = 1;
-  let maxNorm = 0;
-  let meanNorm = 0;
-
-  for (let i = 0; i < field.length; i++) {
-    let t = clamp((field[i] - loVal) / span, 0, 1);
-    if (invert) t = 1 - t;
-    // Slight sculptural S-curve contrast for crisp plaster ledges & clean shadow troughs
-    t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;
-    if (t < minNorm) minNorm = t;
-    if (t > maxNorm) maxNorm = t;
-    meanNorm += t;
-    u16Buf.writeUInt16LE(Math.round(t * 65535), i * 2);
-    u8Preview[i] = Math.round(t * 255);
-  }
-  meanNorm /= Math.max(1, field.length);
-
-  const cncPngBuf = encodeGrayscalePng(u8Preview, outW, outH);
-
-  const result = {
-    ok: true,
-    engine: 'depth-anything-v2-small',
-    modelId: MODEL_ID,
-    license: 'Apache-2.0',
-    dtype: MODEL_DTYPE,
-    width: outW,
-    height: outH,
-    encoding: 'u16-le',
-    sourceAspect,
-    cropUV,
-    dataBase64: u16Buf.toString('base64'),
-    cncHeightmapPngBase64: cncPngBuf.toString('base64'),
-    stats: {
-      origSize: [origW, origH],
-      croppedSize: [croppedW, croppedH],
-      minNorm: Number(minNorm.toFixed(4)),
-      maxNorm: Number(maxNorm.toFixed(4)),
-      meanNorm: Number(meanNorm.toFixed(4)),
-    },
-    cached: false,
-    elapsedMs: Date.now() - started,
-  };
-
-  if (resultCache.size >= CACHE_LIMIT) {
-    const oldest = resultCache.keys().next().value;
-    if (oldest) resultCache.delete(oldest);
-  }
-  resultCache.set(cacheKey, result);
-  return result;
+  return field;
 }
 
 function sendJson(res, status, body) {

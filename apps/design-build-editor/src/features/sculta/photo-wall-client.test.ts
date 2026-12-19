@@ -1,0 +1,93 @@
+import { expect, it, vi } from 'vitest';
+import {
+  installScultaWallAddon,
+  recompileScultaItemNode,
+  rehydrateScultaItemNode,
+} from './compile-sculta-client';
+
+const nodes = vi.hoisted(
+  () =>
+    ({
+      wall: { type: 'wall', parentId: 'level', start: [0, 0], end: [4, 0] },
+      level: { type: 'level' },
+    }) as Record<string, Record<string, unknown>>,
+);
+vi.mock('@pascal-app/core', () => ({ ItemNode: { parse: (data: object) => ({ ...data, type: 'item' }) } }));
+vi.mock('@/harness/ai-scene-install/helpers', () => ({ uid: () => 'item_test' }));
+vi.mock('../furniture/plan-furniture', () => ({ registerManagedGlbBlob: () => 'blob:wall' }));
+vi.mock('../furniture/architectural-features', () => ({ getActiveArchitecturalFeatures: () => [] }));
+vi.mock('../providers/browser-provider-store', () => ({
+  providerRequestHeaders: () => {
+    throw new Error('AI provider should be unused');
+  },
+}));
+vi.mock('design-build-simplified-viewer-shell', () => ({
+  getPascalStores: () => ({
+    useScene: {
+      getState: () => ({
+        nodes,
+        createNodes: ([{ node }]: { node: { id: string } }[]) => {
+          nodes[node.id] = node;
+        },
+        updateNode: (id: string, patch: object) => {
+          nodes[id] = { ...nodes[id], ...patch };
+        },
+      }),
+    },
+  }),
+}));
+
+it('installs on the selected face, saves edits, reloads and replaces photos without calling AI Studio', async () => {
+  const photoWall = { version: 1, panels: [], backing: [0, 0, 0] };
+  const ref = 'data:image/jpeg;base64,AA==';
+  const fetchApi = vi.fn(async (url: string, init: RequestInit) => {
+    expect(url).toBe('/api/models/sculta/photo-wall');
+    const body = JSON.parse(String(init.body));
+    expect(body.hostWall.side).toBe('exterior');
+    expect(body.hostWall.wallLengthMm).toBe(4000);
+    expect(body.prompt).toBeUndefined();
+    return Response.json({
+      ok: true,
+      photoWall,
+      glbBase64: 'AQ==',
+      engine: 'sculta-worker',
+      script: 'wall',
+      params: body.params ?? { gap: 6 },
+      paramSchema: [],
+      manifest: { name: 'Wall', overallMm: [4000, 75, 3000] },
+    });
+  });
+  vi.stubGlobal('fetch', fetchApi);
+  const payload = (i: number) => JSON.parse(String(fetchApi.mock.calls[i][1].body));
+  try {
+    const wall = await installScultaWallAddon({
+      wallId: 'wall',
+      side: 'back',
+      photoCad: true,
+      referenceImageDataUrl: ref,
+    });
+    expect(wall?.nodeId).toBe('item_test');
+    expect(payload(0).referenceImageDataUrl).toBe(ref);
+    expect(nodes.item_test.metadata).toMatchObject({
+      scultaAssembly: { photoWall, referenceImageDataUrl: ref },
+    });
+    await recompileScultaItemNode('item_test', { params: { gap: 12 } });
+    expect(payload(1)).toMatchObject({ params: { gap: 12 }, photoWall });
+    expect(payload(1).referenceImageDataUrl).toBeUndefined();
+    await rehydrateScultaItemNode('item_test', JSON.parse(JSON.stringify(nodes.item_test)));
+    expect(payload(2)).toMatchObject({ params: { gap: 12 }, photoWall });
+    await recompileScultaItemNode('item_test', { referenceImageDataUrl: ref + 'A' });
+    expect(payload(3).photoWall).toBeUndefined();
+    expect(payload(3).referenceImageDataUrl).toBe(ref + 'A');
+    const before = nodes.item_test;
+    fetchApi.mockResolvedValueOnce(
+      Response.json({ ok: false, error: 'Worker unavailable' }, { status: 503 }),
+    );
+    await expect(recompileScultaItemNode('item_test', { params: { gap: 8 } })).rejects.toThrow(
+      'Worker unavailable',
+    );
+    expect(nodes.item_test).toBe(before);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

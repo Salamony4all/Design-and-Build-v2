@@ -49,7 +49,8 @@ import type { BasReliefDisplacementSpec, BasReliefHeightmapGrid } from './spec-t
 export async function tryExtractDepthReliefHeightmap(
   imageDataUrl: string | undefined,
   cropUV?: [number, number, number, number],
-): Promise<BasReliefHeightmapGrid | null> {
+  photoCad = false,
+): Promise<(BasReliefHeightmapGrid & { photo?: { width: number; height: number; rgbBase64: string } }) | null> {
   const workerUrl = process.env.DEPTH_WORKER_URL?.trim();
   if (!workerUrl || !imageDataUrl) return null;
   try {
@@ -63,6 +64,7 @@ export async function tryExtractDepthReliefHeightmap(
         imageDataUrl,
         cropUV,
         gridSize: 160,
+        photoCad,
         detrendPlane: true,
         localContrast: 0.42,
       }),
@@ -78,6 +80,7 @@ export async function tryExtractDepthReliefHeightmap(
       dataBase64?: string;
       engine?: string;
       cncHeightmapPngBase64?: string;
+      photo?: { width: number; height: number; rgbBase64: string };
     };
     if (!data.ok || !data.dataBase64 || !data.width || !data.height) return null;
     return {
@@ -88,6 +91,7 @@ export async function tryExtractDepthReliefHeightmap(
       dataBase64: data.dataBase64,
       engine: data.engine || 'depth-anything-v2-small',
       cncHeightmapPngBase64: data.cncHeightmapPngBase64,
+      ...(photoCad && data.photo ? { photo: data.photo } : {}),
     };
   } catch (err) {
     console.warn('[Sculta] Depth Anything V2 worker fallback:', err instanceof Error ? err.message : String(err));
@@ -257,6 +261,7 @@ function applyHostWallSurfaceConformance(
  */
 export async function compileScultaServerRequest(
   req: ScultaCompileRequestPayload,
+  options: { requireSculta?: boolean } = {},
 ): Promise<ScultaCompiledAssemblyResult & { workerError?: string }> {
   const started = Date.now();
   const assemblyId = req.assemblyId?.trim() || `sculta_${Date.now().toString(36)}`;
@@ -486,6 +491,9 @@ export async function compileScultaServerRequest(
     }
   }
 
+  if (options.requireSculta) {
+    throw new Error('Sculta could not compile this wall. Check the CAD worker or simplify the crop.');
+  }
   // 3. Built-in pure-TS parametric fallback (always available on Vercel / offline)
   const fallback = compileFallbackParametricAssembly({
     assemblyId,
