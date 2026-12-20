@@ -37,10 +37,12 @@ const region = z
   .refine((r) => r.left < r.right && r.top < r.bottom);
 export const photoWallSchema = z.object({
   version: z.literal(1),
+  preservePaint: z.boolean().optional(),
   backing: color,
   panels: z.array(region).max(36),
   shapes: z.array(shapeSchema).max(36).optional(),
   referenceBox: photoBox.optional(),
+  sourceCrop: photoBox.optional(),
   panelOrder: z.array(z.number().int().min(0).max(35)).max(36).optional(),
   sweepBox: photoBox.optional(),
   sweepEnds: z.object({ near: unit, far: unit }).optional(),
@@ -183,7 +185,8 @@ function flutes(profile: Float32Array) {
 
 // Vote along both image-gradient normals. Check angular coverage independently
 // so parallel seams, the corners of rectangles and short arcs cannot win.
-function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32Array) {
+type Ring = { x: number; y: number; r: number; score: number };
+function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32Array, secondary?: Ring[]) {
   // Rasterized arcs have staircase normals. Average a small neighborhood
   // before voting so that the normals converge at the center of the circle.
   const gx = new Float32Array(w * h),
@@ -219,11 +222,12 @@ function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32A
         if (x >= min && y >= min && x < w - min && y < h - min) votes[(y >> 2) * bins + (x >> 2)]++;
       }
   }
-  let best: { x: number; y: number; r: number; score: number } | undefined;
+  let best: Ring | undefined;
+  const candidates: Ring[] = [];
   const centers = Array.from(votes.keys())
     .filter((i) => votes[i] >= 6)
     .sort((a, b) => votes[b] - votes[a])
-    .slice(0, 32);
+    .slice(0, secondary ? 96 : 32);
   for (const c of centers) {
     const x = (c % bins) * 4 + 2,
       y = Math.floor(c / bins) * 4 + 2;
@@ -257,8 +261,29 @@ function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32A
     }
     // Text, leaves and parallel strips can vote along a ring, but a real
     // medallion has coherent contrast on the majority of its perimeter.
-    if (score >= 49 && Math.max(positive, score - positive) >= 0.78 * score && (!best || score > best.score))
+    // An illuminated rim or a two-tone disc may reverse polarity along
+    // its contour. In that case require either nearly complete coverage
+    // or a dominant centre supported by a dense set of radial normals.
+    const coherent = Math.max(positive, score - positive) >= 0.78 * score;
+    const dominant = votes[c] >= Math.max(r * 4, votes[centers[0]] * 0.94);
+    if (secondary && score >= 37 && Math.max(positive, score - positive) >= 0.94 * score && votes[c] >= r * 4)
+      candidates.push({ x, y, r, score });
+    if (score >= 49 && (coherent || score >= 58 || dominant) && (!best || score > best.score))
       best = { x, y, r, score };
+  }
+  // Require agreement between neighboring centre bins before admitting
+  // another disc. Reflections at the rim of the first disc are excluded.
+  if (best && secondary) {
+    const main = best;
+    for (const p of candidates.sort((a, b) => b.score - a.score)) {
+      if ([main, ...secondary].some((a) => Math.hypot(a.x - p.x, a.y - p.y) < a.r + p.r)) continue;
+      if (
+        !candidates.some((a) => a !== p && Math.hypot(a.x - p.x, a.y - p.y) <= 6 && Math.abs(a.r - p.r) <= 3)
+      )
+        continue;
+      secondary.push(p);
+      if (secondary.length === 3) break;
+    }
   }
   return best;
 }
@@ -369,13 +394,14 @@ function traceSweep(
   };
 }
 
-export function fitPhotoWall(img: PhotoSamples): PhotoWall {
+export function fitPhotoWall(img: PhotoSamples, framed = false): PhotoWall {
   const { width: w, height: h, rgb, depth } = img;
   if (Math.min(w, h) < 64 || Math.max(w, h) > 768 || rgb.length !== 3 * w * h || depth.length !== w * h)
     throw new Error('Use a larger, tightly cropped wall photo.');
   const e = edges(img);
   const runs = flutes(e.rising);
-  const ring = findCircle(w, h, e.gx, e.gy);
+  const secondary: Ring[] = [];
+  const ring = findCircle(w, h, e.gx, e.gy, framed ? secondary : undefined);
   function sample(x: number, y: number, rx: number, ry: number, fluted = false) {
     const channels: number[][] = [[], [], [], []];
     for (let j = 0; j < 13; j++)
@@ -397,6 +423,15 @@ export function fitPhotoWall(img: PhotoSamples): PhotoWall {
   if (ring) {
     const { x, y, r } = ring;
     fit.circle = { x: x / w, y: y / h, rx: r / w, ry: r / h, ...sample(x, y, r * 0.45, r * 0.45) };
+    if (secondary.length)
+      fit.shapes = secondary.map(({ x, y, r }) => ({
+        points: Array.from({ length: 12 }, (_, i): [number, number] => [
+          (x + r * Math.cos((i * Math.PI) / 6)) / w,
+          (y + r * Math.sin((i * Math.PI) / 6)) / h,
+        ]),
+        smooth: Array(12).fill(true),
+        ...sample(x, y, r * 0.45, r * 0.45),
+      }));
   }
   const path = [traceSweep(img, e, false, runs, ring), traceSweep(img, e, true, runs, ring)].sort(
     (a, b) => (b?.score ?? 0) - (a?.score ?? 0),

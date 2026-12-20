@@ -7,6 +7,8 @@ import {
   type WallShape,
 } from './photo-wall-fit';
 import { localFlutes } from './local-flutes';
+import { artworkFrame } from './artwork-frame';
+import { curvedBanks, framedBanks } from './fit-decor';
 
 const unit = z.number().min(0).max(1);
 const traceList = z
@@ -65,9 +67,43 @@ export function fitTracedWall(
   wallAspect: number,
   preserve: boolean,
 ) {
-  const architecture = fitPhotoWall(img);
-  const shapes = vectorShapes(img, traces);
-  const banks = localFlutes(img);
+  // Keep the original depth samples for traced pixels. Only the normalized
+  // positions of fully enclosed outlines move into the detected frame.
+  let frame = mode === 'auto' ? artworkFrame(img) : undefined;
+  // The rectangular outline can itself be the subject (e.g. a single
+  // plaque). Don't throw away its contour to trace an empty interior.
+  if (frame) {
+    const { rgb } = frame.image;
+    let lo = 255,
+      hi = 0;
+    for (let i = 0; i < rgb.length; i += 3) {
+      const c = (rgb[i] + rgb[i + 1] + rgb[i + 2]) / 3;
+      lo = Math.min(lo, c);
+      hi = Math.max(hi, c);
+    }
+    if (hi - lo < 12) frame = undefined;
+  }
+  const source = frame?.image ?? img;
+  const architecture = fitPhotoWall(source, !!frame);
+  let shapes = vectorShapes(img, traces);
+  if (frame) {
+    const { left, right, top, bottom } = frame.crop;
+    shapes = shapes.flatMap((shape) => {
+      const b = bounds(shape);
+      if (b.left < left || b.top < top || b.right > right || b.bottom > bottom) return [];
+      const candidate = shapeSchema.safeParse({
+        ...shape,
+        points: shape.points.map(([x, y]) => [(x - left) / (right - left), (y - top) / (bottom - top)]),
+      });
+      return candidate.success ? [candidate.data] : [];
+    });
+  }
+  const rawBanks = localFlutes(source);
+  const curved = mode === 'auto' && curvedBanks(source, architecture);
+  const detail = frame
+    ? framedBanks(source, rawBanks, architecture.circle)
+    : { panels: rawBanks, shapes: [] };
+  const banks = detail.panels;
   const fullBanks = architecture.panels.filter((p) => p.slats && p.bottom - p.top > 0.8);
   const strongPanels = fullBanks.length > 0 || (architecture.panels.length >= 2 && !shapes.length);
   const local = banks.some((p) => p.horizontal || p.bottom - p.top < 0.84);
@@ -75,10 +111,14 @@ export function fitTracedWall(
     mode === 'trace' ||
     (mode === 'auto' &&
       (local ||
+        !!frame ||
+        (!strongPanels && !!banks.length) ||
         (!strongPanels &&
           (shapes.length >= 2 || (shapes.length && !architecture.circle && !architecture.sweep)))));
   let result: PhotoWall;
-  if (useTraces) {
+  if (curved) {
+    result = { version: 1, backing: architecture.backing, circle: architecture.circle, ...curved };
+  } else if (useTraces) {
     // A crop may contain both fine grooves and broad closed outlines. A
     // second face covering a whole bank would hide its individual slats.
     const panels = banks.length ? banks : fullBanks;
@@ -105,15 +145,49 @@ export function fitTracedWall(
       version: 1,
       backing: architecture.backing,
       panels,
-      shapes: outlines,
+      shapes: [
+        ...outlines,
+        ...detail.shapes,
+        ...(architecture.shapes ?? []).filter((s) => {
+          const b = bounds(s);
+          return ![...outlines, ...detail.shapes].some((other) => {
+            const o = bounds(other);
+            return (
+              Math.abs(o.left + o.right - (b.left + b.right)) < 0.4 * (b.right - b.left) &&
+              Math.abs(o.top + o.bottom - (b.top + b.bottom)) < 0.4 * (b.bottom - b.top)
+            );
+          });
+        }),
+      ],
       circle: mode === 'auto' && !matched ? disc : undefined,
+      // Already traced silhouettes can vote for the same arc. Adding a
+      // sweep there would fill the negative space all the way to an edge.
+      sweep:
+        mode === 'auto' && architecture.sweep?.led && !local && !outlines.length
+          ? architecture.sweep
+          : undefined,
     };
     if (!outlines.length && !panels.length && mode === 'trace')
       throw new Error('No clear closed outlines found. Crop closer or try Auto fit.');
   } else result = architecture;
-  if (!preserve || (!result.shapes?.length && !result.panels.length && !result.circle && !result.sweep))
+  result.preservePaint = true;
+  // A grid inferred from background seams is useful in Panels mode. In
+  // Auto it would cover the paint behind an isolated ornament.
+  if (mode === 'auto' && result === architecture && (result.circle || result.sweep || fullBanks.length))
+    result.panels = result.panels.filter((p) => p.slats);
+  if (!result.shapes?.length && !result.panels.length && !result.circle && !result.sweep) {
+    if (frame) {
+      const original = vectorShapes(img, traces);
+      if (original.length) {
+        result.shapes = original;
+        return preserve ? fitWithinWall(result, img.width / img.height, wallAspect) : result;
+      }
+    }
     return result;
-  return fitWithinWall(result, img.width / img.height, wallAspect);
+  }
+  if (frame) result.sourceCrop = frame.crop;
+  if (!preserve) return result;
+  return fitWithinWall(result, source.width / source.height, wallAspect);
 }
 
 // Preserve photographic proportions when placing a standalone feature on a

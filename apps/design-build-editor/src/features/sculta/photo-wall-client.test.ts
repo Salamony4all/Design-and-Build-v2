@@ -154,3 +154,47 @@ it('installs on the selected face, saves edits, reloads and replaces photos with
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps elevated GLB coordinates relative to the wall origin across installation, edits and reload', async () => {
+  const photoWall = {
+    version: 1,
+    backing: [1, 1, 1],
+    preservePaint: true,
+    panels: [],
+    shapes: [
+      {
+        points: [
+          [0.2, 0.1],
+          [0.4, 0.3],
+          [0.2, 0.5],
+        ],
+        color: [1, 0, 0],
+        depth: 1,
+      },
+    ],
+  };
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      ok: true,
+      photoWall,
+      glbBase64: 'AQ==',
+      engine: 'sculta-worker',
+      script: 'wall',
+      params: { MOUNT_Z: 1500 },
+      paramSchema: [],
+      wallMountBackOffsetMm: 0,
+      manifest: { name: 'Art', overallMm: [800, 28, 1200] },
+    }),
+  );
+  try {
+    const check = () => expect(nodes.item_test.position).toEqual([2, 0, expect.any(Number)]);
+    await installScultaWallAddon({ wallId: 'wall', photoWall });
+    check();
+    await recompileScultaItemNode('item_test', { photoWall });
+    check();
+    await rehydrateScultaItemNode('item_test', nodes.item_test);
+    check();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

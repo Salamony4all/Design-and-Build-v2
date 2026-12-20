@@ -1,21 +1,28 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { openSavedPhotoWall, recompileScultaItemNode } from './compile-sculta-client';
 import { WallDesignCanvas } from './WallDesignCanvas';
 import type { WallDraft } from './wall-transform';
+import { useWallDone, wallEditRequests, type WallDoneRef } from './wall-edit-session';
 import styles from './FeatureWallStudio.module.css';
 
 export function SavedPhotoWallEditor({
   itemId,
+  done,
+  wallPaint,
   onClose,
   onInvalidate,
 }: {
   itemId: string;
+  done?: WallDoneRef;
+  wallPaint?: string;
   onClose: () => void;
   onInvalidate?: () => void;
 }) {
   const [session] = useState(() => {
     try {
-      return openSavedPhotoWall(itemId);
+      const opened = openSavedPhotoWall(itemId);
+      opened.draft.photo.preservePaint = true;
+      return opened;
     } catch (error) {
       return error instanceof Error ? error : new Error('Could not open this wall.');
     }
@@ -23,17 +30,14 @@ export function SavedPhotoWallEditor({
   const [draft, setDraft] = useState<WallDraft | null>(session instanceof Error ? null : session.draft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const active = useRef(false);
-  useEffect(
-    () => () => {
-      active.current = false;
-    },
-    [],
-  );
+  const [requests] = useState(wallEditRequests);
+  useLayoutEffect(() => requests.cancel, [requests]);
+  useWallDone(done, save);
 
-  async function save() {
-    if (!draft || session instanceof Error || active.current) return;
-    active.current = true;
+  async function save(close = onClose) {
+    if (!draft || session instanceof Error) return;
+    const request = requests.begin();
+    if (!request) return;
     setBusy(true);
     setError('');
     try {
@@ -42,18 +46,18 @@ export function SavedPhotoWallEditor({
         params: draft.params,
         expectedNode: session.node,
         expectedWall: session.revision,
-        isCurrent: () => active.current,
+        isCurrent: request.isCurrent,
         onInvalidate,
       });
       if (!result) throw new Error('The wall is no longer available.');
-      if (active.current) onClose();
+      if (request.isCurrent()) close();
     } catch (err) {
-      if (active.current) {
+      if (request.isCurrent()) {
         setError(err instanceof Error ? err.message : 'Could not save wall changes.');
         setBusy(false);
       }
     } finally {
-      active.current = false;
+      request.finish();
     }
   }
 
@@ -66,6 +70,7 @@ export function SavedPhotoWallEditor({
           draft && (
             <WallDesignCanvas
               host={session.host}
+              wallPaint={wallPaint}
               reference={session.reference}
               value={draft}
               onChange={setDraft}
@@ -76,14 +81,14 @@ export function SavedPhotoWallEditor({
         <div className={styles.controls}>
           <strong>Edit photo wall</strong>
           {error && <p role="alert">{error}</p>}
-          <button type="button" className={styles.primary} disabled={!draft || busy} onClick={save}>
+          <button type="button" className={styles.primary} disabled={!draft || busy} onClick={() => save()}>
             {busy ? 'Saving…' : 'Save changes'}
           </button>
           <button
             type="button"
             className="db-wall-chip"
             onClick={() => {
-              active.current = false;
+              requests.cancel();
               onClose();
             }}
           >

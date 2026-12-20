@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Upload } from 'lucide-react';
 import {
   installScultaWallAddon,
@@ -14,6 +14,7 @@ import { PhotoWallCrop } from './PhotoWallCrop';
 import { photoWallCad } from './photo-wall-cad';
 import type { PhotoWall } from './photo-wall-fit';
 import { selectNodes } from '../viewer-interaction/selection-context';
+import { useWallDone, type WallDoneRef } from './wall-edit-session';
 import styles from './FeatureWallStudio.module.css';
 
 type Method = 'cad' | 'relief' | 'ai' | 'template';
@@ -29,6 +30,8 @@ const hints = {
 };
 export function FeatureWallStudio({
   wallId,
+  done,
+  wallPaint,
   nodes,
   initialSide,
   onInvalidate,
@@ -37,6 +40,8 @@ export function FeatureWallStudio({
   shortcut,
 }: {
   wallId: string;
+  done?: WallDoneRef;
+  wallPaint?: string;
   nodes: Record<string, Record<string, unknown>>;
   initialSide: Side;
   onInvalidate?: () => void;
@@ -60,7 +65,7 @@ export function FeatureWallStudio({
   const file = useRef<HTMLInputElement>(null);
   const job = useRef<AbortController | null>(null);
   const busy = !!status;
-  useEffect(() => () => job.current?.abort(), []);
+  useLayoutEffect(() => () => job.current?.abort(), []);
   useEffect(() => {
     if (!active) {
       job.current?.abort();
@@ -118,6 +123,22 @@ export function FeatureWallStudio({
       if (!signal.aborted) replace(resized);
     });
   }
+  useWallDone(
+    done,
+    active &&
+      host &&
+      (busy || draft || reference || (method === 'ai' && prompt.trim()) || method === 'template')
+      ? async () => {
+          if (busy) return;
+          if (method === 'cad' && !draft) {
+            if (reference) await preview();
+            return;
+          }
+          if (canApply) await apply();
+          else setError('Check the design and confirm the fit before saving.');
+        }
+      : undefined,
+  );
   if (!active) return null;
   if (!host)
     return (
@@ -146,7 +167,7 @@ export function FeatureWallStudio({
       if (!res.ok || !data?.ok || !data.photoWall)
         throw new Error(data?.error || 'Preview failed. Check the Depth worker or try a smaller crop.');
       if (!signal.aborted) {
-        setFit(data.photoWall);
+        setFit({ ...data.photoWall, preservePaint: true });
         setParams({});
         setConfirmed(false);
         setRevision((v) => v + 1);
@@ -214,6 +235,7 @@ export function FeatureWallStudio({
           key={revision}
           reference={reference?.dataUrl}
           host={context}
+          wallPaint={wallPaint}
           value={draft}
           disabled={busy}
           onChange={(next) => {
@@ -243,6 +265,10 @@ export function FeatureWallStudio({
             <select
               value={method}
               onChange={(e) => {
+                setFit(undefined);
+                setParams({});
+                setConfirmed(false);
+                setPrompt('');
                 setMethod(e.target.value as Method);
                 setError('');
               }}
@@ -337,13 +363,18 @@ export function FeatureWallStudio({
                 />{' '}
                 Keep photo proportions
               </label>
-              <small>Crop to the artwork first. Exclude captions, furniture and sample swatches.</small>
+              <small>Auto fit looks for a frame. Crop manually to exclude labels or furniture.</small>
               {fit && (
                 <button type="button" onClick={preview}>
                   Replace edits with new fit
                 </button>
               )}
             </details>
+          )}
+          {recipe?.sourceCrop && (
+            <small>
+              Frame detected. Use the photo overlay to check alignment. The wall paint stays visible.
+            </small>
           )}
           {recipe?.relief && (
             <label>
@@ -375,6 +406,25 @@ export function FeatureWallStudio({
         ) : (
           <button className={styles.primary} type="button" disabled={!canApply || busy} onClick={apply}>
             {status || `Apply to ${side} face`}
+          </button>
+        )}
+        {(busy || reference || prompt || method !== 'cad') && (
+          <button
+            type="button"
+            onClick={() => {
+              job.current?.abort();
+              job.current = null;
+              setStatus('');
+              replace();
+              setPrompt('');
+              setMethod('cad');
+              setSide(initialSide);
+              setFitMode('auto');
+              setKeepAspect(true);
+              setTemplate(templates[0].id);
+            }}
+          >
+            Cancel
           </button>
         )}
       </div>

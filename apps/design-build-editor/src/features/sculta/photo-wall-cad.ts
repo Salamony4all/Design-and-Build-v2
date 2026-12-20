@@ -88,11 +88,14 @@ export function photoWallCad(
     `box(${mm(r.x1 - r.x0)}, ${mm(d)}, ${mm(r.z1 - r.z0)}) | move(${mm((r.x0 + r.x1) / 2)}, 0, 0) | align(y, max, ${-mm(back)}) | align(z, min, ${mm(r.z0)})`;
   const solids = subtractOpeningsFromRect(full, holes, 30, 30);
   if (!solids.length) throw new Error('No clear wall area remains around the openings.');
-  for (const r of solids) {
-    rectangles.push({ ...r, color: photo.backing });
-    part('backing', 'sheet', plaster, photo.backing, box(r, 0, 15));
-  }
-  let front = 15,
+  const backingDepth = photo.preservePaint ? 0 : 15;
+  if (backingDepth)
+    for (const r of solids) {
+      rectangles.push({ ...r, color: photo.backing });
+      part('backing', 'sheet', plaster, photo.backing, box(r, 0, backingDepth));
+    }
+  const backingCount = seq;
+  let front = backingDepth,
     totalBattens = 0;
   let relief: BasReliefDisplacementSpec | undefined;
   if (photo.relief) {
@@ -101,7 +104,7 @@ export function photoWallCad(
     const reliefSolids = photo.reliefBox
       ? subtractOpeningsFromRect(wallRect(photo.reliefBox), holes, 30, 30)
       : solids;
-    for (const r of reliefSolids) part('relief_panel', 'sheet', plaster, color, box(r, 15, 32));
+    for (const r of reliefSolids) part('relief_panel', 'sheet', plaster, color, box(r, backingDepth, 32));
     relief = {
       ...(photo.reliefBox && { bounds: photo.reliefBox }),
       pattern: 'organic-swirl',
@@ -157,10 +160,16 @@ export function photoWallCad(
       const cuts = [...holes, ...masks].map(orient);
       const sheets = subtractOpeningsFromRect(bounds, cuts, 25, 25);
       for (const r of sheets) {
-        part('panel', 'sheet', panel.slats ? 'MDF_OAK_VEN_18MM' : plaster, base, box(orient(r), 15, d));
+        part(
+          'panel',
+          'sheet',
+          panel.slats ? 'MDF_OAK_VEN_18MM' : plaster,
+          base,
+          box(orient(r), backingDepth, d),
+        );
         rectangles.push({ ...orient(r), panelIndex, color: base });
         panels++;
-        front = Math.max(front, 15 + d);
+        front = Math.max(front, backingDepth + d);
       }
       if (!count) continue;
       // Keep side pieces even when a door head cuts through a horizontal row.
@@ -197,7 +206,7 @@ export function photoWallCad(
           });
         }
         const name = 'fluted_slat_' + ++seq;
-        const proto = box(orient({ ...r, x0: -width / 2, x1: width / 2 }), 15 + d, slatD);
+        const proto = box(orient({ ...r, x0: -width / 2, x1: width / 2 }), backingDepth + d, slatD);
         const offset = `${mm(bounds.x0 + (first + 0.5) * pitch)} + i * ${pitch.toFixed(5)}`;
         const position = horizontal ? `0, 0, ${offset}` : `${offset}, 0, 0`;
         script.push(
@@ -205,7 +214,7 @@ export function photoWallCad(
           `_${name} = ${proto} | mat("${oak}", color=${rgb(panel.color)})`,
           `inst(_${name}, at=[(${position}) for i in range(${last - first + 1})], group="wall/flutes", name="${name}")`,
         );
-        front = Math.max(front, 15 + d + slatD);
+        front = Math.max(front, backingDepth + d + slatD);
       }
     }
     notes.push(`${panels} panels`);
@@ -291,7 +300,7 @@ export function photoWallCad(
   }
 
   if (photo.shapes?.length) {
-    const base = Math.max(front, relief ? 47 + relief.reliefDepthMm : 15);
+    const base = Math.max(front, relief ? backingDepth + 32 + relief.reliefDepthMm : backingDepth);
     const layers: (RectXZMm & { front: number })[] = [];
     for (const [shapeIndex, shape] of photo.shapes.entries()) {
       if (!validShape(shape)) throw new Error('Invalid shape. Check for crossing edges or duplicate points.');
@@ -389,7 +398,7 @@ export function photoWallCad(
       }
     } else notes.push('Disc omitted at wall edge');
   }
-  const empty = seq === solids.length;
+  const empty = seq === backingCount;
   if (empty && !allowEmptyPreview)
     throw new Error('No features fit the clear wall. Try another crop or wall.');
   return {

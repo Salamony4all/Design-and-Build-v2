@@ -99,6 +99,16 @@ async function readPhoto(
   if (!fit.panels.length && !fit.circle && !fit.sweep && !fit.shapes?.length) {
     if (!grid.cncHeightmapPngBase64)
       throw new Error('No distinct architectural features found. Try cropping closer.');
+    if (keepAspect) {
+      const width = Math.min(1, w / h / wallAspect),
+        height = Math.min(1, (wallAspect * h) / w);
+      fit.referenceBox = fit.reliefBox = {
+        left: (1 - width) / 2,
+        top: (1 - height) / 2,
+        right: (1 + width) / 2,
+        bottom: (1 + height) / 2,
+      };
+    }
     fit.relief = {
       color: fit.backing,
       width: grid.width,

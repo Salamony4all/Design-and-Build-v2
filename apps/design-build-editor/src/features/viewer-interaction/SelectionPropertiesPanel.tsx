@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
+import { useWallDone, wallEditRequests, type WallDoneRef } from '../sculta/wall-edit-session';
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { WALL_IMAGE_ACCEPT } from '../sculta/wall-image';
@@ -147,9 +148,11 @@ const GLASS_FRAME_PRESETS = [
 ] as const;
 
 function WallCladdingDecorSection({
+  done,
   wallIds,
   onInvalidate,
 }: {
+  done?: WallDoneRef;
   wallIds: string[];
   onInvalidate?: () => void;
 }) {
@@ -317,7 +320,7 @@ function WallCladdingDecorSection({
       </div>
 
       {section!=='feature' && edit}
-      {wallIds.length===1 && <FeatureWallStudio wallId={wallIds[0]} nodes={nodes as unknown as Record<string, Record<string,unknown>>}
+      {section==='feature' && wallIds.length===1 && <FeatureWallStudio done={done} wallPaint={current.paintHex} wallId={wallIds[0]} nodes={nodes as unknown as Record<string, Record<string,unknown>>}
         initialSide={mountedSide} onInvalidate={onInvalidate} edit={edit} active={section==='feature'} shortcut={shortcut}/>}
       {section==='surface' && <>
       {activeClickedFace && (
@@ -859,9 +862,11 @@ function SlabFinishesSection({
 }
 
 function ScultaItemStudioSection({
+  done,
   itemId,
   onInvalidate,
 }: {
+  done: WallDoneRef;
   itemId: string;
   onInvalidate?: () => void;
 }) {
@@ -882,13 +887,23 @@ function ScultaItemStudioSection({
   const [status, setStatus] = useState<string | null>(null);
   const refInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [requests] = useState(wallEditRequests);
+  React.useLayoutEffect(() => requests.cancel, [requests]);
+  const [pending, setPending] = useState<'params' | 'reference' | null>(null);
   const [canvasItem, setCanvasItem] = useState<string | null>(null);
   const scultaKey = sculta?.sourceScript ? `${sculta.sourceScript.length}:${JSON.stringify(sculta.params)}` : '';
   useEffect(() => {
     setShowSliders(false);
     setCanvasItem(null);
   }, [itemId]);
-  useEffect(() => {
+  function discard() {
+    requests.cancel();
+    setBusy(false);
+    resetDraft();
+  }
+  function resetDraft() {
+    setPending(null);
+    setPrompt('');
     setDraftParams({ ...(sculta?.params ?? {}) });
     setRefImage(
       sculta?.referenceImageDataUrl
@@ -896,7 +911,26 @@ function ScultaItemStudioSection({
         : null,
     );
     setStatus(null);
-  }, [itemId, scultaKey, sculta?.referenceImageDataUrl, sculta?.photoWall]);
+  }
+  React.useLayoutEffect(resetDraft, [itemId, scultaKey, sculta?.referenceImageDataUrl, sculta?.photoWall]);
+
+  useWallDone(done, !canvasItem && sculta && (pending || busy) ? async (close) => {
+    if (busy || !pending) return;
+    await commit(pending, close);
+  } : undefined);
+
+  function editDimension(name: string, value: number) {
+    if (pending === 'reference') discard();
+    setPending('params');
+    setDraftParams(prev => ({ ...prev, [name]: value }));
+  }
+
+  function replaceReference(next: NonNullable<typeof refImage>) {
+    setDraftParams({ ...(sculta?.params ?? {}) });
+    setRefImage(next);
+    setPending(sculta?.photoWall ? 'reference' : null);
+    setStatus(null);
+  }
 
   if (!node) return null;
 
@@ -904,32 +938,54 @@ function ScultaItemStudioSection({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const request = requests.begin();
+    if (!request) return;
+    setBusy(true);
     try {
       const resized = await resizeReferenceImageFile(file);
-      setRefImage(resized);
-      setStatus(null);
+      if (request.isCurrent()) replaceReference(resized);
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not read reference image');
+      if (request.isCurrent()) setStatus(err instanceof Error ? err.message : 'Could not read reference image');
+    } finally {
+      if (request.isCurrent()) setBusy(false);
+      request.finish();
     }
   };
 
-  const handleApplyParams = async (nextParams: Record<string, number>) => {
+  async function commit(kind: 'params' | 'reference' | 'skin', close?: () => void) {
+    if (!sculta || (kind === 'reference' && sculta.photoWall && !refImage)) return;
+    const request = requests.begin();
+    if (!request) return;
     setBusy(true);
-    setStatus(null);
+    setStatus(kind === 'reference' && sculta.photoWall ? 'Fitting a new photo wall...' : 'Updating...');
     try {
-      const res = await recompileScultaItemNode(itemId, { params: nextParams, onInvalidate });
-      if (res) {
-        setStatus(`Updated (${res.manifest.parts.length} cut rows, ${res.engine})`);
-      }
+      const changes = kind === 'params' ? { params: draftParams }
+        : kind === 'skin' ? { applyReferenceSkin: !sculta.referenceSkinEnabled }
+        : {
+            prompt: prompt.trim() || undefined,
+            referenceImageDataUrl: refImage?.dataUrl,
+            referenceImageTitle: refImage?.title,
+          };
+      const result = await recompileScultaItemNode(itemId, {
+        ...changes, expectedNode: node, isCurrent: request.isCurrent, onInvalidate,
+      });
+      if (!request.isCurrent()) return;
+      if (!result) throw new Error('The assembly is no longer available.');
+      setPending(null);
+      setPrompt('');
+      setStatus(result.aiNote || `Updated (${result.manifest.parts.length} cut rows, ${result.engine})`);
+      close?.();
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Recompile failed');
+      if (request.isCurrent()) setStatus(err instanceof Error ? err.message : 'Recompile failed');
     } finally {
-      setBusy(false);
+      if (request.isCurrent()) setBusy(false);
+      request.finish();
     }
-  };
+  }
 
   if (canvasItem === itemId && sculta?.photoWall) {
-    return <SavedPhotoWallEditor itemId={itemId} onInvalidate={onInvalidate} onClose={() => setCanvasItem(null)} />;
+    const hostId = typeof node.wallId === 'string' ? node.wallId : sculta.hostWallContext?.wallId;
+    return <SavedPhotoWallEditor done={done} wallPaint={hostId ? getManualWallTreatment(hostId).paintHex : undefined} itemId={itemId} onInvalidate={onInvalidate} onClose={() => setCanvasItem(null)} />;
   }
 
   if (sculta?.manifest) {
@@ -960,7 +1016,7 @@ function ScultaItemStudioSection({
           {sculta.curvedWallRadiusMm ? ` · Curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''}
         </div>
         {sculta.photoWall && (
-          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => setCanvasItem(itemId)}>
+          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setCanvasItem(itemId); }}>
             Edit on canvas
           </button>
         )}
@@ -987,24 +1043,7 @@ function ScultaItemStudioSection({
               disabled={busy}
               style={{ flex: 1, justifyContent: 'center' }}
               title="Optional: project the uploaded image directly onto the 3D surface (best for clean murals/marble slabs without foreground furniture)"
-              onClick={async () => {
-                setBusy(true);
-                setStatus(null);
-                try {
-                  const nextSkin = sculta.referenceSkinEnabled !== true;
-                  const res = await recompileScultaItemNode(itemId, {
-                    applyReferenceSkin: nextSkin,
-                    onInvalidate,
-                  });
-                  if (res) {
-                    setStatus(nextSkin ? 'Photo skin overlaid on 3D surface' : 'Showing true 3D sculpted CAD finish');
-                  }
-                } catch (err) {
-                  setStatus(err instanceof Error ? err.message : 'Skin toggle failed');
-                } finally {
-                  setBusy(false);
-                }
-              }}
+              onClick={() => commit('skin')}
             >
               <Sparkles size={11} /> {sculta.referenceSkinEnabled === true ? 'Photo Skin: On (Mural)' : 'Photo Skin: Off (3D CAD)'}
             </button>
@@ -1048,9 +1087,7 @@ function ScultaItemStudioSection({
                         step={spec.step}
                         value={val}
                         disabled={busy}
-                        onChange={(e) => setDraftParams((prev) => ({ ...prev, [spec.name]: Number(e.target.value) }))}
-                        onMouseUp={() => handleApplyParams(draftParams)}
-                        onTouchEnd={() => handleApplyParams(draftParams)}
+                        onChange={(e) => editDimension(spec.name, Number(e.target.value))}
                       />
                       <input
                         type="number"
@@ -1063,9 +1100,8 @@ function ScultaItemStudioSection({
                         onChange={(e) => {
                           const nv = Number(e.target.value);
                           if (!Number.isFinite(nv)) return;
-                          setDraftParams((prev) => ({ ...prev, [spec.name]: nv }));
+                          editDimension(spec.name, nv);
                         }}
-                        onBlur={() => handleApplyParams(draftParams)}
                       />
                     </label>
                   );
@@ -1074,7 +1110,7 @@ function ScultaItemStudioSection({
                   type="button"
                   className="db-wall-btn"
                   disabled={busy}
-                  onClick={() => handleApplyParams(draftParams)}
+                  onClick={() => commit('params')}
                   style={{ marginTop: 4 }}
                 >
                   {busy ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} />} Apply Dimensions
@@ -1118,13 +1154,13 @@ function ScultaItemStudioSection({
             <div className="db-wall-art-preview">
               <img src={refImage.dataUrl} alt={refImage.title} />
               <span>{refImage.title}</span>
-              <button type="button" className="db-wall-reset" onClick={() => setRefImage(null)}>Clear</button>
+              <button type="button" className="db-wall-reset" onClick={() => { discard(); setRefImage(null); }}>Clear</button>
             </div>
           )}
           <input ref={refInputRef} type="file" accept={WALL_IMAGE_ACCEPT} hidden onChange={handleRefFile} />
           {sculta.photoWall && refImage && (
             <PhotoWallCrop src={refImage.dataUrl} file={refImage.file} disabled={busy}
-              onApply={(dataUrl) => { setRefImage({ title: refImage.title, dataUrl }); setStatus(null); }} />
+              onApply={(dataUrl) => { replaceReference({ title: refImage.title, dataUrl }); }} />
           )}
         </div>
 
@@ -1149,30 +1185,12 @@ function ScultaItemStudioSection({
             type="button"
             className="db-wall-btn"
             disabled={busy || (!refImage && (!!sculta.photoWall || !prompt.trim()))}
-            onClick={async () => {
-              setBusy(true);
-              setStatus(sculta.photoWall ? 'Fitting a new photo wall...' : refImage ? 'Analyzing reference photo & space context...' : 'Refining model with AI + Sculta...');
-              try {
-                const res = await recompileScultaItemNode(itemId, {
-                  prompt: prompt.trim() || undefined,
-                  referenceImageDataUrl: refImage?.dataUrl,
-                  referenceImageTitle: refImage?.title,
-                  onInvalidate,
-                });
-                if (res) {
-                  setPrompt('');
-                  setStatus(res.aiNote || `Refined (${res.manifest.parts.length} cut rows)`);
-                }
-              } catch (err) {
-                setStatus(err instanceof Error ? err.message : 'Refine failed');
-              } finally {
-                setBusy(false);
-              }
-            }}
+            onClick={() => commit('reference')}
           >
             {busy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} {sculta.photoWall ? 'Rebuild from photo' : 'Refine'}
           </button>
         </div>
+        {(pending || busy) && <button type="button" className="db-wall-chip" onClick={discard}>Cancel</button>}
         {status && <div style={{ fontSize: 11, color: '#0f766e', marginTop: 4 }}>{status}</div>}
       </section>
     );
@@ -1726,6 +1744,7 @@ export function SelectionPropertiesPanel({
   onInvalidate?: () => void;
 }) {
   const { selected } = useSelectionInfo();
+  const done: WallDoneRef = useRef(null);
   const studioExpanded = useSelectionActionStore((s) => s.studioExpanded);
   const setStudioExpanded = useSelectionActionStore((s) => s.setStudioExpanded);
   const [swapExpanded, setSwapExpanded] = useState(false);
@@ -1784,7 +1803,7 @@ export function SelectionPropertiesPanel({
           </div>
           <button type="button" className="db-icon-btn" onClick={clearSelection} aria-label="Clear the selection"><X size={16} /></button>
         </div>
-        {studioExpanded && wallIds.length > 0 && <WallCladdingDecorSection key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
+        {studioExpanded && wallIds.length > 0 && <WallCladdingDecorSection done={done} key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
         {studioExpanded && slabIds.length > 0 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
         {(canEditFinishes || onZoomTo) && (
           <div className="db-props__actions">
@@ -1840,9 +1859,9 @@ export function SelectionPropertiesPanel({
         )
         .map(([k, v]) => <Row key={k} k={k} v={v} />)}
       {!studioExpanded && !swapExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} />}
-      {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
+      {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection done={done} key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
       {studioExpanded && slabIds.length === 1 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
-      {studioExpanded && itemIds.length === 1 && <ScultaItemStudioSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}
+      {studioExpanded && itemIds.length === 1 && <ScultaItemStudioSection done={done} key={itemIds[0]} itemId={itemIds[0]} onInvalidate={onInvalidate} />}
       {swapExpanded && itemIds.length === 1 && <ItemSwapModelSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}
       {studioExpanded && doorIds.length === 1 && <DoorStudioSection doorId={doorIds[0]} onInvalidate={onInvalidate} />}
       {(canEditFinishes || onZoomTo) && (
@@ -1866,6 +1885,10 @@ export function SelectionPropertiesPanel({
               type="button"
               className={`db-btn-quiet db-btn-edit ${studioExpanded ? 'on' : ''}`}
               onClick={() => {
+                if (studioExpanded && done.current) {
+                  void done.current(() => setStudioExpanded(false));
+                  return;
+                }
                 const next = !studioExpanded;
                 setStudioExpanded(next);
                 if (next) setSwapExpanded(false);

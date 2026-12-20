@@ -99,6 +99,18 @@
 .stage [data-part] {
   cursor: move;
 }
+.stage.pan,
+.stage.pan * {
+  cursor: grab !important;
+}
+.stage.pan:active,
+.stage.pan:active * {
+  cursor: grabbing !important;
+}
+.tools .percent {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
 .stage.drawing,
 .stage.drawing [data-part] {
   cursor: crosshair;

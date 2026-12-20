@@ -1,6 +1,14 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   Magnet,
   Maximize2,
@@ -17,7 +25,14 @@ import {
   Image as PhotoIcon,
   ZoomIn,
   ZoomOut,
+  Hand,
+  Focus,
+  Copy,
+  CopyPlus,
+  ClipboardPaste,
 } from 'lucide-react';
+import { useWallViewport } from './wall-viewport';
+import { copyElement, pasteElement, type CopiedElement } from './wall-clipboard';
 import { deletePart } from './delete-wall-part';
 import { partOutline, movePoint, setOutline } from './edit-outline';
 import { shapePoint, sampleShape, validShape, type Vertex } from './wall-shape';
@@ -37,6 +52,7 @@ import {
 import styles from './WallDesignCanvas.module.css';
 
 type Props = {
+  wallPaint?: string;
   reference?: string;
   host: HostWallContextMm;
   value: WallDraft;
@@ -90,7 +106,7 @@ function moveGrip(b: Box, width: number, height: number, scale: number) {
     : { x, y: top > bottom ? b.y - gap : b.y + b.h + gap };
 }
 
-export function WallDesignCanvas({ host, value, disabled = false, onChange, reference }: Props) {
+export function WallDesignCanvas({ host, value, disabled = false, onChange, reference, wallPaint }: Props) {
   const { wallLengthMm: W, wallHeightMm: H } = host;
   const hostKey = JSON.stringify(host);
   const svg = useRef<SVGSVGElement>(null);
@@ -99,7 +115,8 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
   const [snap, setSnap] = useState(true);
   const [outlines, setOutlines] = useState(false);
   const [showPhoto, setShowPhoto] = useState(false);
-  const [focus, setFocus] = useState<Box>();
+  const [clipboard, setClipboard] = useState<CopiedElement>();
+  const pasteCount = useRef(0);
   const [pointMode, setPointMode] = useState(false);
   const [point, setPoint] = useState<number>();
   const [drawing, setDrawing] = useState<Vertex[]>();
@@ -116,9 +133,20 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
   const initial = useRef(value);
   const draft = preview ?? value;
   const { photo, params } = draft;
-  const area = focus ?? { x: 0, y: 0, w: W, h: H };
-  const margin = Math.max(area.w, area.h) * 0.078;
-  const view = [area.x - margin, area.y - margin, area.w + 2 * margin, area.h + 2 * margin].join(' ');
+  const {
+    focus,
+    margin,
+    view,
+    zoomBy,
+    zoomTo,
+    fit,
+    percent,
+    panMode,
+    setPanMode,
+    panStart,
+    panMove,
+    panEnd,
+  } = useWallViewport(svg, W, H, photo.referenceBox, !!preview);
   useLayoutEffect(() => {
     const el = svg.current;
     if (expanded && !dialog.current?.open) dialog.current?.showModal();
@@ -134,14 +162,20 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
     if (gesture.current && (disabled || gesture.current.hostKey !== hostKey)) cancel();
   }, [hostKey, disabled]);
 
-  let cad: CanvasCad | undefined,
-    problem = '';
-  try {
-    cad = photoWallCad(photo, host, params, true);
-  } catch (error) {
-    problem = error instanceof Error ? error.message : 'Cannot fit this design.';
-  }
-  const parts = cad ? wallParts(photo, host, cad) : [];
+  // Camera and hover changes do not change geometry or part numbering.
+  const { cad, parts, issue } = useMemo(() => {
+    try {
+      const cad = photoWallCad(photo, host, params, true);
+      return { cad, parts: wallParts(photo, host, cad), issue: '' };
+    } catch (error) {
+      return {
+        cad: undefined,
+        parts: [],
+        issue: error instanceof Error ? error.message : 'Cannot fit this design.',
+      };
+    }
+  }, [photo, host, params]);
+  let problem = issue;
   const activeId = (preview && gesture.current?.nextId) || selection;
   const selected =
     activeId === undefined
@@ -151,23 +185,8 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
   const editing = pointMode && !!outline && !drawing;
   const activePoint = editing && point != null && outline.points[point] ? point : undefined;
   const frame = photo.referenceBox ?? { left: 0, top: 0, right: 1, bottom: 1 };
+  const crop = photo.sourceCrop ?? { left: 0, top: 0, right: 1, bottom: 1 };
   const box = selected?.box;
-  function zoom() {
-    if (focus) {
-      setFocus(undefined);
-      return;
-    }
-    if (box) {
-      const size = Math.max(box.w, box.h) * 0.15;
-      setFocus({ x: box.x - size, y: box.y - size, w: box.w + 2 * size, h: box.h + 2 * size });
-    } else
-      setFocus({
-        x: frame.left * W,
-        y: frame.top * H,
-        w: (frame.right - frame.left) * W,
-        h: (frame.bottom - frame.top) * H,
-      });
-  }
   const grip = box && moveGrip(box, W, H, scale);
   const slats = selected?.slats ? cad?.paramSchema.find((s) => s.name === selected.slats) : undefined;
   const { rectangles = [], profiles = [], holes = [], disc, discCandidate } = cad?.elevation ?? {};
@@ -193,6 +212,31 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
     setPointMode(false);
     setDrawing(undefined);
     setNotice('');
+  }
+  function transfer(action: 'copy' | 'paste' | 'duplicate') {
+    if (disabled || drawing || !cad || gesture.current) return;
+    svg.current?.focus({ preventScroll: true });
+    const item = action === 'paste' ? clipboard : selected && copyElement(value, selected, host, cad);
+    if (!item) {
+      setNotice(action === 'paste' ? 'Copy an element first.' : 'Select a panel, disc or outline to copy.');
+      return;
+    }
+    if (action === 'copy') {
+      pasteCount.current = 0;
+      setClipboard(item);
+      setNotice('Copied. Press Ctrl+V to paste on this wall.');
+      return;
+    }
+    try {
+      const n = action === 'paste' ? pasteCount.current + 1 : 1;
+      const next = pasteElement(value, item, host, 60 * n);
+      if (action === 'paste') pasteCount.current = n;
+      commit(next.draft);
+      select(next.id);
+      setPanMode(false);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Cannot place this copy.');
+    }
   }
   function removeElement() {
     if (!selected || disabled || gesture.current) return;
@@ -268,6 +312,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
     setGuides({});
   }
   function down(e: PointerEvent<SVGSVGElement>) {
+    if (!gesture.current && panStart(e)) return;
     if (disabled || !e.isPrimary || e.button !== 0 || !cad || gesture.current) return;
     const target = (e.target as Element).closest('[data-part]');
     const part = parts.find((p) => p.id === target?.getAttribute('data-part'));
@@ -354,6 +399,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
     setGuides(result.guides);
   }
   function move(e: PointerEvent<SVGSVGElement>) {
+    if (panMove(e)) return;
     const g = gesture.current;
     if (!g) {
       const id = (e.target as Element).closest('[data-part]')?.getAttribute('data-part') ?? '';
@@ -366,6 +412,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
     raf.current = requestAnimationFrame(() => drag(clientX, clientY, shiftKey, altKey));
   }
   function end(e: PointerEvent<SVGSVGElement>) {
+    if (panEnd(e)) return;
     const g = gesture.current;
     if (!g || g.pointerId !== e.pointerId) return;
     drag(e.clientX, e.clientY, e.shiftKey, e.altKey);
@@ -381,6 +428,9 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
       if (gesture.current) {
         e.preventDefault();
         cancel();
+      } else if (panMode) {
+        e.preventDefault();
+        setPanMode(false);
       } else if (pointMode || drawing) {
         e.preventDefault();
         select(selected?.id ?? '');
@@ -391,6 +441,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
       return;
     }
     if (disabled || gesture.current) return;
+    if (!e.ctrlKey && !e.metaKey && ['+', '=', '-', '0'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === '0') fit();
+      else zoomBy(e.key === '-' ? 1 / 1.35 : 1.35);
+      return;
+    }
     if (drawing) {
       if (e.key === 'Enter' && e.target === svg.current) {
         e.preventDefault();
@@ -409,6 +465,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
       return;
     }
     if (e.ctrlKey || e.metaKey) {
+      const key = e.key.toLowerCase();
+      if (['c', 'v', 'd'].includes(key) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) transfer(key === 'c' ? 'copy' : key === 'v' ? 'paste' : 'duplicate');
+        return;
+      }
       if (['z', 'y'].includes(e.key.toLowerCase())) {
         e.preventDefault();
         history(e.shiftKey || e.key.toLowerCase() === 'y');
@@ -494,12 +556,41 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
           )}
           <button
             type="button"
-            aria-label={focus ? 'Show entire wall' : 'Zoom to artwork'}
-            title={focus ? 'Show entire wall' : box ? 'Zoom to selected element' : 'Zoom to reference area'}
-            aria-pressed={!!focus}
-            onClick={zoom}
+            aria-label="Pan wall"
+            title="Pan (Space + drag or middle mouse)"
+            aria-pressed={panMode}
+            onClick={() => setPanMode(!panMode)}
           >
-            {focus ? <ZoomOut /> : <ZoomIn />}
+            <Hand />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out (-)"
+            onClick={() => zoomBy(1 / 1.35)}
+            disabled={!focus}
+          >
+            <ZoomOut />
+          </button>
+          <button
+            type="button"
+            aria-label="Show entire wall"
+            title="Fit wall (0)"
+            className={styles.percent}
+            onClick={fit}
+          >
+            {percent}%
+          </button>
+          <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => zoomBy(1.35)}>
+            <ZoomIn />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom to artwork"
+            title={box ? 'Zoom to selected element' : 'Zoom to reference area'}
+            onClick={() => zoomTo(box)}
+          >
+            <Focus />
           </button>
           <button
             type="button"
@@ -518,7 +609,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
           disabled={disabled}
           onChange={(e) => {
             select(e.target.value);
-            setFocus(undefined);
+            if (focus && e.target.value) zoomTo(parts.find((p) => p.id === e.target.value)?.box);
             svg.current?.focus({ preventScroll: true });
           }}
         >
@@ -577,6 +668,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
                 disabled={disabled || !!photo.relief || (photo.shapes?.length ?? 0) >= 36}
                 onClick={() => {
                   select('');
+                  setPanMode(false);
                   setDrawing([]);
                   if (reference) setShowPhoto(true);
                   svg.current?.focus({ preventScroll: true });
@@ -590,6 +682,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
                 aria-pressed={!!editing}
                 onClick={() => {
                   setPointMode(!pointMode);
+                  setPanMode(false);
                   setPoint(undefined);
                   setNotice('');
                   svg.current?.focus({ preventScroll: true });
@@ -617,6 +710,33 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
               )}
               <button
                 type="button"
+                disabled={!selected || disabled || selected.id === 'relief'}
+                title="Copy (Ctrl+C)"
+                aria-label="Copy element"
+                onClick={() => transfer('copy')}
+              >
+                <Copy />
+              </button>
+              <button
+                type="button"
+                disabled={!clipboard || disabled}
+                title="Paste (Ctrl+V)"
+                aria-label="Paste element"
+                onClick={() => transfer('paste')}
+              >
+                <ClipboardPaste />
+              </button>
+              <button
+                type="button"
+                disabled={!selected || disabled || selected.id === 'relief'}
+                title="Duplicate (Ctrl+D)"
+                aria-label="Duplicate element"
+                onClick={() => transfer('duplicate')}
+              >
+                <CopyPlus /> Duplicate
+              </button>
+              <button
+                type="button"
                 className={styles.remove}
                 disabled={!selected || disabled}
                 onClick={removeElement}
@@ -631,7 +751,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
       </div>
       <svg
         ref={svg}
-        className={styles.stage + (drawing ? ' ' + styles.drawing : '')}
+        className={styles.stage + (panMode ? ' ' + styles.pan : drawing ? ' ' + styles.drawing : '')}
         role="group"
         aria-label={`${host.side === 'exterior' ? 'Back' : 'Front'} face, ${W} by ${H} millimetres. Drag to move, use handles to resize or arrow keys to nudge.`}
         tabIndex={0}
@@ -640,8 +760,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
         onPointerMove={move}
         onPointerUp={end}
         onPointerLeave={() => setHover('')}
-        onPointerCancel={cancel}
+        onPointerCancel={(e) => {
+          panEnd(e);
+          cancel();
+        }}
         onLostPointerCapture={(e) => {
+          panEnd(e);
           if (gesture.current?.pointerId === e.pointerId) cancel();
         }}
       >
@@ -663,7 +787,11 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
             </text>
           </g>
         )}
-        <rect width={W} height={H} fill={paint(photo.backing)} />
+        <rect
+          width={W}
+          height={H}
+          fill={photo.preservePaint ? wallPaint || '#f4f2ed' : paint(photo.backing)}
+        />
         <g transform={`translate(${W / 2},${H}) scale(1,-1)`}>
           {rectangles.map((r, i) => (
             <rect
@@ -712,16 +840,19 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
           />
         )}
         {reference && showPhoto && (
-          <image
-            href={reference}
+          <svg
             x={frame.left * W}
             y={frame.top * H}
             width={(frame.right - frame.left) * W}
             height={(frame.bottom - frame.top) * H}
+            viewBox={[crop.left, crop.top, crop.right - crop.left, crop.bottom - crop.top].join(' ')}
+            overflow="hidden"
             opacity={drawing ? 0.82 : 0.48}
             preserveAspectRatio="none"
             pointerEvents="none"
-          />
+          >
+            <image href={reference} width="1" height="1" preserveAspectRatio="none" />
+          </svg>
         )}
         {holes.map((r, i) => (
           <rect
@@ -913,11 +1044,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
       <footer>
         <span role="status" className={problem ? styles.warning : undefined}>
           {notice ||
+            (panMode && 'Drag to pan · Esc returns to editing · 0 fits the wall') ||
             (drawing ? 'Click to place points · Click the first point to close · Esc cancels' : problem) ||
             (editing ? 'Drag points · + inserts a point · Select a point to smooth or remove it' : '') ||
             (preview && box
               ? `Left ${Math.round(box.x)} mm · Top ${Math.round(box.y)} mm`
-              : 'Drag to move · Pull handles to resize · Shift keeps proportions')}
+              : 'Drag to move · Shift keeps proportions · Scroll to zoom · Space + drag to pan')}
         </span>
         <small>
           {editing && !selected?.id.startsWith('shape-')

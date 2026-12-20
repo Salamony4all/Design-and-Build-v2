@@ -89,6 +89,7 @@ export async function compileScultaViaApi(payload: {
         assemblyId: payload.assemblyId,
         hostWall: payload.hostWall,
         photoWall: payload.photoWall,
+        keepAspect: true,
         params: payload.params,
         includeStep: payload.includeStep,
         applyReferenceSkin: !!payload.referenceSkin,
@@ -230,6 +231,14 @@ function dimensionsMFromManifest(compiled: ScultaCompiledAssemblyResult): [numbe
   ];
 }
 
+function wallMountHeightM(compiled: ScultaCompiledAssemblyResult): number {
+  // Pascal renders the original GLB coordinates. Floating photo features
+  // already carry their floor elevation, even without a full wall sheet.
+  if (compiled.photoWall?.preservePaint) return 0;
+  const mm = compiled.params.MOUNT_Z;
+  return Number.isFinite(mm) ? Math.max(0, mm / 1000) : 0;
+}
+
 function computeWallMountedPose(
   wallGeom: NonNullable<ReturnType<typeof extractHostWallContext>>,
   side: 'front' | 'back',
@@ -339,10 +348,7 @@ export async function installScultaWallAddon(opts: {
   const glbBytes = base64ToUint8(compiled.glbBase64);
   const src = registerManagedGlbBlob(glbBytes);
   const dimsM = dimensionsMFromManifest(compiled);
-  const mountZM =
-    typeof compiled.params.MOUNT_Z === 'number' && Number.isFinite(compiled.params.MOUNT_Z)
-      ? Math.max(0, compiled.params.MOUNT_Z / 1000)
-      : 0;
+  const mountZM = wallMountHeightM(compiled);
   const pose = computeWallMountedPose(wallGeom, side, dimsM[2], mountZM, compiled.wallMountBackOffsetMm);
   const displayName = opts.name || compiled.manifest.name || 'Wall Addon';
   const scultaMeta = buildAssemblyMetadata(compiled, wallGeom.context, {
@@ -675,10 +681,7 @@ export async function recompileScultaItemNode(
 
   // Re-seat flush on wall face when depth, curve, or MOUNT_Z changed
   if (freshWall) {
-    const mountZM =
-      typeof compiled.params.MOUNT_Z === 'number' && Number.isFinite(compiled.params.MOUNT_Z)
-        ? Math.max(0, compiled.params.MOUNT_Z / 1000)
-        : 0;
+    const mountZM = wallMountHeightM(compiled);
     const pose = computeWallMountedPose(freshWall, side, dimsM[2], mountZM, compiled.wallMountBackOffsetMm);
     patch.position = pose.position;
     patch.rotation = pose.rotation;

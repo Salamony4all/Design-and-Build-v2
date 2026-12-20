@@ -992,10 +992,14 @@ export function bendGlbToCurvedWall(
     // Use one frame across all panels, including pieces split by wall openings.
     // Canvas Y grows downward while wall Y grows upward.
     const b = reliefSpec.bounds;
-    const originX = b ? xMin + b.left * spanX : xMin;
-    const originY = b ? yMin + (1 - b.bottom) * spanY : yMin;
-    const widthM = b ? Math.max(1e-6, b.right - b.left) * spanX : spanX;
-    const heightM = b ? Math.max(1e-6, b.bottom - b.top) * spanY : spanY;
+    // Bounds refer to the developed wall, even if the only mesh is a small
+    // floating relief. Using its own extents would crop the relief twice.
+    const wallWidth = hostWall ? hostWall.wallLengthMm / 1000 : spanX;
+    const wallHeight = hostWall ? hostWall.wallHeightMm / 1000 : spanY;
+    const originX = b ? (hostWall ? -wallWidth / 2 : xMin) + b.left * wallWidth : xMin;
+    const originY = b ? (hostWall ? 0 : yMin) + (1 - b.bottom) * wallHeight : yMin;
+    const widthM = b ? Math.max(1e-6, b.right - b.left) * wallWidth : spanX;
+    const heightM = b ? Math.max(1e-6, b.bottom - b.top) * wallHeight : spanY;
     const aspect = widthM / heightM;
     // Ultra-crisp ~18mm grid when sampling exact Depth Anything V2 photo heightmap, ~22mm procedural
     const stepM = decodedReliefHm ? 0.018 : 0.022;
