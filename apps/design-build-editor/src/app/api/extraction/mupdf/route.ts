@@ -4,12 +4,13 @@
 // apps/editor at runtime. Returns the neutral ExtractionResult (or typed errors).
 
 import { NextRequest, NextResponse, after } from 'next/server';
+import { summarizeWalls } from './finalize-walls';
 import { planViewport } from './plan-viewport';
 import { specialistFurniture } from './specialist-furniture';
 import type { ExtractionResult } from 'design-build-extraction-contracts';
 import type { MuPdfPureWindowResult, MuPdfPureDoorResult } from 'design-build-extraction-mupdf';
-import { completeWalls } from 'design-build-extraction-mupdf';
-import type { AcceptedWall, RawSegment, ProtectedOpening } from 'design-build-extraction-mupdf';
+import { completeWalls, isFurnitureLayer } from 'design-build-extraction-mupdf';
+import type { AcceptedWall, MuVector, RawSegment, ProtectedOpening } from 'design-build-extraction-mupdf';
 import { choosePlanPage } from './plan-page';
 import { createExtractionRunStore, extractionKey, streamRun, type ExtractionRunStore } from './extraction-runs';
 import { checkFurnitureWithAi, type FurnitureCheckReport } from './furniture-ai';
@@ -57,6 +58,7 @@ async function extractMultiPagePlanCandidate(
   bytes: Uint8Array,
   collectPageVectors: (page: any, skipImages: boolean, pageIndex: number) => any,
   extractPureWallResult: (bytes: Uint8Array, pageIndex: number, a: undefined, b: undefined, c: false, aiScaleHintMmPerPt?: number, exactCadScaleMmPerPt?: number, precollected?: any) => any,
+  readFurniture: boolean,
   step?: (message: string) => Promise<void>,
   /** 0-based page the user chose in the page chooser; skips the search for the plan. */
   chosenPage?: number,
@@ -92,6 +94,13 @@ async function extractMultiPagePlanCandidate(
       {...captured, vectors: frame, plotVectors});
     if (dense) {
       const minSpan = Math.min(8, 160 / (result.scaleMmPerPt || 25));
+      // The broad reader needs the original short segments that form door
+      // swings, bowls and chair outlines. Keep the filtered view for openings
+      // and for layered furniture, where short marks can join adjacent seats.
+      if (readFurniture && !layered && all.filter((v: MuVector) => !v.sourceRootId && isFurnitureLayer(v.layer)).length <= 8) {
+        captured.furnitureVectors = all.filter(({bounds: b, layer}: MuVector) =>
+          !isFurnitureLayer(layer) || Math.max(b[2]-b[0], b[3]-b[1]) >= minSpan);
+      }
       // Short strokes are useful to the bench reader but join neighbouring
       // seats into a single cluster in the main furniture detector.
       captured.benchVectors = all.filter((v: any) => /(?:^|[-_])FURN(?:ITURE)?$/i.test(v.layer));
@@ -332,6 +341,43 @@ function completionSegmentsForVectors(
   return out;
 }
 
+function doorContracts(pureResult: any, acceptedDoors: MuPdfPureDoorResult['accepted']) {
+  const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
+  const glassWallIds = new Set<string>(
+    (pureResult.accepted ?? [])
+      .filter((w: any) => Boolean(w?.glass || w?.metadata?.glass || w?.wallClassification === 'GLASS_PARTITION'))
+      .map((w: any) => String(w.physicalWallId ?? w.id ?? '')),
+  );
+  return acceptedDoors.map((a) => {
+    const from = a.wallLocalInterval?.from ?? 0;
+    const to = a.wallLocalInterval?.to ?? 0;
+    const hostWallId = a.selectedPhysicalWallId ?? '';
+    const hostIsGlass = glassWallIds.has(hostWallId);
+    return {
+      id: a.doorAssemblyId,
+      doorAssemblyId: a.doorAssemblyId,
+      wallId: hostWallId,
+      doorType: a.doorType,
+      intervalStartM: from * mPerPt,
+      intervalEndM: to * mPerPt,
+      widthM: (to - from) * mPerPt,
+      hingeSide: (a.hingeSide ?? 'left') as 'left' | 'right',
+      swingDirection: (a.swingDirection ?? 'inward') as 'inward' | 'outward',
+      ...(hostIsGlass ? { glazed: true } : {}),
+      evidenceMode: (a.evidenceMode ?? 'GEOMETRY_ONLY') as 'GEOMETRY_ONLY' | 'ANNOTATION_ASSISTED_GEOMETRY_VERIFIED',
+      annotationIds: a.assistedByAnnotationId ? [a.assistedByAnnotationId] : [],
+      sourceSegmentIds: [...(a.leafSegmentIds || []), ...(a.swingSegmentIds || [])],
+      sourceOperationIds: a.sourceOperationIds || [],
+      provenance: {
+        sourcePrimitiveIds: [...(a.leafSegmentIds || []), ...(a.swingSegmentIds || [])],
+        confidence: 1,
+        extractionType: 'pure-mupdf-door',
+        note: (a.positiveEvidence ?? []).join('|'),
+      },
+    };
+  });
+}
+
 function protectedOpeningFromInterval(
   openingId: string,
   openingType: ProtectedOpening['openingType'],
@@ -349,7 +395,9 @@ function protectedOpeningFromInterval(
   if (!(length > 0)) return null;
   const fromM = Math.min(interval.from, interval.to) * metersPerPoint;
   const toM = Math.max(interval.from, interval.to) * metersPerPoint;
-  if (!(toM > fromM)) return null;
+  // Jambs may project past a wall end. Protect their full footprint whenever
+  // the interval overlaps the finite host, including any overhang.
+  if (!(toM > fromM) || !Number.isFinite(fromM) || !Number.isFinite(toM) || toM <= 0 || fromM >= length) return null;
   const ux = dx / length;
   const uy = dy / length;
   const worldStart = { x: wall.startM.x + ux * fromM, y: wall.startM.y + uy * fromM };
@@ -580,7 +628,7 @@ async function furnitureFor(
   ai?: FurnitureAi | null,
   onDetected?: (furniture: any) => Promise<void> | void,
   cadBlocks?: readonly CadSemanticBlock[],
-  benchVectors?: import('design-build-extraction-mupdf').MuVector[],
+  benchVectors?: MuVector[],
 ) {
   const none = { pieces: [] as any[], types: [] as any[], zones: [] as any[], layers: [] as string[] };
   if (pureResult.scaleSource === 'fallback') return none;
@@ -1106,12 +1154,190 @@ export async function POST(req: NextRequest) {
     const { captureDoorAnnotations, DEFAULT_ANNOTATION_OPTIONS } = await import('design-build-extraction-annotations');
     const t0 = Date.now();
 
+    // The sidecar assigns process-wide sequence numbers. Use page-local IDs
+    // before door matching so a repeat import preserves annotation references.
+    function pageAnnotations(page: Parameters<typeof captureDoorAnnotations>[0], pageIndex: number) {
+      const capture = captureDoorAnnotations(page, DEFAULT_ANNOTATION_OPTIONS, undefined, pageIndex);
+      capture.annotations.forEach((annotation, index) => {
+        annotation.annotationId = `anno-${pageIndex}-${index}`;
+      });
+      return capture;
+    }
+
+    function finalizePlan(pureResult: any, captured: { vectors: MuVector[] }, result: ExtractionResult,
+      geometryHash: string, winResult: MuPdfPureWindowResult | null, doorResult: MuPdfPureDoorResult | null) {
+      // --- Single-pass column extraction (reuses the SAME captured vectors) -----
+      // Columns are structural: they consume the already-captured vectors and the
+      // claimed-source registry (wall/window/door/annotation ids). They NEVER open
+      // or recapture the PDF. This honors Item 4: the route calls ONLY
+      // extractColumnsFromCapturedGeometry (never extractColumnsFromPdf).
+      let columnContracts: ReturnType<typeof extractColumnsFromCapturedGeometry> = [];
+      let columnAudit: any = null;
+
+      try {
+        console.log('[MuPdfRoute] Running companion column extractor from captured vectors (single-pass)...');
+        // Flatten captured vectors into the column contract's line/cubic shape.
+        const lines: Array<{ id: string; a: { x: number; y: number }; b: { x: number; y: number }; sourceOperationId?: string }> = [];
+        const cubics: Array<{ id: string; p0: { x: number; y: number }; p1: { x: number; y: number }; p2: { x: number; y: number }; p3: { x: number; y: number }; sourceOperationId?: string }> = [];
+        for (const v of captured.vectors as any[]) {
+          const op = (v as any).id;
+          const subpaths = (v as any).subpaths as Array<Array<{ x: number; y: number }>>;
+          for (let si = 0; si < (subpaths?.length ?? 0); si++) {
+            const sp = subpaths[si];
+            if (sp.length >= 2) lines.push({ id: `${op}:s${si}`, a: sp[0], b: sp[sp.length - 1], sourceOperationId: op });
+          }
+          let cur: { x: number; y: number } | undefined;
+          let cidx = 0;
+          for (const c of ((v as any).commands ?? []) as Array<any>) {
+            if (c.op === 'M') cur = c.p0 ?? c.p1;
+            else if (c.op === 'L') cur = c.p1;
+            else if (c.op === 'C') {
+              cubics.push({ id: `${op}:c${cidx}`, p0: cur ?? c.p0 ?? c.p1, p1: c.p1, p2: c.p2, p3: c.p3, sourceOperationId: op });
+              cur = c.p3;
+              cidx++;
+            }
+          }
+          const pts = (v as any).points as Array<{ x: number; y: number }>;
+          for (let i = 0; i + 1 < (pts?.length ?? 0); i++) {
+            lines.push({ id: `${op}:L${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
+            lines.push({ id: `${op}:seg:${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
+          }
+        }
+        // Claimed-source registry: exclude every id already owned by walls/windows/doors.
+        const claimedIds: string[] = [
+          ...(pureResult.accepted ?? []).flatMap((w: any) => w.sourceSubpathIds ?? []),
+          ...(winResult?.accepted ?? []).flatMap((w: any) => w.sourceSegmentIds ?? []),
+          ...(doorResult?.accepted ?? []).flatMap((d: any) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
+        ];
+        columnContracts = extractColumnsFromCapturedGeometry({
+          lines: lines as any,
+          cubics: cubics as any,
+          claimedSourceIds: claimedIds,
+          scaleMmPerPt: pureResult.scaleMmPerPt,
+          sourceHash: geometryHash,
+          // solid-filled rectangles in the wall network are the primary column evidence
+          vectors: captured.vectors as any,
+          walls: (pureResult.accepted ?? []) as any,
+        });
+        if (cadImportInfo?.cadBlocks?.length) {
+          const frameInCol = documentFrameFromPure(pureResult);
+          const cfCol = createCoordinateFrame({
+            pageBoundsPt: frameInCol.pageBoundsPt,
+            scaleMmPerPt: frameInCol.scaleMmPerPt,
+            pageWidthM: frameInCol.widthM,
+            pageHeightM: frameInCol.heightM,
+          });
+          const colBounds = buildingBoundsFromPureWalls(pureResult.accepted ?? [], (x, y) => cfCol.toPascal(x, y));
+          const colFused = fuseCadBlocksIntoColumns({
+            columns: columnContracts,
+            cadBlocks: cadImportInfo.cadBlocks,
+            toPascal: (x, y) => cfCol.toPascal(x, y),
+            buildingBounds: colBounds,
+            scaleMmPerPt: pureResult.scaleMmPerPt,
+            sourceHash: geometryHash,
+          });
+          columnContracts = colFused.columns;
+          if (colFused.recoveredColumns > 0) {
+            console.log(`[MuPdfRoute] CAD-native column blocks recovered ${colFused.recoveredColumns} columns.`);
+          }
+        }
+        columnAudit = {
+          accepted: columnContracts.length,
+          allRectangularAccept: columnContracts.every((c) => c.footprintType === 'RECTANGULAR' && c.verdict === 'ACCEPT'),
+          passage: { columnPdfOpenCount: 0, columnVectorCaptureCount: 0 },
+        };
+        console.log(`[MuPdfRoute] Column extraction completed: ${columnContracts.length} proven rectangular columns (columnPdfOpenCount=0).`);
+      } catch (ce) {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[MuPdfRoute] column extraction failed:', ce);
+        }
+      }
+
+      // Curved walls, glass partitions and pods; straight copies of them are dropped.
+      const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
+      applyCadGlazingToCurvedWalls(curved, pureResult, createCoordinateFrame, documentFrameFromPure);
+      const wallsResult = curved.dropWallIds.size
+        ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
+        : result;
+      const completionIssues: { reason: string; openingId?: string; hostId?: string }[] = [];
+      if (!winResult) completionIssues.push({ reason: 'window-reader-failed' });
+      if (!doorResult) completionIssues.push({ reason: 'door-reader-failed' });
+      if (pureResult.scaleSource === 'fallback' || !(pureResult.scaleMmPerPt > 0)) completionIssues.push({ reason: 'uncertain-scale' });
+      let completionWalls: any[] = [];
+      try {
+        const metersPerPoint = completionMetersPerPoint(pureResult);
+        const acceptedPhysicalWalls = acceptedWallsForCompletion(pureResult);
+        const wcLines = completionSegmentsForVectors(
+          captured.vectors as any[],
+          collectSegments,
+          metersPerPoint,
+          pureResult.activeBuildingRegionMupdf,
+          acceptedPhysicalWalls.length >= 4,
+        );
+        const protectedOpenings: ProtectedOpening[] = [];
+        const protect = (id: string, kind: ProtectedOpening['openingType'], host?: string, interval?: {from:number; to:number; unit?:string}) => {
+          const opening = protectedOpeningFromInterval(id, kind, host, interval, acceptedPhysicalWalls, metersPerPoint);
+          if (!opening || !host || curved.dropWallIds.has(host)) {
+            completionIssues.push({ reason: 'missing-opening-protection', openingId: id, hostId: host });
+          } else protectedOpenings.push(opening);
+        };
+        for (const w of winResult?.accepted ?? []) protect(w.openingRegionId, 'WINDOW', w.selectedPhysicalWallId, w.wallLocalInterval);
+        for (const d of doorResult?.accepted ?? []) protect(d.doorAssemblyId, 'DOOR', d.selectedPhysicalWallId, d.wallLocalInterval);
+        const wcClaimedIds = [
+          ...(winResult?.accepted ?? []).flatMap((w) => [...(w.sourceSegmentIds ?? []), ...(w.sourceSubpathIds ?? [])]),
+          ...(doorResult?.accepted ?? []).flatMap((d) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
+        ];
+        const frameIn = documentFrameFromPure(pureResult);
+        const cf = createCoordinateFrame({
+          pageBoundsPt: frameIn.pageBoundsPt,
+          scaleMmPerPt: frameIn.scaleMmPerPt,
+          pageWidthM: frameIn.widthM,
+          pageHeightM: frameIn.heightM,
+        });
+        const wc = completeWalls({
+          acceptedPhysicalWalls,
+          capturedLines: wcLines,
+          claimedSourceIds: wcClaimedIds,
+          acceptedWindows: protectedOpenings.filter((o) => o.openingType === 'WINDOW'),
+          acceptedDoors: protectedOpenings.filter((o) => o.openingType === 'DOOR'),
+          scaleMmPerPt: pureResult.scaleMmPerPt,
+          sourceHash: geometryHash,
+          config: { joinTolM: 0.35, maxAutoExtensionM: 2, scaleMmPerPt: pureResult.scaleMmPerPt },
+        });
+        completionWalls = wc.completionWalls.map((c) => {
+          const startPt = completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint);
+          const endPt = completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint);
+          const [ax, az] = cf.toPascal(startPt.x, startPt.y);
+          const [bx, bz] = cf.toPascal(endPt.x, endPt.y);
+          return {
+            ...c,
+            sourceHash: geometryHash,
+            centrelineStartPascal: { x: ax, y: az },
+            centrelineEndPascal: { x: bx, y: bz },
+          };
+        });
+        logFacePairing('MuPdfRoute', wc.facePairing);
+
+        completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(
+          completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
+          completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
+        )));
+      } catch (error) {
+        completionWalls = [];
+        completionIssues.push({ reason: 'completion-failed' });
+        console.warn('[MuPdfRoute] wall completion failed:', error);
+      }
+      const summary = summarizeWalls(wallsResult.walls, curved.walls, completionWalls, completionIssues);
+      const audit = { ...result.audit, counts: { ...result.audit.counts, walls: wallsResult.walls.length } };
+      return { curved, wallsResult: { ...wallsResult, audit }, wallData: { columnContracts, columnAudit, ...summary } };
+    }
+
     if (isStream) {
       // The read is kept under the file's own hash. The answer starts at once, the read a
       // moment later; a request that comes back with the same file after its connection
       // dropped joins the read, or is sent the finished one.
       // A read with the AI furniture check is a read of its own (another answer for the same file).
-      const runKey = extractionKey(originalBytesForHash) + ':specialist-furniture-v2' + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.extendedReview ? 'extended' : 'standard'}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
+      const runKey = extractionKey(originalBytesForHash) + ':final-walls-v4' + (chosenPage !== undefined ? `:p${chosenPage + 1}` : '') + (reqLayout ? `:lay:${reqLayout}` : '') + (readFurniture ? ':furniture' : '') + (furnitureAi ? `:ai${furnitureAi.version}:${furnitureAi.extendedReview ? 'extended' : 'standard'}:${furnitureAi.modelId}` : '') + (scaleAi ? `:scale:${scaleAi.modelId}` : '');
       const { run, state } = extractionRuns().open(runKey, async (sendChunk) => {
         try {
           if (cadImportSummary) {
@@ -1127,6 +1353,7 @@ export async function POST(req: NextRequest) {
             bytes,
             collectPageVectors,
             extractPureWallResult as any,
+            readFurniture,
             (message) => sendChunk({ type: 'stage-progress', message }),
             effectiveChosenPage,
             scaleAi && !exactCadScaleMmPerPt ? async (scalePage) => {
@@ -1161,7 +1388,7 @@ export async function POST(req: NextRequest) {
 
           await sendChunk({ type: 'stage-progress', message: 'Finding the doors' });
           const tAnn0 = Date.now();
-          const annCapture = captureDoorAnnotations(page, DEFAULT_ANNOTATION_OPTIONS, undefined, pageIndex);
+          const annCapture = pageAnnotations(page, pageIndex);
           const annotationCaptureMs = Date.now() - tAnn0;
 
           // doors are read first, against every wall: a wall that holds one stays
@@ -1203,90 +1430,14 @@ export async function POST(req: NextRequest) {
 
           // Wall completion calculation
           await sendChunk({ type: 'stage-progress', message: 'Closing the gaps between walls' });
-          let completionWalls: any[] = [];
-          let completionReviewCount = 0;
-          let finalizedWallCount = pureResult.accepted.length;
-          let wallCompletionHash = '';
-          let finalizedTopologyHash = '';
-          try {
-            const metersPerPoint = completionMetersPerPoint(pureResult);
-            const acceptedPhysicalWalls = acceptedWallsForCompletion(pureResult);
-            const wcLines = completionSegmentsForVectors(
-              captured.vectors as any[],
-              collectSegments,
-              metersPerPoint,
-              pureResult.activeBuildingRegionMupdf,
-              acceptedPhysicalWalls.length >= 4,
-            );
-            const protectedOpenings: ProtectedOpening[] = [
-              ...((earlyWindowResult?.accepted ?? []).filter((w) => !notWalls.has(String(w.selectedPhysicalWallId ?? ''))).map((w) =>
-                protectedOpeningFromInterval(w.openingRegionId, 'WINDOW', w.selectedPhysicalWallId, w.wallLocalInterval, acceptedPhysicalWalls, metersPerPoint),
-              )),
-              ...((earlyDoorResult?.accepted ?? []).filter((d) => !notWalls.has(String(d.selectedPhysicalWallId ?? ''))).map((d) =>
-                protectedOpeningFromInterval(d.doorAssemblyId, 'DOOR', d.selectedPhysicalWallId, d.wallLocalInterval, acceptedPhysicalWalls, metersPerPoint),
-              )),
-            ].filter((opening): opening is ProtectedOpening => Boolean(opening));
-            const wcClaimedIds = [
-              ...(earlyWindowResult?.accepted ?? []).flatMap((w) => [...(w.sourceSegmentIds ?? []), ...(w.sourceSubpathIds ?? [])]),
-              ...(earlyDoorResult?.accepted ?? []).flatMap((d) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
-            ];
-            const frameIn = documentFrameFromPure(pureResult);
-            const cf = createCoordinateFrame({
-              pageBoundsPt: frameIn.pageBoundsPt,
-              scaleMmPerPt: frameIn.scaleMmPerPt,
-              pageWidthM: frameIn.widthM,
-              pageHeightM: frameIn.heightM,
-            });
-            const wc = completeWalls({
-              acceptedPhysicalWalls,
-              capturedLines: wcLines,
-              claimedSourceIds: wcClaimedIds,
-              acceptedWindows: protectedOpenings.filter((o) => o.openingType === 'WINDOW'),
-              acceptedDoors: protectedOpenings.filter((o) => o.openingType === 'DOOR'),
-              scaleMmPerPt: pureResult.scaleMmPerPt,
-              sourceHash: geometryHash,
-              config: { joinTolM: 0.35, maxAutoExtensionM: 2, scaleMmPerPt: pureResult.scaleMmPerPt },
-            });
-            completionWalls = wc.completionWalls.map((c) => {
-              const startPt = completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint);
-              const endPt = completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint);
-              const [ax, az] = cf.toPascal(startPt.x, startPt.y);
-              const [bx, bz] = cf.toPascal(endPt.x, endPt.y);
-              return {
-                ...c,
-                sourceHash: geometryHash,
-                centrelineStartPascal: { x: ax, y: az },
-                centrelineEndPascal: { x: bx, y: bz },
-              };
-            });
-            completionReviewCount = completionWalls.filter((c) => c.verdict === 'REVIEW').length;
-            completionWalls = completionWalls.filter((c) => c.verdict === 'ACCEPT');
-            finalizedWallCount = pureResult.accepted.length + completionWalls.length;
-            wallCompletionHash = wc.finalized.wallCompletionHash;
-            finalizedTopologyHash = wc.finalized.finalizedTopologyHash;
-            logFacePairing('MuPdfRoute Stream', wc.facePairing);
-          } catch (wce) {
-            console.warn('[MuPdfRoute Stream] wall completion warning:', wce);
-          }
-
-          // Curved walls, glass partitions and pods; straight copies of them are dropped.
-          const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
-          applyCadGlazingToCurvedWalls(curved, pureResult, createCoordinateFrame, documentFrameFromPure);
-          const wallsResult = curved.dropWallIds.size
-            ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
-            : result;
-          const metersPerPoint = completionMetersPerPoint(pureResult);
-          completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(
-            completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
-            completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
-          )));
+          const { curved, wallsResult, wallData } = finalizePlan(pureResult, captured, result, geometryHash, earlyWindowResult, earlyDoorResult);
 
           // STAGE 2 CHUNK: the walls (the plan went first)
           await sendChunk({
             type: 'stage-walls',
             scaleSource: pureResult.scaleSource,
             result: wallsResult,
-            completionWalls,
+            ...wallData,
             curvedWalls: curved.walls,
             curvedPods: curved.pods,
             coordinateFrame: {
@@ -1294,10 +1445,6 @@ export async function POST(req: NextRequest) {
               pageBoundsMupdf: pureResult.pageBoundsMupdf,
             },
             sourceHash: geometryHash,
-            originalWallCount: pureResult.accepted.length,
-            completionWallCount: completionWalls.length,
-            completionReviewCount,
-            finalizedWallCount,
           });
 
           // STAGE 3: Window extraction
@@ -1368,41 +1515,8 @@ export async function POST(req: NextRequest) {
           try {
             const doorResult = earlyDoorResult;
             if (!doorResult) throw new Error('door extraction failed');
-            const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-            const glassWallIds = new Set<string>(
-              (pureResult.accepted ?? [])
-                .filter((w: any) => Boolean(w?.glass || w?.metadata?.glass || w?.wallClassification === 'GLASS_PARTITION'))
-                .map((w: any) => String(w.physicalWallId ?? w.id ?? '')),
-            );
             const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
-            doorSpecs = acceptedDoors.map((a) => {
-              const from = a.wallLocalInterval?.from ?? 0;
-              const to = a.wallLocalInterval?.to ?? 0;
-              const hostWallId = a.selectedPhysicalWallId ?? '';
-              const hostIsGlass = glassWallIds.has(hostWallId);
-              return {
-                id: a.doorAssemblyId,
-                doorAssemblyId: a.doorAssemblyId,
-                wallId: hostWallId,
-                doorType: a.doorType,
-                intervalStartM: from * mPerPt,
-                intervalEndM: to * mPerPt,
-                widthM: (to - from) * mPerPt,
-                hingeSide: (a.hingeSide ?? 'left') as 'left' | 'right',
-                swingDirection: (a.swingDirection ?? 'inward') as 'inward' | 'outward',
-                ...(hostIsGlass ? { glazed: true } : {}),
-                evidenceMode: (a.evidenceMode ?? 'GEOMETRY_ONLY') as 'GEOMETRY_ONLY' | 'ANNOTATION_ASSISTED_GEOMETRY_VERIFIED',
-                annotationIds: a.assistedByAnnotationId ? [a.assistedByAnnotationId] : [],
-                sourceSegmentIds: [...(a.leafSegmentIds || []), ...(a.swingSegmentIds || [])],
-                sourceOperationIds: a.sourceOperationIds || [],
-                provenance: {
-                  sourcePrimitiveIds: [...(a.leafSegmentIds || []), ...(a.swingSegmentIds || [])],
-                  confidence: 1,
-                  extractionType: 'pure-mupdf-door',
-                  note: (a.positiveEvidence ?? []).join('|'),
-                },
-              };
-            });
+            doorSpecs = doorContracts(pureResult, acceptedDoors);
             doorAudit = {
               candidates: doorResult.rawCandidateCount,
               accepted: acceptedDoors.length,
@@ -1435,12 +1549,12 @@ export async function POST(req: NextRequest) {
           let furniturePromise: Promise<Awaited<ReturnType<typeof furnitureFor>>> | null = null;
           let initialFurnitureSent = false;
           if (readFurniture) {
-            const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs);
+            const claimedForFurniture = buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, wallData.columnContracts);
             if (furnitureAi) await sendChunk({ type: 'stage-progress', stage: 'furniture', message: 'Reading rooms and matching visible furniture to drawing symbols' });
             furniturePromise = furnitureFor(
               furnitureLib,
               createCoordinateFrame,
-              captured.vectors as any[],
+              captured.furnitureVectors ?? captured.vectors,
               page,
               wallsForOpenings,
               curved.facingWalls,
@@ -1519,6 +1633,7 @@ export async function POST(req: NextRequest) {
       bytes,
       collectPageVectors,
       extractPureWallResult as any,
+      readFurniture,
       undefined,
       effectiveChosenPage,
       scaleAi && !exactCadScaleMmPerPt ? async (scalePage) => recognizePrintedScale(mupdf, scalePage, scaleAi) : undefined,
@@ -1530,7 +1645,7 @@ export async function POST(req: NextRequest) {
     })();
     // Annotation capture in the SAME single PDF pass (no reopen). PDF open count = 1.
     const tAnn0 = Date.now();
-    const annCapture = captureDoorAnnotations(page, DEFAULT_ANNOTATION_OPTIONS, undefined, pageIndex);
+    const annCapture = pageAnnotations(page, pageIndex);
     const annotationCaptureMs = Date.now() - tAnn0;
     const tCaptureMs = Date.now() - tPdf0;
 
@@ -1588,7 +1703,7 @@ export async function POST(req: NextRequest) {
         pageBoundsMupdf,
       }, PURE_WINDOW_DEFAULTS, false) as MuPdfPureWindowResult;
       const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-      windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: r.sourceSegmentIds ?? [] } }));
+      windowLines = (winResult.accepted ?? []).map((r) => ({ provenance: { sourcePrimitiveIds: [...(r.sourceSegmentIds ?? []), ...(r.sourceSubpathIds ?? [])] } }));
       const accepted = (winResult.accepted ?? []).filter((r) => !notWalls.has(String(r.selectedPhysicalWallId ?? '')));
       windowSpecs = accepted.map((r) => {
         const from = r.wallLocalInterval?.from ?? 0;
@@ -1648,38 +1763,8 @@ export async function POST(req: NextRequest) {
       console.log('[MuPdfRoute] Running companion door extractor from captured vectors (single-pass)...');
       doorResult = earlyDoorResult;
       if (!doorResult) throw new Error('door extraction failed');
-      const mPerPt = (pureResult.scaleMmPerPt ?? 13.12766664766308) / 1000;
-      const glassWallIds = new Set<string>(
-        (pureResult.accepted ?? [])
-          .filter((w: any) => Boolean(w?.glass || w?.metadata?.glass || w?.wallClassification === 'GLASS_PARTITION'))
-          .map((w: any) => String(w.physicalWallId ?? w.id ?? '')),
-      );
       const acceptedDoors = (doorResult.accepted ?? []).filter((a) => !notWalls.has(String(a.selectedPhysicalWallId ?? '')));
-      doorSpecs = acceptedDoors.map((a) => {
-        const from = a.wallLocalInterval?.from ?? 0;
-        const to = a.wallLocalInterval?.to ?? 0;
-        const hostWallId = a.selectedPhysicalWallId ?? '';
-        const hostIsGlass = glassWallIds.has(hostWallId);
-        return {
-          id: a.doorAssemblyId,
-          wallId: hostWallId,
-          doorType: a.doorType,
-          intervalStartM: from * mPerPt,
-          intervalEndM: to * mPerPt,
-          widthM: (to - from) * mPerPt,
-          hingeSide: a.hingeSide ?? 'left',
-          swingDirection: a.swingDirection ?? 'inward',
-          ...(hostIsGlass ? { glazed: true } : {}),
-          sourceSegmentIds: [...a.leafSegmentIds, ...a.swingSegmentIds],
-          sourceOperationIds: a.sourceOperationIds,
-          provenance: {
-            sourcePrimitiveIds: [...a.leafSegmentIds, ...a.swingSegmentIds],
-            confidence: 1,
-            extractionType: 'pure-mupdf-door',
-            note: (a.positiveEvidence ?? []).join('|'),
-          },
-        };
-      });
+      doorSpecs = doorContracts(pureResult, acceptedDoors);
       doorAudit = {
         candidates: doorResult.rawCandidateCount,
         accepted: acceptedDoors.length,
@@ -1705,201 +1790,13 @@ export async function POST(req: NextRequest) {
     }
     const tDoorMs = Date.now() - tDoor0;
 
-    // --- Single-pass column extraction (reuses the SAME captured vectors) -----
-    // Columns are structural: they consume the already-captured vectors and the
-    // claimed-source registry (wall/window/door/annotation ids). They NEVER open
-    // or recapture the PDF. This honors Item 4: the route calls ONLY
-    // extractColumnsFromCapturedGeometry (never extractColumnsFromPdf).
-    let columnContracts: ReturnType<typeof extractColumnsFromCapturedGeometry> = [];
-    let columnAudit: any = null;
-    const tCol0 = Date.now();
-    try {
-      console.log('[MuPdfRoute] Running companion column extractor from captured vectors (single-pass)...');
-      // Flatten captured vectors into the column contract's line/cubic shape.
-      const lines: Array<{ id: string; a: { x: number; y: number }; b: { x: number; y: number }; sourceOperationId?: string }> = [];
-      const cubics: Array<{ id: string; p0: { x: number; y: number }; p1: { x: number; y: number }; p2: { x: number; y: number }; p3: { x: number; y: number }; sourceOperationId?: string }> = [];
-      for (const v of captured.vectors as any[]) {
-        const op = (v as any).id;
-        const subpaths = (v as any).subpaths as Array<Array<{ x: number; y: number }>>;
-        for (let si = 0; si < (subpaths?.length ?? 0); si++) {
-          const sp = subpaths[si];
-          if (sp.length >= 2) lines.push({ id: `${op}:s${si}`, a: sp[0], b: sp[sp.length - 1], sourceOperationId: op });
-        }
-        let cur: { x: number; y: number } | undefined;
-        let cidx = 0;
-        for (const c of ((v as any).commands ?? []) as Array<any>) {
-          if (c.op === 'M') cur = c.p0 ?? c.p1;
-          else if (c.op === 'L') cur = c.p1;
-          else if (c.op === 'C') {
-            cubics.push({ id: `${op}:c${cidx}`, p0: cur ?? c.p0 ?? c.p1, p1: c.p1, p2: c.p2, p3: c.p3, sourceOperationId: op });
-            cur = c.p3;
-            cidx++;
-          }
-        }
-        const pts = (v as any).points as Array<{ x: number; y: number }>;
-        for (let i = 0; i + 1 < (pts?.length ?? 0); i++) {
-          lines.push({ id: `${op}:L${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
-          lines.push({ id: `${op}:seg:${i}`, a: pts[i], b: pts[i + 1], sourceOperationId: op });
-        }
-      }
-      // Claimed-source registry: exclude every id already owned by walls/windows/doors.
-      const claimedIds: string[] = [
-        ...(pureResult.accepted ?? []).flatMap((w: any) => w.sourceSubpathIds ?? []),
-        ...(winResult?.accepted ?? []).flatMap((w: any) => w.sourceSegmentIds ?? []),
-        ...(doorResult?.accepted ?? []).flatMap((d: any) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
-      ];
-      columnContracts = extractColumnsFromCapturedGeometry({
-        lines: lines as any,
-        cubics: cubics as any,
-        claimedSourceIds: claimedIds,
-        scaleMmPerPt: pureResult.scaleMmPerPt,
-        sourceHash: geometryHash,
-        // solid-filled rectangles in the wall network are the primary column evidence
-        vectors: captured.vectors as any,
-        walls: (pureResult.accepted ?? []) as any,
-      });
-      if (cadImportInfo?.cadBlocks?.length) {
-        const frameInCol = documentFrameFromPure(pureResult);
-        const cfCol = createCoordinateFrame({
-          pageBoundsPt: frameInCol.pageBoundsPt,
-          scaleMmPerPt: frameInCol.scaleMmPerPt,
-          pageWidthM: frameInCol.widthM,
-          pageHeightM: frameInCol.heightM,
-        });
-        const colBounds = buildingBoundsFromPureWalls(pureResult.accepted ?? [], (x, y) => cfCol.toPascal(x, y));
-        const colFused = fuseCadBlocksIntoColumns({
-          columns: columnContracts,
-          cadBlocks: cadImportInfo.cadBlocks,
-          toPascal: (x, y) => cfCol.toPascal(x, y),
-          buildingBounds: colBounds,
-          scaleMmPerPt: pureResult.scaleMmPerPt,
-          sourceHash: geometryHash,
-        });
-        columnContracts = colFused.columns;
-        if (colFused.recoveredColumns > 0) {
-          console.log(`[MuPdfRoute] CAD-native column blocks recovered ${colFused.recoveredColumns} columns.`);
-        }
-      }
-      columnAudit = {
-        accepted: columnContracts.length,
-        allRectangularAccept: columnContracts.every((c) => c.footprintType === 'RECTANGULAR' && c.verdict === 'ACCEPT'),
-        passage: { columnPdfOpenCount: 0, columnVectorCaptureCount: 0 },
-      };
-      console.log(`[MuPdfRoute] Column extraction completed: ${columnContracts.length} proven rectangular columns (columnPdfOpenCount=0).`);
-    } catch (ce) {
-      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-        console.warn('[MuPdfRoute] column extraction failed:', ce);
-      }
-    }
-    const tColMs = Date.now() - tCol0;
-
-    // --- Wall-completion stage (MASTER CHECKPOINT §3-§14): recover missing wall
-    // and partition boundaries from paired parallel source faces. Runs AFTER the
-    // primary wall extraction, consumes the SAME captured vectors, never reopens
-    // the PDF. Produces a finalized wall-topology result; completion walls become
-    // Pascal WallNodes downstream (§16). Columns are NOT used to close rooms.
-    let completionWalls: any[] = [];
-    let completionReviewCount = 0;
-    let finalizedWallCount = pureResult.accepted.length;
-    let wallCompletionHash = '';
-    let finalizedTopologyHash = '';
-    const tWc0 = Date.now();
-    try {
-      const metersPerPoint = completionMetersPerPoint(pureResult);
-      const acceptedPhysicalWalls = acceptedWallsForCompletion(pureResult);
-      const wcLines = completionSegmentsForVectors(
-        captured.vectors as any[],
-        collectSegments,
-        metersPerPoint,
-        pureResult.activeBuildingRegionMupdf,
-        acceptedPhysicalWalls.length >= 4,
-      );
-      const protectedOpenings: ProtectedOpening[] = [
-        ...(winResult?.accepted ?? []).map((w: any) => protectedOpeningFromInterval(
-          w.openingRegionId,
-          'WINDOW',
-          w.selectedPhysicalWallId,
-          w.wallLocalInterval,
-          acceptedPhysicalWalls,
-          metersPerPoint,
-        )),
-        ...(doorResult?.accepted ?? []).map((d: any) => protectedOpeningFromInterval(
-          d.doorAssemblyId,
-          'DOOR',
-          d.selectedPhysicalWallId,
-          d.wallLocalInterval,
-          acceptedPhysicalWalls,
-          metersPerPoint,
-        )),
-      ].filter((opening): opening is ProtectedOpening => Boolean(opening));
-      const wcClaimedIds: string[] = [
-        ...(winResult?.accepted ?? []).flatMap((w: any) => [...(w.sourceSegmentIds ?? []), ...(w.sourceSubpathIds ?? [])]),
-        ...(doorResult?.accepted ?? []).flatMap((d: any) => [...(d.leafSegmentIds ?? []), ...(d.swingSegmentIds ?? [])]),
-      ];
-      const frameIn = documentFrameFromPure(pureResult);
-      const cf = createCoordinateFrame({
-        pageBoundsPt: frameIn.pageBoundsPt,
-        scaleMmPerPt: frameIn.scaleMmPerPt,
-        pageWidthM: frameIn.widthM,
-        pageHeightM: frameIn.heightM,
-      });
-      const wc = completeWalls({
-        acceptedPhysicalWalls,
-        capturedLines: wcLines,
-        claimedSourceIds: wcClaimedIds,
-        acceptedWindows: protectedOpenings.filter((o) => o.openingType === 'WINDOW'),
-        acceptedDoors: protectedOpenings.filter((o) => o.openingType === 'DOOR'),
-        scaleMmPerPt: pureResult.scaleMmPerPt,
-        sourceHash: geometryHash,
-        config: { joinTolM: 0.35, maxAutoExtensionM: 2, scaleMmPerPt: pureResult.scaleMmPerPt },
-      });
-      // Transform completion-wall centreline into the Pascal world frame so the
-      // staged build installs them in the SAME coordinate space as the primary
-      // walls (cf.toPascal); otherwise they land in raw PDF-point space.
-      completionWalls = wc.completionWalls.map((c) => {
-        const startPt = completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint);
-        const endPt = completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint);
-        const [ax, az] = cf.toPascal(startPt.x, startPt.y);
-        const [bx, bz] = cf.toPascal(endPt.x, endPt.y);
-        return {
-          ...c,
-          sourceHash: geometryHash,
-          centrelineStartPascal: { x: ax, y: az },
-          centrelineEndPascal: { x: bx, y: bz },
-        };
-      });
-      completionReviewCount = completionWalls.filter((c) => c.verdict === 'REVIEW').length;
-      completionWalls = completionWalls.filter((c) => c.verdict === 'ACCEPT');
-      finalizedWallCount = pureResult.accepted.length + completionWalls.length;
-      wallCompletionHash = wc.finalized.wallCompletionHash;
-      finalizedTopologyHash = wc.finalized.finalizedTopologyHash;
-      logFacePairing('MuPdfRoute', wc.facePairing);
-      console.log(`[MuPdfRoute] Wall completion: ${completionWalls.length} completion walls (finalized=${finalizedWallCount}).`);
-    } catch (wce) {
-      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-        console.warn('[MuPdfRoute] wall completion failed:', wce);
-      }
-    }
-    const tWcMs = Date.now() - tWc0;
-
-    // Curved walls, glass partitions and pods; straight copies of them are dropped.
-    const curved = curvedWallsFor(curvedLib, createCoordinateFrame, captured.vectors as any[], pureResult, geometryHash);
-    applyCadGlazingToCurvedWalls(curved, pureResult, createCoordinateFrame, documentFrameFromPure);
+    const { curved, wallsResult, wallData } = finalizePlan(pureResult, captured, result, geometryHash, winResult, doorResult);
     // furniture (only when asked for: furnitureWanted) reads against every wall the wall reader
     // found (its own readers set aside what is furniture), so a dropped tag or bar never comes
     // back as a piece
     const furniture = readFurniture
-      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.vectors as any[], page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, columnContracts), furnitureAi, undefined, cadImportInfo?.cadBlocks, captured.benchVectors)
+      ? await furnitureFor(furnitureLib, createCoordinateFrame, captured.furnitureVectors ?? captured.vectors, page, wallsForOpenings, curved.facingWalls, buildClaimedVectorIds(wallsForOpenings, curved.walls, windowLines, doorSpecs, wallData.columnContracts), furnitureAi, undefined, cadImportInfo?.cadBlocks, captured.benchVectors)
       : NO_FURNITURE;
-    const wallsResult = curved.dropWallIds.size
-      ? { ...result, walls: result.walls.filter((w) => !curved.dropWallIds.has(w.id)) }
-      : result;
-    const metersPerPoint = completionMetersPerPoint(pureResult);
-    completionWalls = offGlass(pureResult, completionWalls.filter((c) => !curved.onCurve(
-      completionMetersToPoint(c.centrelineStartProjectM, metersPerPoint),
-      completionMetersToPoint(c.centrelineEndProjectM, metersPerPoint),
-    )));
-
     const guideDataUrl = await renderGuide(mupdf, page, pureResult, 'MuPdfRoute');
 
     console.log('[MuPdfRoute] Returning compact production response.');
@@ -1918,19 +1815,13 @@ export async function POST(req: NextRequest) {
       reviewDoors: doorAudit?.review ?? 0,
       doorAudit,
       doorManifest: (typeof doorManifest !== 'undefined') ? doorManifest : undefined,
-      columnContracts,
-      columnAudit,
-      completionWalls,
-      completionReviewCount,
-      finalizedWallCount,
-      wallCompletionHash,
-      finalizedTopologyHash,
+      ...wallData,
       extractionMetrics: {
-        acceptedWalls: pureResult.accepted.length,
+        acceptedWalls: wallData.finalizedWallCount,
         acceptedWindows: windowSpecs.length,
-        acceptedDoors: doorSpecs.length,
+        acceptedDoors: doorSpecs.length + curved.doorSpecs.length,
         ...(pureResult.ocgLayerFilter ? { ocgLayerFilter: pureResult.ocgLayerFilter } : {}),
-        geometryHash,
+        geometryHash: wallData.finalizedTopologyHash,
         evidenceHash,
         passage: {
           pdfOpenCount: 1,

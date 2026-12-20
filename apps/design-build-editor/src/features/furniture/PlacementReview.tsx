@@ -4,7 +4,8 @@ import { ScanLine } from 'lucide-react';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import type { PlanFurniture } from './plan-furniture';
 import type { FurnitureCheckNoteInput } from './furniture-check-note';
-import { auditPlacement, type Placement } from './placement-audit';
+import { analyzeRooms } from '../rooms/room-analysis';
+import { verifiedPlacement, auditPlacement, type Placement } from './placement-audit';
 import styles from './PlacementReview.module.css';
 
 const groupId = (r: Placement) => r.piece.roomId || r.piece.room || 'Other';
@@ -26,9 +27,12 @@ export function PlacementReview({
       useScene: { getState(): { nodes: Parameters<typeof auditPlacement>[1] } };
       sceneRegistry: { nodes: Parameters<typeof auditPlacement>[2] };
     };
-    const next = auditPlacement(plan, stores.useScene.getState().nodes, stores.sceneRegistry.nodes);
+    const nodes = stores.useScene.getState().nodes;
+    const next = auditPlacement(plan, nodes, stores.sceneRegistry.nodes, analyzeRooms(nodes).rooms);
     setAudit(next);
-    return next.rows.some((r) => r.status === 'Unverified' || r.status === 'Missing');
+    return next.rows.some(
+      (r) => r.status === 'Unverified' || r.status === 'Missing' || r.status === 'Incomplete',
+    );
   }, [plan]);
   useEffect(() => {
     let attempts = 0;
@@ -48,8 +52,14 @@ export function PlacementReview({
     top = Math.min(...y);
   const view = [left - 0.4, top - 0.4, Math.max(...x) - left + 0.8, Math.max(...y) - top + 0.8];
   const check = plan.check;
-  const issues = all.filter((r) => r.status !== 'Fits').length + (audit?.extras ?? 0);
-  const backed = check?.answers?.filter((a) => a.label && !['unsure', 'not-furniture'].includes(a.label)).length;
+  // A room awaiting confirmation is not itself a furniture error.
+  const issues =
+    all.filter((r) => r.conflicts.length || !['Fits', 'Unverified'].includes(r.status)).length +
+    (audit?.extras ?? 0);
+  const pendingRooms = all.filter((r) => r.volume && !r.roomChecked).length;
+  const backed = check?.answers?.filter(
+    (a) => a.label && !['unsure', 'not-furniture'].includes(a.label),
+  ).length;
   return (
     <>
       <button
@@ -60,7 +70,7 @@ export function PlacementReview({
           dialog.current?.showModal();
         }}
         aria-label="Review furniture placement"
-        title="Compare drawing outlines with loaded 3D models"
+        title={`${issues} placement issues · ${pendingRooms} items awaiting room checks`}
       >
         <ScanLine size={15} />
         <span>Check{issues ? ' · ' + issues : ''}</span>
@@ -82,8 +92,9 @@ export function PlacementReview({
         </header>
         {check && (
           <p>
-            {check.model} · {check.inventoryViews ?? 0} of {check.roomViews ?? 0} room views read · {backed ?? 0}{' '}
-            supported labels from {check.asked} symbols · {check.unmatchedDetections ?? 0} unmatched observations across views
+            {check.model} · {check.inventoryViews ?? 0} of {check.roomViews ?? 0} room views read ·{' '}
+            {backed ?? 0} supported labels from {check.asked} symbols · {check.unmatchedDetections ?? 0}{' '}
+            unmatched observations across views
             {check.refused || check.skipped || check.partial
               ? ' · ' + (check.refused || check.skipped || check.partial)
               : ''}
@@ -106,11 +117,23 @@ export function PlacementReview({
             ))}
           </select>
           <strong>
-            {rows.filter((r) => r.status === 'Fits').length} of {rows.length} fit
+            {rows.filter(verifiedPlacement).length} of {rows.length} verified
           </strong>
           {rows.some((r) => r.substitute) && <span>Includes substitute models</span>}
           {!!audit?.extras && <span>{audit.extras} extra across the plan</span>}
         </header>
+        {audit && (
+          <p>
+            {all.length} expected · {audit.installed} installed · {audit.verified} fully verified ·{' '}
+            {audit.unresolved} unresolved
+            {!!pendingRooms && (
+              <>
+                <br />
+                {pendingRooms} items need a confirmed room. Use Rooms to review boundary gaps.
+              </>
+            )}
+          </p>
+        )}
         <section>
           <div>
             {ps.length > 0 && (
@@ -128,13 +151,13 @@ export function PlacementReview({
                       <polygon
                         points={points(r.footprint)}
                         fillOpacity=".19"
-                        fill={r.status === 'Fits' ? '#04786b' : '#c2410c'}
-                        stroke={r.status === 'Fits' ? '#04786b' : '#c2410c'}
+                        fill={verifiedPlacement(r) ? '#04786b' : '#c2410c'}
+                        stroke={verifiedPlacement(r) ? '#04786b' : '#c2410c'}
                         strokeWidth="2"
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
-                    {r.status !== 'Fits' && (
+                    {!verifiedPlacement(r) && (
                       <circle cx={r.piece.centerM.x} cy={r.piece.centerM.y} r=".09" fill="#c2410c" />
                     )}
                   </g>
@@ -157,9 +180,16 @@ export function PlacementReview({
                 <span>
                   <b>{(r.piece.subtype || r.piece.kind).replaceAll('-', ' ')}</b> · {r.piece.id}
                   <small>{r.model}</small>
+                  {r.conflicts.map((c) => (
+                    <small key={c}>{c}</small>
+                  ))}
+                  {r.volume && !r.roomChecked && <small>Room boundary unverified</small>}
+                  {r.volume && Number.isFinite(r.piece.facing) && !r.facingChecked && (
+                    <small>Facing unverified</small>
+                  )}
                 </span>
-                <strong style={{ color: r.status === 'Fits' ? '#04786b' : '#c2410c' }}>
-                  {r.status}
+                <strong style={{ color: verifiedPlacement(r) ? '#04786b' : '#c2410c' }}>
+                  {r.status === 'Fits' && !verifiedPlacement(r) ? 'Review' : r.status}
                   {r.status === 'Offset' ? ' ' + Math.round((r.offset ?? 0) * 100) + ' cm' : ''}
                 </strong>
               </button>
@@ -167,8 +197,9 @@ export function PlacementReview({
           </div>
         </section>
         <p>
-          Checks the position and size of each loaded model against the plan. A matching footprint cannot confirm
-          the product or which way it faces.
+          Checks loaded footprints against the drawing and room. Clearance warnings estimate overlap with
+          straight walls, columns, other plan items and door swings. Generated wardrobe swings use the model
+          layout. Review possible overlaps in 3D. Product identity and drawer travel are unchecked.
         </p>
       </dialog>
     </>

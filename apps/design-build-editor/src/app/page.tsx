@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { prepareSheets, type SheetFile } from '@/features/conversation/pdf-sheets';
 import { PageChooser, type SheetList } from '@/features/conversation/PageChooser';
+import { RoomReview, type ExtractionReview } from '@/features/rooms/RoomReview';
 import { PlacementReview } from '@/features/furniture/PlacementReview';
 
 // Temporary development feature flag (Change Set 2, §8). Default stays frozen
@@ -368,9 +369,9 @@ export default function Home() {
   // Extraction method (geometric | ai), lifted from ChatPanel so the visible
   // pipeline panel switches when the user selects AI mode.
   const [extractMethod, setExtractMethod] = useState<'geometric' | 'ai'>('geometric');
-  // Precise reads: the user's AI key checks the furniture names (on unless turned off).
-  const [furnitureCheck, setFurnitureCheck] = useState(true);
-  const furnitureCheckRef = useRef(true);
+  // Deterministic recognition unless the user has opted in to an AI check.
+  const [furnitureCheck, setFurnitureCheck] = useState(false);
+  const furnitureCheckRef = useRef(false);
   const extendedReviewRef = useRef(false);
   const [extendedReview, setExtendedReview] = useState(false);
   useEffect(() => {
@@ -605,6 +606,7 @@ export default function Home() {
   const [planFurnitureTick, setPlanFurnitureTick] = useState(0);
   const furnitureInstalledRef = useRef<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
   const [failedPlacement, setFailedPlacement] = useState<import('@/features/furniture/plan-furniture').PlanFurniture | null>(null);
+  const extractionReview = useRef<ExtractionReview>({});
   const [placementRevision, setPlacementRevision] = useState(0);
   const applyLiveGuide = useCallback(() => {
     const { nodeId, url } = liveGuideRef.current;
@@ -1375,6 +1377,7 @@ export default function Home() {
         DIAG.validationPass = v.issues.length === 0;
         ctl.registryReady = true;
         DIAG.projectReady = 'READY';
+        setPlacementRevision(v => v + 1);
         setSceneReadyTick((t) => t + 1);
 
         // ── AI multipass extract: install furniture (and convex-hull slab) into
@@ -2484,6 +2487,7 @@ export default function Home() {
                 extractedResult = chunk.result;
                 extractedCompletionWalls = chunk.completionWalls || [];
                 const extractedCurvedWalls: any[] = chunk.curvedWalls || [];
+                extractionReview.current = { completionIssues: chunk.completionIssues, completionReviews: chunk.completionReviews };
                 DIAG.originalWallCount = chunk.originalWallCount;
                 DIAG.completionWallCount = chunk.completionWallCount;
                 DIAG.completionReviewCount = chunk.completionReviewCount ?? 0;
@@ -2491,7 +2495,7 @@ export default function Home() {
                 setExtractionProgress({
                   isExtracting: true,
                   pipeline: 'geometric',
-                  stageText: `Building ${DIAG.finalizedWallCount + extractedCurvedWalls.length} walls…`,
+                  stageText: `Building ${DIAG.finalizedWallCount} walls…`,
                   progressPercent: 35,
                   fileName: source.name,
                 });
@@ -2503,7 +2507,7 @@ export default function Home() {
                   bytes,
                   [],
                   null,
-                  [],
+                  chunk.columnContracts ?? [],
                   extractedCompletionWalls,
                   chunk.guideDataUrl,
                   null,
@@ -2622,8 +2626,16 @@ export default function Home() {
         const body = await res.json();
         const result = body.result as import('design-build-extraction-contracts').ExtractionResult;
         DIAG.completionReviewCount = body.completionReviewCount ?? 0;
-        const windowCount = body.windowSpecs?.length || 24;
-        const doorCount = body.doorManifest?.accepted?.length || 25;
+        DIAG.originalWallCount = body.originalWallCount;
+        DIAG.completionWallCount = body.completionWallCount;
+        DIAG.finalizedWallCount = body.finalizedWallCount ?? result.walls.length;
+        extractionReview.current = { completionIssues: body.completionIssues, completionReviews: body.completionReviews };
+        wallsArrived = true;
+        furnitureInstalledRef.current = null;
+        planFurnitureRef.current = body.furniture ?? null;
+        setPlanFurnitureTick(t => t + 1);
+        const windowCount = body.windowSpecs?.length ?? 0;
+        const doorCount = body.doorManifest?.accepted?.length ?? 0;
         windowSpecsRef.current = body.windowSpecs || [];
         windowAuditRef.current = body.windowAudit || null;
         const dm = body.doorManifest;
@@ -2652,11 +2664,11 @@ export default function Home() {
         setExtractionProgress({
           isExtracting: true,
           pipeline: 'geometric',
-          stageText: `Found ${result.walls.length} walls, ${windowCount} windows and ${doorCount} doors. Building the 3D model…`,
+          stageText: `Found ${DIAG.finalizedWallCount} walls, ${windowCount} windows and ${doorCount} doors. Building the 3D model…`,
           progressPercent: 85,
           fileName: source.name,
         });
-        push({ type: 'extraction-progress', event: { phase: 'review', progress: 0.9, message: `Validating extracted geometry — ${result.walls.length} wall elements` } });
+        push({ type: 'extraction-progress', event: { phase: 'review', progress: 0.9, message: `Validating extracted geometry — ${DIAG.finalizedWallCount} wall elements` } });
         void startLiveImport(
           result,
           bytes,
@@ -2808,6 +2820,7 @@ export default function Home() {
       }
       DIAG.extractionState = 'validated';
       push({ type: 'extraction-progress', event: { phase: 'review', progress: 0.9, message: `Validating extracted geometry — ${result.walls.length} wall elements` } });
+      extractionReview.current = {};
       push({ type: 'extraction-complete', result });
       // A pass cut off at its limit (what was written kept) or one that failed: said in the chat.
       const notice = (body as { notice?: string }).notice;
@@ -2907,6 +2920,7 @@ export default function Home() {
     const nodeCountBefore = Object.keys(priorNodes).length;
     planFurnitureRef.current = null;
     furnitureInstalledRef.current = null;
+    extractionReview.current = {};
     productsAppliedRef.current = false;
     if (priorLevelId) core.useScene.getState().deleteNodes([priorLevelId] as never);
     const levelId = `lvl_${runId}`;
@@ -3055,6 +3069,7 @@ export default function Home() {
       const planFurnitureModule = await import('@/features/furniture/plan-furniture');
       planFurnitureRef.current = planFurnitureModule.planFurnitureFromAi({ ...result, furniture: furnitureAccepted });
       furnitureInstalledRef.current = null;
+      extractionReview.current = {};
       productsAppliedRef.current = false;
       setPlanFurnitureTick((t) => t + 1);
       const furnitureOutcome = furnitureItems.length === 0
@@ -3925,6 +3940,7 @@ export default function Home() {
     setBatch(null);
     planFurnitureRef.current = null;
     furnitureInstalledRef.current = null;
+    extractionReview.current = {};
     void import('@/features/furniture/architectural-features')
       .then((m) => {
         m.resetArchitecturalFeaturesState();
@@ -4269,14 +4285,14 @@ export default function Home() {
         setFailedPlacement(null);
         furnitureInstalledRef.current = f;
         setPlacementRevision(v => v+1);
-        console.log(`[plan-furniture] ${r.installed} pieces placed from the drawing.`);
+        if (r.installed < f.pieces.length) push({ type: 'message', role: 'assistant', id: nid(), text: `Placed ${r.installed} of ${f.pieces.length} pieces. Open Check to review missing items.` });
         if (extractMethod === 'ai') {
           setProgStages((prev) => {
             const next = {
               ...prev,
               furniture: {
                 ...prev.furniture,
-                status: prev.furniture.review ? 'review' as const : 'completed' as const,
+                status: prev.furniture.review || r.installed < f.pieces.length ? 'review' as const : 'completed' as const,
                 completedAt: Date.now(),
                 installed: r.installed,
                 total: f.pieces.length,
@@ -5514,9 +5530,10 @@ export default function Home() {
           onTakeSnapshot={handleTakeSnapshot}
           onFurnish={!embedded && sceneHasWalls ? openProductMatching : undefined}
           onQuickRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
-          furnitureReview={sceneHasWalls && furnitureInstalledRef.current?.pieces.length
-            ? <PlacementReview key={planFurnitureTick} plan={furnitureInstalledRef.current} revision={placementRevision} />
-            : undefined}
+          furnitureReview={sceneHasWalls ? <>
+            <RoomReview source={extractionReview.current} onChange={() => setPlacementRevision(v => v + 1)} />
+            {!!furnitureInstalledRef.current?.pieces.length && <PlacementReview key={planFurnitureTick} plan={furnitureInstalledRef.current} revision={placementRevision} />}
+          </> : undefined}
           onOpenExport={!embedded && sceneHasWalls ? () => {
             if (rightRail === 'export') { setRightRail('progress'); return; }
             setRenderStudioOpen(false);

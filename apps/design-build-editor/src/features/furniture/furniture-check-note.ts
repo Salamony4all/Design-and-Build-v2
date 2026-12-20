@@ -75,12 +75,12 @@ export function describeFurnitureCheck(r?: FurnitureCheckNoteInput | null): stri
 
 const PREF_KEY = 'db.furniture-ai-check';
 
-/** Whether the user wants the AI furniture check (on unless turned off). */
+/** Whether the user wants the AI furniture check (opt in). */
 export function readFurnitureCheckPref(): boolean {
   try {
-    return typeof window === 'undefined' || window.localStorage.getItem(PREF_KEY) !== 'off';
+    return typeof window !== 'undefined' && window.localStorage.getItem(PREF_KEY) === 'on';
   } catch {
-    return true;
+    return false;
   }
 }
 

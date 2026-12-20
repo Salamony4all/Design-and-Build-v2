@@ -1,8 +1,9 @@
+import { checkClearance, type GeometryNode, type RoomFace } from './placement-audit-clearance';
 import { Matrix4, Vector3, type Mesh, type Object3D } from 'three';
 import type { PlanFurniture, PlanFurniturePiece } from './plan-furniture';
 
 type Point = PlanFurniturePiece['centerM'];
-type Node = {
+type Node = GeometryNode & {
   type?: string;
   parentId?: string;
   metadata?: {
@@ -15,24 +16,22 @@ type Node = {
     product?: { brand?: string; model?: string; photo?: boolean; productSpecificModel?: boolean };
     catalogId?: string;
     geometrySpec?: unknown;
+    facing?: number;
   };
 };
 export type Placement = {
   piece: PlanFurniturePiece;
   footprint: Point[];
   status:
-    | 'Fits'
-    | 'Missing'
-    | 'Duplicate'
-    | 'Incomplete'
-    | 'Unverified'
-    | 'Offset'
-    | 'Size'
-    | 'Rotation'
-    | 'Shape';
+    'Fits' | 'Missing' | 'Duplicate' | 'Incomplete' | 'Unverified' | 'Offset' | 'Size' | 'Rotation' | 'Shape';
   model: string;
   substitute: boolean;
   offset?: number;
+  conflicts: string[];
+  roomChecked?: boolean;
+  facingChecked?: boolean;
+  volume?: { level: string; low: number; high: number };
+  wardrobe?: { x: number; y: number; facing: number };
 };
 
 function hull(points: Point[]) {
@@ -56,7 +55,7 @@ function hull(points: Point[]) {
 
 // Project actual loaded mesh vertices onto the level's XZ plane. Exclude the
 // renderer's loading/error boxes, product billboards and other helper objects.
-function project(root: Object3D, level?: Object3D) {
+function project(root: Object3D, range: { low: number; high: number }, level?: Object3D) {
   if (!root.visible || root.userData.itemModelSettled === false) return [];
   root.updateWorldMatrix(true, true);
   const inverse = level ? level.matrixWorld.clone().invert() : new Matrix4();
@@ -80,7 +79,11 @@ function project(root: Object3D, level?: Object3D) {
     const step = Math.max(1, Math.ceil(xyz.count / 4096));
     for (let i = 0; i < xyz.count; i += step) {
       v.fromBufferAttribute(xyz, i).applyMatrix4(local);
-      if (Number.isFinite(v.x) && Number.isFinite(v.z)) points.push({ x: v.x, y: v.z });
+      if (Number.isFinite(v.x) && Number.isFinite(v.z) && Number.isFinite(v.y)) {
+        range.low = Math.min(range.low, v.y);
+        range.high = Math.max(range.high, v.y);
+        points.push({ x: v.x, y: v.z });
+      }
     }
   });
   return points.length >= 3 ? hull(points) : [];
@@ -102,6 +105,7 @@ export function auditPlacement(
   plan: PlanFurniture,
   nodes: Record<string, Node>,
   registry: ReadonlyMap<string, Object3D>,
+  rooms: RoomFace[] = [],
 ) {
   const byPiece = new Map<string, [string, Node][]>();
   const expected = new Set(plan.pieces.map((p) => p.id));
@@ -124,12 +128,16 @@ export function auditPlacement(
     const asset =
       meta?.catalogId || meta?.modelSource?.provider || (meta?.geometrySpec ? 'Plan model' : 'Unspecified');
     const productName = [meta?.product?.brand, meta?.product?.model].filter(Boolean).join(' ');
-    const linked = meta?.product?.productSpecificModel ?? meta?.modelSource?.provider === 'Manufacturer product';
+    const linked =
+      meta?.product?.productSpecificModel ?? meta?.modelSource?.provider === 'Manufacturer product';
     const model = !productName
       ? asset
       : productName + (linked ? ' · Linked 3D model' : ' · Substitute · ' + asset);
     const substitute = !!productName && !linked;
-    const result: Placement = { piece, model, substitute, footprint: [], status: 'Missing' };
+    const result: Placement = { piece, model, substitute, conflicts: [], footprint: [], status: 'Missing' };
+    for (const candidate of piece.cadConflicts ?? []) {
+      result.conflicts.push(`CAD suggests ${candidate.subtype} (${candidate.blockName})`);
+    }
     if (!group.length) return result;
     const expectedBays = meta?.tiledBayCount ?? 1;
     if (
@@ -137,11 +145,22 @@ export function auditPlacement(
       new Set(group.map(([, n]) => n.metadata?.tiledBayIndex ?? 0)).size < group.length
     )
       return { ...result, status: 'Duplicate' };
-    if (group.length < expectedBays) return { ...result, status: 'Incomplete' };
+    if (
+      group.some(
+        ([, n]) =>
+          (n.metadata?.tiledBayCount ?? 1) !== expectedBays ||
+          (n.metadata?.tiledBayIndex ?? 0) >= expectedBays ||
+          (n.metadata?.tiledBayIndex ?? 0) < 0 ||
+          n.parentId !== group[0][1].parentId,
+      ) ||
+      group.length < expectedBays
+    )
+      return { ...result, status: 'Incomplete' };
     const points: Point[] = [];
+    const range = { low: Infinity, high: -Infinity };
     for (const [id, n] of group) {
       const obj = registry.get(id);
-      const vertices = obj && project(obj, n.parentId ? registry.get(n.parentId) : undefined);
+      const vertices = obj && project(obj, range, n.parentId ? registry.get(n.parentId) : undefined);
       if (
         !vertices ||
         vertices.length < 3 ||
@@ -180,7 +199,41 @@ export function auditPlacement(
           : fits(a.w, b.d) && fits(a.d, b.w)
             ? 'Rotation'
             : 'Size';
-    return { piece, model, substitute, footprint, offset, status };
+    const [id, n] = group[0];
+    if (status !== 'Unverified' && n.parentId) result.volume = { level: n.parentId, ...range };
+    // Plan models bake the original front into their geometry. Resolve the current
+    // item transform in level coordinates so a half-turn cannot pass on size alone.
+    const spec = meta?.geometrySpec as { facing?: number; subtype?: string } | undefined;
+    if (group.length === 1 && spec && Number.isFinite(spec.facing) && Number.isFinite(piece.facing)) {
+      const root = registry.get(id)!;
+      const level = n.parentId && registry.get(n.parentId);
+      const transform = level
+        ? level.matrixWorld.clone().invert().multiply(root.matrixWorld)
+        : root.matrixWorld;
+      const front = new Vector3(Math.cos(spec.facing!), 0, Math.sin(spec.facing!)).transformDirection(
+        transform,
+      );
+      const facing = Math.atan2(front.z, front.x);
+      result.facingChecked = true;
+      if (Math.cos(facing - piece.facing!) < Math.cos(Math.PI / 12)) result.conflicts.push('Facing');
+      if (spec.subtype === 'wardrobe') {
+        const center = new Vector3().setFromMatrixPosition(transform);
+        result.wardrobe = { x: center.x, y: center.z, facing };
+      }
+    }
+    return { ...result, footprint, offset, status };
   });
-  return { rows, extras };
+  checkClearance(rows, nodes, rooms);
+  const installed = byPiece.size;
+  const verified = rows.filter(verifiedPlacement).length;
+  return { rows, extras, installed, verified, unresolved: rows.length - verified };
+}
+
+export function verifiedPlacement(row: Placement) {
+  return (
+    row.status === 'Fits' &&
+    row.roomChecked &&
+    !row.conflicts.length &&
+    (!Number.isFinite(row.piece.facing) || row.facingChecked)
+  );
 }
