@@ -194,6 +194,27 @@ it.skipIf(!ready)(
       expect(organic.ok, organic.error).toBe(true);
       expect(organic.basReliefSpec.heightmapEngine).toBe('depth-anything-v2-small');
       vi.stubEnv('DEPTH_WORKER_URL', '');
+      const reliefBox = {left:0.2,top:0.1,right:0.8,bottom:0.6};
+      const resizedRelief = await request({photoWall:{...organic.photoWall,reliefBox}});
+      expect(resizedRelief.ok,resizedRelief.error).toBe(true);
+      expect(resizedRelief.basReliefSpec.bounds).toEqual(reliefBox);
+      expect(resizedRelief.manifest.clashCount).toBe(0);
+      expect(resizedRelief.script).toContain('box(2700, 32, 1500)');
+      const layout = {
+        ...result.photoWall,
+        panels: result.photoWall.panels.map((p:object,i:number) => i === 0
+          ? {...p,left:0.12,right:0.45,top:0.1,bottom:0.8} : p),
+        panelOrder: [0],
+        sweepBox: {left:0.15,top:0.08,right:0.65,bottom:0.75},
+        circle: {...result.photoWall.circle,x:0.68,y:0.44},
+      };
+      const moved = await request({photoWall:layout,params:{diameter:680,slats1:14,led:12}});
+      expect(moved.ok,moved.error).toBe(true);
+      expect(moved.manifest.clashCount).toBe(0);
+      expect(moved.script).toContain('cyl(340,');
+      expect(moved.script).toContain('move(810, 0, 1680)');
+      expect(moved.photoWall).toEqual(layout);
+      expect(moved.glbBase64===result.glbBase64).toBe(false);
       const replay = await request({ photoWall: result.photoWall, params: result.params });
       expect(replay.ok, replay.error).toBe(true);
       expect(replay.glbBase64 === result.glbBase64).toBe(true);

@@ -4,6 +4,10 @@ import type { Rgb01 } from './spec-to-sculta';
 // Image coordinates throughout this file are normalized, measured from the top left.
 const unit = z.number().min(0).max(1);
 const color = z.tuple([unit, unit, unit]);
+const photoBox = z
+  .object({ left: unit, right: unit, top: unit, bottom: unit })
+  .refine((r) => r.left < r.right && r.top < r.bottom);
+export type PhotoBox = z.infer<typeof photoBox>;
 const region = z
   .object({
     left: unit,
@@ -19,6 +23,10 @@ export const photoWallSchema = z.object({
   version: z.literal(1),
   backing: color,
   panels: z.array(region).max(36),
+  panelOrder: z.array(z.number().int().min(0).max(35)).max(36).optional(),
+  sweepBox: photoBox.optional(),
+  sweepEnds: z.object({ near: unit, far: unit }).optional(),
+  reliefBox: photoBox.optional(),
   circle: z.object({ x: unit, y: unit, rx: unit, ry: unit, color, depth: unit }).optional(),
   sweep: z
     .object({

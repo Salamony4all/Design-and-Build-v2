@@ -126,51 +126,10 @@
   color: white;
   background: #193eac;
 }
-.drawing {
-  position: sticky;
-  top: 0;
-  border: 1px solid #d1dce4;
-  border-radius: 12px;
-  overflow: hidden;
-  background: white;
-  box-shadow: 0 6px 18px #1325400c;
-}
-.drawing header,
-.drawing footer {
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 14px;
-  line-height: 1.4;
-}
-.drawing header {
-  background: #f8fafc;
-}
-.drawing header span {
-  font-weight: 600;
-  color: #006968;
-}
-.drawing svg {
-  display: block;
-  width: 100%;
-  height: clamp(300px, 49vh, 620px);
-  background:
-    radial-gradient(#dad5ce 1px, transparent 1px) 0 0/14px 14px,
-    #eeebe6;
-}
-.drawing footer {
-  font-weight: 600;
-}
 @media (max-width: 760px) {
   .wide {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-  }
-  .drawing {
-    position: static;
-  }
-  .drawing svg {
-    height: clamp(150px, 30vh, 300px);
   }
 }

@@ -545,10 +545,12 @@ function decodeBasReliefHeightmap(spec?: BasReliefDisplacementSpec | null): Deco
  * scale: book-matched seamless mirror-tiling on wider walls and center-sliced
  * isotropic framing on narrower walls so carved reliefs NEVER distort.
  */
-function sampleDecodedHeightmap(hm: DecodedHeightmap, u: number, v: number, wallAspect: number): number {
+function sampleDecodedHeightmap(hm: DecodedHeightmap, u: number, v: number, wallAspect: number, fitBounds = false): number {
   const tileAspect = Math.max(0.65, Math.min(2.2, hm.sourceAspect));
   let uSample: number;
-  if (wallAspect > tileAspect * 1.15) {
+  if (fitBounds) {
+    uSample = u;
+  } else if (wallAspect > tileAspect * 1.15) {
     uSample = triWrap01((u * wallAspect) / tileAspect);
   } else if (wallAspect < tileAspect * 0.9) {
     const uSpan = Math.max(0.35, wallAspect / tileAspect);
@@ -602,7 +604,7 @@ function evalBasReliefSample(
 ): { heightM: number; h01: number } {
   const ampM = Math.max(0.036, Math.min(0.095, spec.reliefDepthMm / 1000));
   if (decodedHm) {
-    const h01 = Math.max(0, Math.min(1, sampleDecodedHeightmap(decodedHm, u, v, aspect)));
+    const h01 = Math.max(0, Math.min(1, sampleDecodedHeightmap(decodedHm, u, v, aspect, !!spec.bounds)));
     return { heightM: h01 * ampM, h01 };
   }
   const freq = Math.max(1.8, Math.min(7.5, spec.waveFrequency));
@@ -987,7 +989,14 @@ export function bendGlbToCurvedWall(
     const ph = py1 - py0;
     if (pw < 0.075 || ph < 0.075) return null;
 
-    const aspect = spanX / spanY;
+    // Use one frame across all panels, including pieces split by wall openings.
+    // Canvas Y grows downward while wall Y grows upward.
+    const b = reliefSpec.bounds;
+    const originX = b ? xMin + b.left * spanX : xMin;
+    const originY = b ? yMin + (1 - b.bottom) * spanY : yMin;
+    const widthM = b ? Math.max(1e-6, b.right - b.left) * spanX : spanX;
+    const heightM = b ? Math.max(1e-6, b.bottom - b.top) * spanY : spanY;
+    const aspect = widthM / heightM;
     // Ultra-crisp ~18mm grid when sampling exact Depth Anything V2 photo heightmap, ~22mm procedural
     const stepM = decodedReliefHm ? 0.018 : 0.022;
     const nx = Math.max(decodedReliefHm ? 28 : 24, Math.min(decodedReliefHm ? 76 : 68, Math.round(pw / stepM)));
@@ -1000,16 +1009,16 @@ export function bendGlbToCurvedWall(
       const ty = iy / ny;
       const x = px0 + tx * pw;
       const y = py0 + ty * ph;
-      const u = Math.max(0, Math.min(1, (x - xMin) / spanX));
-      const v = Math.max(0, Math.min(1, (y - yMin) / spanY));
+      const u = Math.max(0, Math.min(1, (x - originX) / widthM));
+      const v = Math.max(0, Math.min(1, (y - originY) / heightM));
       const cSample = evalBasReliefSample(u, v, aspect, reliefSpec, decodedReliefHm);
       const hC = cSample.heightM;
       const hR = evalBasReliefSample(Math.min(1, u + epsU), v, aspect, reliefSpec, decodedReliefHm).heightM;
       const hL = evalBasReliefSample(Math.max(0, u - epsU), v, aspect, reliefSpec, decodedReliefHm).heightM;
       const hU = evalBasReliefSample(u, Math.min(1, v + epsV), aspect, reliefSpec, decodedReliefHm).heightM;
       const hD = evalBasReliefSample(u, Math.max(0, v - epsV), aspect, reliefSpec, decodedReliefHm).heightM;
-      const dhdx = (hR - hL) / (Math.max(1e-4, Math.min(1, u + epsU) - Math.max(0, u - epsU)) * spanX);
-      const dhdy = (hU - hD) / (Math.max(1e-4, Math.min(1, v + epsV) - Math.max(0, v - epsV)) * spanY);
+      const dhdx = (hR - hL) / (Math.max(1e-4, Math.min(1, u + epsU) - Math.max(0, u - epsU)) * widthM);
+      const dhdy = (hU - hD) / (Math.max(1e-4, Math.min(1, v + epsV) - Math.max(0, v - epsV)) * heightM);
       const nLen = Math.hypot(-dhdx, -dhdy, 1) || 1;
       const [su, sv] = skinImg ? projectSkinUv(x, y, pz1 + hC) : [u, 1 - v];
       // Deterministic linear-space crevice AO: deep carved troughs stay softly shadowed, crests stay crisp warm plaster

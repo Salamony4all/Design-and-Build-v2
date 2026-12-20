@@ -232,6 +232,7 @@ function applyHostWallSurfaceConformance(
           waveAngleDeg: basRelief.waveAngleDeg,
           reliefDepthMm: basRelief.reliefDepthMm,
           horizontalSeams: basRelief.horizontalSeams,
+          ...(basRelief.bounds ? { bounds: basRelief.bounds } : {}),
           ...(basRelief.referenceAspectRatio ? { referenceAspectRatio: basRelief.referenceAspectRatio } : {}),
           ...(basRelief.reliefCropUV ? { reliefCropUV: basRelief.reliefCropUV } : {}),
           ...(basRelief.heightmap
@@ -456,7 +457,7 @@ export async function compileScultaServerRequest(
             manifest,
             req.hostWall,
             req.referenceSkin,
-            req.basRelief,
+            resolvedBasRelief,
           );
           const projectedViews = adapted.projectedViews;
           manifest.projectedViews = projectedViews;

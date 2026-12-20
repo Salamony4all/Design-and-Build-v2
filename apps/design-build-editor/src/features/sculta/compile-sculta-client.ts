@@ -15,6 +15,8 @@ import { uid } from '@/harness/ai-scene-install/helpers';
 import { providerRequestHeaders } from '../providers/browser-provider-store';
 import { getActiveArchitecturalFeatures } from '../furniture/architectural-features';
 import { registerManagedGlbBlob } from '../furniture/plan-furniture';
+import { photoWallSchema } from './photo-wall-fit';
+import { photoWallCad } from './photo-wall-cad';
 import { base64ToUint8 } from './glb-box-builder';
 import type { ReferenceSkinOptions } from './glb-wall-bend';
 import type { BasReliefDisplacementSpec } from './spec-to-sculta';
@@ -567,6 +569,31 @@ export async function installScultaFloorAssembly(opts: {
   return { nodeId, compiled };
 }
 
+function currentHost(node: Record<string, unknown>, prev: ScultaAssemblyMetadata, nodes: SceneLike['nodes']) {
+  const wallId = typeof node.wallId === 'string' ? node.wallId : prev.hostWallContext?.wallId;
+  const side = node.side === 'back' || prev.hostWallContext?.side === 'exterior' ? 'back' : 'front';
+  const freshWall = wallId ? extractHostWallContext(wallId, nodes, side) : null;
+  if (wallId && !freshWall) throw new Error('The host wall is missing. Select a wall and build again.');
+  return { wallId, side, freshWall } as const;
+}
+
+export function openSavedPhotoWall(nodeId: string) {
+  const { nodes } = getScene();
+  const node = nodes[nodeId];
+  const prev = (node?.metadata as { scultaAssembly?: ScultaAssemblyMetadata })?.scultaAssembly;
+  if (!prev?.photoWall) throw new Error('Select a saved photo wall.');
+  const { freshWall } = currentHost(node, prev, nodes);
+  if (!freshWall) throw new Error('The host wall is missing.');
+  const parsed = photoWallSchema.safeParse(prev.photoWall);
+  if (!parsed.success) throw new Error('This wall recipe cannot be edited.');
+  return {
+    node,
+    host: freshWall.context,
+    revision: JSON.stringify(freshWall),
+    draft: { photo: parsed.data, params: { ...prev.params } },
+  };
+}
+
 /**
  * Recompiles an existing Sculta parametric ItemNode in place when parameters,
  * raw script, or an AI refinement prompt changes.
@@ -574,6 +601,10 @@ export async function installScultaFloorAssembly(opts: {
 export async function recompileScultaItemNode(
   nodeId: string,
   updates: {
+    photoWall?: Record<string, unknown>;
+    expectedNode?: Record<string, unknown>;
+    expectedWall?: string;
+    isCurrent?: () => boolean;
     params?: Record<string, number>;
     script?: string;
     prompt?: string;
@@ -593,12 +624,21 @@ export async function recompileScultaItemNode(
   const prev = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
   if (!prev) return null;
 
-  const mergedParams = { ...(prev.params ?? {}), ...(updates.params ?? {}) };
-  const wallId = typeof node.wallId === 'string' ? node.wallId : prev.hostWallContext?.wallId;
-  const side: 'front' | 'back' = node.side === 'back' || prev.hostWallContext?.side === 'exterior' ? 'back' : 'front';
-  const freshWall = wallId ? extractHostWallContext(wallId, nodes, side) : null;
-  if (wallId && !freshWall) throw new Error('The host wall is missing. Select a wall and build again.');
+  const { wallId, side, freshWall } = currentHost(node, prev, nodes);
   const revision = JSON.stringify(freshWall);
+  if ((updates.expectedNode && updates.expectedNode !== node) ||
+      (updates.expectedWall && updates.expectedWall !== revision)) {
+    throw new Error('The assembly or wall changed. Cancel and reopen the canvas.');
+  }
+  const photoWall = updates.photoWall ? photoWallSchema.parse(updates.photoWall) : undefined;
+  if (photoWall) {
+    if (!prev.photoWall || !freshWall || updates.referenceImageDataUrl !== undefined) {
+      throw new Error('Canvas edits require an existing photo wall and its host.');
+    }
+    photoWallCad(photoWall, freshWall.context, updates.params);
+  }
+  // The canvas removes obsolete overrides when features are resized or deleted.
+  const mergedParams = photoWall ? updates.params ?? {} : { ...prev.params, ...updates.params };
   const hostWall = freshWall?.context ?? prev.hostWallContext ?? null;
   const nextRefUrl = updates.referenceImageDataUrl !== undefined ? updates.referenceImageDataUrl : prev.referenceImageDataUrl;
   const nextRefTitle = updates.referenceImageTitle !== undefined ? updates.referenceImageTitle : prev.referenceImageTitle;
@@ -651,7 +691,7 @@ export async function recompileScultaItemNode(
         : null;
     compiled = await compileScultaViaApi({
       assemblyId: nodeId,
-      photoWall: prev.photoWall,
+      photoWall: photoWall ?? prev.photoWall,
       name: typeof node.name === 'string' ? node.name : prev.manifest?.name,
       templateId,
       script: nextScript,
@@ -667,7 +707,8 @@ export async function recompileScultaItemNode(
   }
 
   const latest = getScene().nodes;
-  if (!latest[nodeId] || (wallId && revision !== JSON.stringify(extractHostWallContext(wallId, latest, side)))) {
+  if (updates.isCurrent && !updates.isCurrent()) return null;
+  if (latest[nodeId] !== node || (wallId && revision !== JSON.stringify(extractHostWallContext(wallId, latest, side)))) {
     throw new Error('The wall or assembly changed. Check your selection and try again.');
   }
   const glbBytes = base64ToUint8(compiled.glbBase64);

@@ -304,6 +304,8 @@ export interface BasReliefHeightmapGrid {
 }
 
 export interface BasReliefDisplacementSpec {
+  /** Destination on the wall, normalized from its top-left corner. */
+  bounds?: { left: number; right: number; top: number; bottom: number };
   pattern: 'organic-swirl' | 'flowing-waves' | 'dune-ripples' | 'geometric-facets' | 'radial-burst';
   vortexCentersUV: [number, number][];
   waveFrequency: number;

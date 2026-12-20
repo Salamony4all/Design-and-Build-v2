@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
+import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { PhotoWallCrop } from '../sculta/PhotoWallCrop';
 import {
@@ -880,8 +881,12 @@ function ScultaItemStudioSection({
   const [status, setStatus] = useState<string | null>(null);
   const refInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [canvasItem, setCanvasItem] = useState<string | null>(null);
   const scultaKey = sculta?.sourceScript ? `${sculta.sourceScript.length}:${JSON.stringify(sculta.params)}` : '';
-  useEffect(() => { setShowSliders(false); }, [itemId]);
+  useEffect(() => {
+    setShowSliders(false);
+    setCanvasItem(null);
+  }, [itemId]);
   useEffect(() => {
     setDraftParams({ ...(sculta?.params ?? {}) });
     setRefImage(
@@ -890,7 +895,7 @@ function ScultaItemStudioSection({
         : null,
     );
     setStatus(null);
-  }, [itemId, scultaKey, sculta?.referenceImageDataUrl]);
+  }, [itemId, scultaKey, sculta?.referenceImageDataUrl, sculta?.photoWall]);
 
   if (!node) return null;
 
@@ -921,6 +926,10 @@ function ScultaItemStudioSection({
     }
   };
 
+  if (canvasItem === itemId && sculta?.photoWall) {
+    return <SavedPhotoWallEditor itemId={itemId} onInvalidate={onInvalidate} onClose={() => setCanvasItem(null)} />;
+  }
+
   if (sculta?.manifest) {
     const m = sculta.manifest;
     const totalPieces = m.parts.reduce((acc, p) => acc + p.qty, 0);
@@ -948,6 +957,11 @@ function ScultaItemStudioSection({
           <strong>{Math.round(wMm)} × {Math.round(dMm)} × {Math.round(hMm)} mm</strong> · {m.parts.length} cut rows ({totalPieces} pcs)
           {sculta.curvedWallRadiusMm ? ` · Curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''}
         </div>
+        {sculta.photoWall && (
+          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => setCanvasItem(itemId)}>
+            Edit on canvas
+          </button>
+        )}
         {sculta.aiNote && (
           <div
             style={{

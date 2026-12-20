@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Upload } from 'lucide-react';
 import {
   installScultaWallAddon,
@@ -7,6 +7,7 @@ import {
   extractHostWallContext,
 } from './compile-sculta-client';
 import { SCULTA_TEMPLATE_CATALOG, type ScultaTemplateId } from './sculta-templates';
+import { WallDesignCanvas } from './WallDesignCanvas';
 import { PhotoWallCrop } from './PhotoWallCrop';
 import { photoWallCad } from './photo-wall-cad';
 import type { PhotoWall } from './photo-wall-fit';
@@ -24,125 +25,6 @@ const hints = {
   ai: 'Describe a design or add a photo. This method uses your AI Studio provider.',
   template: 'Choose a preset to fit this wall. No photo needed.',
 };
-const paint = (rgb: number[]) => 'rgb(' + rgb.map((v) => Math.round(v * 255)).join(',') + ')';
-function Elevation({
-  cad,
-  width: W,
-  height: H,
-  side,
-  relief,
-}: {
-  cad: Cad;
-  width: number;
-  height: number;
-  side: Side;
-  relief?: string;
-}) {
-  const { rectangles, profiles, holes, disc } = cad.elevation;
-  const margin = Math.max(W, H) * 0.095,
-    tick = margin * 0.16;
-  const left = -W / 2,
-    right = W / 2;
-  const top = -H - margin * 0.5;
-  return (
-    <div className={styles.drawing}>
-      <header>
-        <strong>Wall elevation</strong>
-        <span>Preview</span>
-      </header>
-      <svg
-        role="img"
-        aria-label={`${side} elevation, ${W} by ${H} millimetres`}
-        viewBox={[left - margin * 0.4, -H - margin * 1.1, W + margin * 1.5, H + margin * 2].join(' ')}
-      >
-        <g fill="none" stroke="#94a3b8" strokeWidth={tick * 0.1}>
-          <path
-            d={`M${left} ${top}H${right} M${left} ${top - tick}v${2 * tick} M${right} ${top - tick}v${2 * tick}`}
-          />
-          <path
-            d={`M${right + margin * 0.42} 0V${-H} M${right + margin * 0.42 - tick} 0h${2 * tick} M${right + margin * 0.42 - tick} ${-H}h${2 * tick}`}
-          />
-        </g>
-        <g fill="#475569" fontSize={margin * 0.23} textAnchor="middle">
-          <text y={top - tick}>{W.toLocaleString()} mm</text>
-          <text transform={`translate(${right + margin * 0.8},${-H / 2}) rotate(-90)`}>
-            {H.toLocaleString()} mm
-          </text>
-          <text x={left} y={margin * 0.6} textAnchor="start">
-            {side === 'front' ? 'Front' : 'Back'} face
-          </text>
-        </g>
-        <g transform="scale(1,-1)">
-          {rectangles.map((r, i) => (
-            <rect
-              key={i}
-              x={r.x0}
-              y={r.z0}
-              width={r.x1 - r.x0}
-              height={r.z1 - r.z0}
-              fill={paint(r.color)}
-              stroke="#00000024"
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {profiles.map((s, i) => (
-            <polygon
-              key={i}
-              points={s.points.join(' ')}
-              fill={paint(s.color)}
-              stroke="#44352240"
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {disc && (
-            <circle
-              cx={disc.cx}
-              cy={disc.cz}
-              r={disc.r}
-              stroke="#bd9c69"
-              strokeWidth={tick * 0.23}
-              fill={paint(disc.color)}
-            />
-          )}
-          {relief && (
-            <image
-              href={'data:image/png;base64,' + relief}
-              x={left}
-              y={-H}
-              transform="scale(1,-1)"
-              width={W}
-              height={H}
-              preserveAspectRatio="none"
-            />
-          )}
-          {holes.map((r, i) => (
-            <rect
-              key={i}
-              x={r.x0}
-              y={r.z0}
-              width={r.x1 - r.x0}
-              height={r.z1 - r.z0}
-              fill="#edf5fc"
-              stroke="#627991"
-              strokeWidth={tick * 0.08}
-              strokeDasharray={tick * 0.5}
-            >
-              <title>{r.kind} clearance</title>
-            </rect>
-          ))}
-          <rect x={left} width={W} height={H} fill="none" stroke="#3459cf" strokeWidth={tick * 0.09} />
-        </g>
-      </svg>
-      <footer>
-        {cad.notes.join(' · ')}
-        {holes.length > 0 && ` · ${holes.length} opening masks`}
-      </footer>
-    </div>
-  );
-}
-
 export function FeatureWallStudio({
   wallId,
   nodes,
@@ -189,12 +71,17 @@ export function FeatureWallStudio({
     setSide(initialSide);
   }, [initialSide]);
   const host = extractHostWallContext(wallId, nodes, side);
-  const recipe = method === 'cad' && fit ? (omit ? { ...fit, circle: undefined } : fit) : undefined;
+  const draft = useMemo(
+    () =>
+      method === 'cad' && fit ? { photo: omit ? { ...fit, circle: undefined } : fit, params } : undefined,
+    [method, fit, omit, params],
+  );
+  const recipe = draft?.photo;
   let cad: Cad | undefined,
     warning = '';
   if (host && recipe) {
     try {
-      cad = photoWallCad(recipe, host.context, params);
+      cad = photoWallCad(recipe, host.context, params, true);
     } catch (e) {
       warning = e instanceof Error ? e.message : 'Try a tighter crop.';
     }
@@ -307,25 +194,25 @@ export function FeatureWallStudio({
       </label>
     );
   });
-  const main = sliders?.filter((_, i) =>
-    /^(slats\d+|diameter|side|reliefDepth)$/.test(cad!.paramSchema[i].name),
-  );
-  const more = sliders?.filter((s) => !main?.includes(s));
   const canApply =
     method === 'cad'
-      ? cad && (!recipe?.relief || confirmed)
+      ? cad && !cad.empty && (!recipe?.relief || confirmed)
       : method === 'ai'
         ? reference || prompt.trim()
         : method === 'template' || reference;
   return (
-    <div className={cad ? styles.wide + ' db-feature-expanded' : styles.compact}>
-      {cad && (
-        <Elevation
-          cad={cad}
-          width={context.wallLengthMm}
-          height={context.wallHeightMm}
-          side={side}
-          relief={recipe?.relief?.cncHeightmapPngBase64}
+    <div className={draft ? styles.wide + ' db-feature-expanded' : styles.compact}>
+      {draft && (
+        <WallDesignCanvas
+          host={context}
+          value={draft}
+          disabled={busy}
+          onChange={(next) => {
+            // A history entry made while the disc was hidden still belongs to the same photo.
+            setFit(!next.photo.circle && fit?.circle ? { ...next.photo, circle: fit.circle } : next.photo);
+            setParams(next.params);
+            setError('');
+          }}
         />
       )}
       <div className={styles.controls}>
@@ -358,7 +245,7 @@ export function FeatureWallStudio({
               <option value="template">Templates</option>
             </select>
           </label>
-          <p className={styles.hint}>{hints[method]}</p>
+          {!draft && <p className={styles.hint}>{hints[method]}</p>}
           {method === 'template' ? (
             <label>
               Design
@@ -432,11 +319,10 @@ export function FeatureWallStudio({
               No distinct shapes found. Use the estimated relief shown above.
             </label>
           )}
-          {main}
-          {!!more?.length && (
+          {!!sliders?.length && (
             <details>
-              <summary>More dimensions</summary>
-              {more}
+              <summary>Fine-tune dimensions</summary>
+              {sliders}
             </details>
           )}
           {recipe && Object.keys(params).length > 0 && (

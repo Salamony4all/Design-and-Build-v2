@@ -7,7 +7,7 @@ import {
   type RectXZMm,
   type Rgb01,
 } from './spec-to-sculta';
-import type { PhotoWall } from './photo-wall-fit';
+import type { PhotoBox, PhotoWall } from './photo-wall-fit';
 
 const mm = (n: number) => Math.round(n * 10) / 10;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
@@ -42,7 +42,12 @@ export function smoothBoundary(values: number[]) {
   });
 }
 
-export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: Record<string, number> = {}) {
+export function photoWallCad(
+  photo: PhotoWall,
+  host: HostWallContextMm,
+  input: Record<string, number> = {},
+  allowEmptyPreview = false,
+) {
   const W = host.wallLengthMm,
     H = host.wallHeightMm;
   const holes = resolveLocalOpeningsMm(W, H, host, 30);
@@ -51,9 +56,10 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
   const paramSchema: ScultaParamSpec[] = [];
   const notes: string[] = [];
   // The elevation consumes the exact opening cuts, lattice and curve used for the CAD script.
-  const rectangles: (RectXZMm & { color: Rgb01 })[] = [];
+  const rectangles: (RectXZMm & { color: Rgb01; panelIndex?: number })[] = [];
   const profiles: { points: Point[]; color: Rgb01 }[] = [];
   const pitches: Record<string, number> = {};
+  let discCandidate: { cx: number; cz: number; r: number } | undefined;
   let disc: { cx: number; cz: number; r: number; color: Rgb01 } | undefined;
   function knob(name: string, label: string, initial: number, min: number, max: number, unit = 'mm') {
     const def = clamp(Math.round(initial), min, max);
@@ -70,6 +76,12 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     );
   }
   const full = { x0: -W / 2, x1: W / 2, z0: 0, z1: H };
+  const wallRect = (b: PhotoBox, inset = 0): RectXZMm => ({
+    x0: (b.left - 0.5) * W + inset,
+    x1: (b.right - 0.5) * W - inset,
+    z0: (1 - b.bottom) * H + inset,
+    z1: (1 - b.top) * H - inset,
+  });
   const box = (r: RectXZMm, back: number, d: number) =>
     `box(${mm(r.x1 - r.x0)}, ${mm(d)}, ${mm(r.z1 - r.z0)}) | move(${mm((r.x0 + r.x1) / 2)}, 0, 0) | align(y, max, ${-mm(back)}) | align(z, min, ${mm(r.z0)})`;
   const solids = subtractOpeningsFromRect(full, holes, 30, 30);
@@ -83,8 +95,12 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
   if (photo.relief) {
     const { color, ...grid } = photo.relief;
     const depth = knob('reliefDepth', 'Carving depth', 44, 5, 85);
-    for (const r of solids) part('relief_panel', 'sheet', plaster, color, box(r, 15, 32));
+    const reliefSolids = photo.reliefBox
+      ? subtractOpeningsFromRect(wallRect(photo.reliefBox), holes, 30, 30)
+      : solids;
+    for (const r of reliefSolids) part('relief_panel', 'sheet', plaster, color, box(r, 15, 32));
     relief = {
+      ...(photo.reliefBox && { bounds: photo.reliefBox }),
       pattern: 'organic-swirl',
       vortexCentersUV: [],
       waveFrequency: 4,
@@ -104,19 +120,20 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     let slats = 0,
       panels = 0,
       totalBattens = 0;
-    for (const panel of photo.panels) {
-      const bounds = {
-        x0: (panel.left - 0.5) * W + gap / 2,
-        x1: (panel.right - 0.5) * W - gap / 2,
-        z0: (1 - panel.bottom) * H + gap / 2,
-        z1: (1 - panel.top) * H - gap / 2,
-      };
+    // Preserve parameter numbering even when a resized bay falls below the minimum size.
+    const raised = new Set(photo.panelOrder);
+    const order = [...photo.panels.map((_, i) => i).filter((i) => !raised.has(i)), ...raised];
+    const bays = photo.panels.map((panel) => wallRect(panel, gap / 2));
+    const usable = (r: RectXZMm) => r.x1 - r.x0 >= 30 && r.z1 - r.z0 >= 30;
+    for (const [panelIndex, panel] of photo.panels.entries()) {
+      const bounds = bays[panelIndex];
       const d = mm(12 + projection * (0.2 + 0.8 * panel.depth));
       const span = bounds.x1 - bounds.x0;
-      if (span < 30 || bounds.z1 - bounds.z0 < 30) continue;
+      if (panel.slats) slats++;
+      if (!usable(bounds)) continue;
       const count = panel.slats
         ? knob(
-            'slats' + ++slats,
+            'slats' + slats,
             'Slats in bay ' + slats,
             panel.slats,
             1,
@@ -127,9 +144,14 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
       const pitch = count ? span / count : 0;
       if (count) pitches['slats' + slats] = pitch;
       const base = panel.slats ? (panel.color.map((c) => c * 0.46) as Rgb01) : panel.color;
-      for (const r of subtractOpeningsFromRect(bounds, holes, 25, 25)) {
+      // Expand each higher face by one joint before cutting the panel and its lattice.
+      const masks = order
+        .slice(order.indexOf(panelIndex) + 1)
+        .filter((i) => bays[i] && usable(bays[i]))
+        .map((i) => ({ ...wallRect(photo.panels[i], -gap / 2), kind: 'window' as const, id: 'panel-' + i }));
+      for (const r of subtractOpeningsFromRect(bounds, [...holes, ...masks], 25, 25)) {
         part('panel', 'sheet', panel.slats ? 'MDF_OAK_VEN_18MM' : plaster, base, box(r, 15, d));
-        rectangles.push({ ...r, color: base });
+        rectangles.push({ ...r, panelIndex, color: base });
         panels++;
         front = Math.max(front, 15 + d);
         if (!count) continue;
@@ -143,7 +165,7 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
           throw new Error('Too many individual slats. Reduce the slat count or use a tighter crop.');
         for (let i = first; i <= last; i++) {
           const x = bounds.x0 + (i + 0.5) * pitch;
-          rectangles.push({ ...r, x0: x - width / 2, x1: x + width / 2, color: panel.color });
+          rectangles.push({ ...r, panelIndex, x0: x - width / 2, x1: x + width / 2, color: panel.color });
         }
         const name = 'fluted_slat_' + ++seq;
         const proto = box({ ...r, x0: -width / 2, x1: width / 2 }, 15 + d, slatD);
@@ -159,6 +181,7 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     if (slats) notes.push(`${slats} fluted ${slats === 1 ? 'bay' : 'bays'}`);
   }
 
+  let sweepEnds: PhotoWall['sweepEnds'];
   const sweep = photo.sweep;
   if (sweep) {
     const d = knob('sweepDepth', 'Sweep depth', 24 + 36 * sweep.depth, 12, 85);
@@ -171,13 +194,6 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     const samples = smoothBoundary(sweep.samples).map((p) =>
       clamp(center + (p - center) * scale, 40 / axis, 1 - 40 / axis),
     );
-    const point = (i: number, value: number): Point => {
-      const t = sweep.start + ((sweep.end - sweep.start) * i) / (samples.length - 1);
-      return sweep.horizontal
-        ? [mm((t - 0.5) * W), mm((1 - value) * H)]
-        : [mm((value - 0.5) * W), mm((1 - t) * H)];
-    };
-    const boundary = samples.map((v, i) => point(i, v));
     holes.forEach((r, i) => script.push(`_void_${i} = ${box(r, -100, 800)}`));
     const cuts = holes.map((_, i) => ` | cut(_void_${i})`).join('');
     const extrude = (pts: Point[], back: number, thickness: number) => {
@@ -189,15 +205,51 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     const low = Math.min(...samples) - (led + 8) / axis,
       high = Math.max(...samples) + (led + 8) / axis;
     const banks = photo.panels.filter((p) => p.slats > 0);
-    const end = near
-      ? Math.max(0, ...banks.map((p) => (sweep.horizontal ? p.bottom : p.right)).filter((b) => b <= low))
-      : Math.min(1, ...banks.map((p) => (sweep.horizontal ? p.top : p.left)).filter((b) => b >= high));
+    sweepEnds = {
+      near: Math.min(
+        low,
+        photo.sweepEnds?.near ??
+          Math.max(0, ...banks.map((p) => (sweep.horizontal ? p.bottom : p.right)).filter((b) => b <= low)),
+      ),
+      far: Math.max(
+        high,
+        photo.sweepEnds?.far ??
+          Math.min(1, ...banks.map((p) => (sweep.horizontal ? p.top : p.left)).filter((b) => b >= high)),
+      ),
+    };
+    const end = near ? sweepEnds.near : sweepEnds.far;
+    const target = photo.sweepBox;
+    const lo = Math.min(end, ...samples);
+    const hi = Math.max(end, ...samples);
+    const point = (i: number, value: number): Point => {
+      const along = i / (samples.length - 1);
+      const t = sweep.start + (sweep.end - sweep.start) * along;
+      const across = (value - lo) / (hi - lo);
+      const x = target
+        ? target.left + (target.right - target.left) * (sweep.horizontal ? along : across)
+        : sweep.horizontal
+          ? t
+          : value;
+      const y = target
+        ? target.top + (target.bottom - target.top) * (sweep.horizontal ? across : along)
+        : sweep.horizontal
+          ? value
+          : t;
+      return [mm((x - 0.5) * W), mm((1 - y) * H)];
+    };
+    const boundary = samples.map((v, i) => point(i, v));
     const outline = [...boundary, point(samples.length - 1, end), point(0, end)];
     profiles.push({ points: outline, color: sweep.color });
     part('gypsum_sweep', 'sheet', plaster, sweep.color, extrude(outline, front, d));
     front += d;
     if (led > 0) {
-      const offset = samples.map((v, i) => point(i, v + ((near ? -1 : 1) * led) / axis));
+      const extent = target
+        ? sweep.horizontal
+          ? target.bottom - target.top
+          : target.right - target.left
+        : hi - lo;
+      const shift = ((near ? -1 : 1) * led * (hi - lo)) / (axis * extent);
+      const offset = samples.map((v, i) => point(i, clamp(v + shift, lo, hi)));
       const cove = [...boundary, ...offset.reverse()];
       profiles.push({ points: cove, color: warm });
       part('curved_cove_led', 'hardware', light, warm, extrude(cove, front, 6));
@@ -213,6 +265,7 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     const limit = Math.floor(Math.min(W / 2 - Math.abs(cx), cz, H - cz) - 4);
     if (limit >= 50) {
       const r = knob('diameter', 'Disc diameter', 2 * Math.min(rx * W, ry * H), 100, 2 * limit) / 2;
+      discCandidate = { cx, cz, r };
       const blocked = holes.some(
         (o) => Math.hypot(cx - clamp(cx, o.x0, o.x1), cz - clamp(cz, o.z0, o.z1)) < r + 2,
       );
@@ -231,13 +284,16 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
       }
     } else notes.push('Disc omitted at wall edge');
   }
-  if (seq === solids.length) throw new Error('No features fit the clear wall. Try another crop or wall.');
+  const empty = seq === solids.length;
+  if (empty && !allowEmptyPreview)
+    throw new Error('No features fit the clear wall. Try another crop or wall.');
   return {
     script: script.join('\n'),
     paramSchema,
     params,
     relief,
     notes,
-    elevation: { rectangles, profiles, holes, disc, pitches },
+    empty,
+    elevation: { rectangles, profiles, holes, disc, discCandidate, sweepEnds, pitches },
   };
 }

@@ -992,6 +992,7 @@ export function SelectionActionBarDOM() {
 
   return (
     <div
+      className="db-scene-selection-actions"
       style={{
         position: 'fixed',
         left: `${screenX}px`,

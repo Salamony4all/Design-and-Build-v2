@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import {
   installScultaWallAddon,
   generateScultaViaApi,
+  openSavedPhotoWall,
   recompileScultaItemNode,
   rehydrateScultaItemNode,
 } from './compile-sculta-client';
@@ -68,7 +69,7 @@ it('installs on the selected face, saves edits, reloads and replaces photos with
     expect(body.prompt).toBeUndefined();
     return Response.json({
       ok: true,
-      photoWall,
+      photoWall: body.photoWall ?? photoWall,
       glbBase64: 'AQ==',
       engine: 'sculta-worker',
       script: 'wall',
@@ -123,6 +124,32 @@ it('installs on the selected face, saves edits, reloads and replaces photos with
       'Worker unavailable',
     );
     expect(nodes.item_test).toBe(before);
+
+    const session = openSavedPhotoWall('item_test');
+    const edited = {
+      ...photoWall,
+      panels: [{ left: 0.1, right: 0.7, top: 0, bottom: 1, depth: 0.6, color: [1, 0, 0], slats: 0 }],
+    };
+    const changes = {
+      expectedNode: session.node,
+      expectedWall: session.revision,
+      photoWall: edited,
+      params: { slats1: 8 },
+    };
+    const index = fetchApi.mock.calls.length;
+    await recompileScultaItemNode('item_test', changes);
+    expect(payload(index).photoWall).toEqual(edited);
+    expect(payload(index).params).toEqual(changes.params);
+    expect(payload(index).referenceImageDataUrl).toBeUndefined();
+    expect(nodes.item_test.metadata).toMatchObject({
+      scultaAssembly: { photoWall: edited, referenceImageDataUrl: ref + 'A' },
+    });
+    await expect(recompileScultaItemNode('item_test', changes)).rejects.toThrow('reopen');
+    const saving = recompileScultaItemNode('item_test', { photoWall: edited });
+    const newer = { ...nodes.item_test, name: 'Newer edit' };
+    nodes.item_test = newer;
+    await expect(saving).rejects.toThrow('assembly changed');
+    expect(nodes.item_test).toBe(newer);
   } finally {
     vi.unstubAllGlobals();
   }
