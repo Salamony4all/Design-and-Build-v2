@@ -49,6 +49,17 @@ export function wallParts(photo: PhotoWall, wall: Wall, cad: CanvasCad) {
       label: 'Carved relief',
       box: photo.reliefBox ? fromBox(photo.reliefBox) : { x: 0, y: 0, w: W, h: H },
     });
+  photo.shapes?.forEach((s, i) => {
+    const xs = s.points.map(([x]) => x * W),
+      ys = s.points.map(([, y]) => y * H);
+    const x = Math.min(...xs),
+      y = Math.min(...ys);
+    parts.push({
+      id: 'shape-' + i,
+      label: (s.slats ? 'Fluted shape ' : s.smooth?.some(Boolean) ? 'Curved shape ' : 'Shape ') + (i + 1),
+      box: { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y },
+    });
+  });
   if (photo.circle) {
     const disc = cad.elevation.discCandidate;
     const r =
@@ -162,6 +173,22 @@ export function editPart(draft: WallDraft, wall: Wall, cad: CanvasCad, part: Par
     bottom: limit((box.y + box.h) / H, 0, 1),
   };
   const { photo, params } = draft;
+  if (part.id.startsWith('shape-') && photo.shapes) {
+    const index = Number(part.id.slice(6));
+    const b = part.box;
+    const shapes = photo.shapes.map((s, i) =>
+      i !== index
+        ? s
+        : {
+            ...s,
+            points: s.points.map(([u, v]): [number, number] => [
+              limit((box.x + ((u * W - b.x) * box.w) / b.w) / W, 0, 1),
+              limit((box.y + ((v * H - b.y) * box.h) / b.h) / H, 0, 1),
+            ]),
+          },
+    );
+    return { photo: { ...photo, shapes }, params };
+  }
   if (part.id === 'disc' && photo.circle) {
     const circle = {
       ...photo.circle,

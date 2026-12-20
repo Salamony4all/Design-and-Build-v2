@@ -39,67 +39,7 @@ import {
 export { extractSceneDesignContext, type SceneDesignContext };
 export { extractHostWallContext, type ExtractedHostWallGeometry };
 
-/**
- * Resizes an uploaded reference image client-side to a crisp, fast-uploading
- * JPEG (`<= maxDim` px on long edge) so Vision AI processes it in seconds
- * without hitting payload or timeout limits.
- */
-export async function resizeReferenceImageFile(
-  file: File,
-  maxDim = 1024,
-  quality = 0.84,
-): Promise<{ dataUrl: string; title: string }> {
-  const title = file.name.replace(/\.[^.]+$/, '') || 'Reference Photo';
-  const fallbackRead = () =>
-    new Promise<{ dataUrl: string; title: string }>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') resolve({ dataUrl: reader.result, title });
-        else reject(new Error('Failed to read image file'));
-      };
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read image file'));
-      reader.readAsDataURL(file);
-    });
-
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return fallbackRead();
-  }
-
-  try {
-    const raw = await fallbackRead();
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Image decode failed'));
-      el.src = raw.dataUrl;
-    });
-    const natW = img.naturalWidth || img.width;
-    const natH = img.naturalHeight || img.height;
-    if (!natW || !natH) return raw;
-    const scale = Math.min(1, maxDim / Math.max(natW, natH));
-    // Skip re-encode only when already compact JPEG under target dimensions
-    if (scale === 1 && file.type === 'image/jpeg' && raw.dataUrl.length < 220_000) {
-      return raw;
-    }
-    const w = Math.max(1, Math.round(natW * scale));
-    const h = Math.max(1, Math.round(natH * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return raw;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    const compressed = canvas.toDataURL('image/jpeg', quality);
-    if (compressed && compressed.startsWith('data:image/') && compressed.length < raw.dataUrl.length) {
-      return { dataUrl: compressed, title };
-    }
-    return raw;
-  } catch {
-    return fallbackRead();
-  }
-}
+export { resizeReferenceImageFile } from './wall-image';
 
 type SceneLike = {
   nodes: Record<string, Record<string, unknown>>;
@@ -591,6 +531,7 @@ export function openSavedPhotoWall(nodeId: string) {
     host: freshWall.context,
     revision: JSON.stringify(freshWall),
     draft: { photo: parsed.data, params: { ...prev.params } },
+    reference:prev.referenceImageDataUrl,
   };
 }
 

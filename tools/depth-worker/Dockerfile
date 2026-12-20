@@ -5,7 +5,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev
 
-COPY server.mjs ./
+COPY server.mjs trace-photo.mjs ./
 
 # Pre-warm Depth Anything V2 Small (vits, Apache-2.0, q8 ~25MB) inside image for zero cold-start downloads
 ENV DEPTH_CACHE_DIR=/app/.cache

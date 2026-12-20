@@ -20,6 +20,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { env, pipeline, RawImage } from '@huggingface/transformers';
+import { tracePhoto } from './trace-photo.mjs';
 
 const PORT = Number(process.env.PORT || process.env.DEPTH_WORKER_PORT || (process.env.VERCEL ? 80 : 8790));
 const HOST = process.env.HOST || process.env.DEPTH_WORKER_HOST || '0.0.0.0';
@@ -315,6 +316,15 @@ export async function extractBasReliefHeightmap(payload = {}) {
   const croppedH = img.height;
   const sourceAspect = Number((croppedW / Math.max(1, croppedH)).toFixed(4));
 
+  // Trace before estimation. Do not feed a flattened vector rendering to
+  // Depth Anything, which needs the original shading and texture cues.
+  let photo;
+  if (photoCad) {
+    const scale = Math.min(1, 768 / Math.max(croppedW, croppedH));
+    const rgb = (await img.resize(Math.max(1, Math.round(croppedW * scale)), Math.max(1, Math.round(croppedH * scale)))).rgb();
+    photo = { width: rgb.width, height: rgb.height, rgbBase64: Buffer.from(rgb.data).toString('base64'), traces: tracePhoto(rgb) };
+  }
+
   // Run Depth Anything V2 Small ONNX inference
   const estimator = await getDepthEstimator();
   const output = await estimator(img);
@@ -384,13 +394,6 @@ export async function extractBasReliefHeightmap(payload = {}) {
 
   const cncPngBuf = encodeGrayscalePng(u8Preview, outW, outH);
 
-  let photo;
-  if (photoCad) {
-    // Sample the same crop at higher resolution for narrow slats and seams.
-    const scale = Math.min(1, 768 / Math.max(croppedW, croppedH));
-    const rgb = (await img.resize(Math.max(1, Math.round(croppedW * scale)), Math.max(1, Math.round(croppedH * scale)))).rgb();
-    photo = { width: rgb.width, height: rgb.height, rgbBase64: Buffer.from(rgb.data).toString('base64') };
-  }
   const result = {
     ok: true,
     ...(photo ? { photo } : {}),

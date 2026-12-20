@@ -8,6 +8,8 @@ import {
 } from './compile-sculta-client';
 import { SCULTA_TEMPLATE_CATALOG, type ScultaTemplateId } from './sculta-templates';
 import { WallDesignCanvas } from './WallDesignCanvas';
+import { WALL_IMAGE_ACCEPT } from './wall-image';
+import type { FitMode } from './fit-traces';
 import { PhotoWallCrop } from './PhotoWallCrop';
 import { photoWallCad } from './photo-wall-cad';
 import type { PhotoWall } from './photo-wall-fit';
@@ -20,7 +22,7 @@ type Reference = { dataUrl: string; title: string; file?: File };
 type Cad = ReturnType<typeof photoWallCad>;
 const templates = SCULTA_TEMPLATE_CATALOG.filter((t) => t.placement === 'wall-side');
 const hints = {
-  cad: 'Fit editable panels, slats, curves and discs. Depth is estimated. No AI Studio key needed.',
+  cad: 'Trace outlines and slats, then estimate projection with Depth Anything. No AI Studio key needed.',
   relief: 'Carve a continuous surface from estimated depth. No AI Studio key needed.',
   ai: 'Describe a design or add a photo. This method uses your AI Studio provider.',
   template: 'Choose a preset to fit this wall. No photo needed.',
@@ -51,7 +53,9 @@ export function FeatureWallStudio({
   const [error, setError] = useState('');
   const [fit, setFit] = useState<PhotoWall>();
   const [params, setParams] = useState<Record<string, number>>({});
-  const [omit, setOmit] = useState(false);
+  const [fitMode, setFitMode] = useState<FitMode>('auto');
+  const [keepAspect, setKeepAspect] = useState(true);
+  const [revision, setRevision] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const job = useRef<AbortController | null>(null);
@@ -72,9 +76,8 @@ export function FeatureWallStudio({
   }, [initialSide]);
   const host = extractHostWallContext(wallId, nodes, side);
   const draft = useMemo(
-    () =>
-      method === 'cad' && fit ? { photo: omit ? { ...fit, circle: undefined } : fit, params } : undefined,
-    [method, fit, omit, params],
+    () => (method === 'cad' && fit ? { photo: fit, params } : undefined),
+    [method, fit, params],
   );
   const recipe = draft?.photo;
   let cad: Cad | undefined,
@@ -90,7 +93,6 @@ export function FeatureWallStudio({
     setReference(next);
     setFit(undefined);
     setError('');
-    setOmit(false);
     setConfirmed(false);
     setParams({});
   }
@@ -112,10 +114,8 @@ export function FeatureWallStudio({
   function read(image?: File) {
     if (!image) return;
     void run('Preparing photo…', async (signal) => {
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(image.type))
-        throw new Error('Choose a JPEG, PNG or WebP image.');
       const resized = await resizeReferenceImageFile(image, 1600, 0.9);
-      if (!signal.aborted) replace({ ...resized, file: image });
+      if (!signal.aborted) replace(resized);
     });
   }
   if (!active) return null;
@@ -128,7 +128,7 @@ export function FeatureWallStudio({
     );
   const { context } = host;
   const preview = () =>
-    run('Reading depth and fitting shapes…', async (signal) => {
+    run('Tracing outlines and reading depth…', async (signal) => {
       const res = await fetch('/api/models/sculta/photo-wall', {
         method: 'POST',
         signal,
@@ -138,12 +138,19 @@ export function FeatureWallStudio({
           hostWall: context,
           referenceImageDataUrl: reference?.dataUrl,
           previewOnly: true,
+          fitMode,
+          keepAspect,
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data.photoWall)
         throw new Error(data?.error || 'Preview failed. Check the Depth worker or try a smaller crop.');
-      if (!signal.aborted) setFit(data.photoWall);
+      if (!signal.aborted) {
+        setFit(data.photoWall);
+        setParams({});
+        setConfirmed(false);
+        setRevision((v) => v + 1);
+      }
     });
   const apply = () =>
     run('Building wall geometry…', async (signal) => {
@@ -204,12 +211,13 @@ export function FeatureWallStudio({
     <div className={draft ? styles.wide + ' db-feature-expanded' : styles.compact}>
       {draft && (
         <WallDesignCanvas
+          key={revision}
+          reference={reference?.dataUrl}
           host={context}
           value={draft}
           disabled={busy}
           onChange={(next) => {
-            // A history entry made while the disc was hidden still belongs to the same photo.
-            setFit(!next.photo.circle && fit?.circle ? { ...next.photo, circle: fit.circle } : next.photo);
+            setFit(next.photo);
             setParams(next.params);
             setError('');
           }}
@@ -263,7 +271,7 @@ export function FeatureWallStudio({
                 hidden
                 ref={file}
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept={WALL_IMAGE_ACCEPT}
                 onChange={(e) => {
                   read(e.target.files?.[0]);
                   e.target.value = '';
@@ -287,6 +295,9 @@ export function FeatureWallStudio({
                   </button>
                 )}
               </div>
+              {!reference && (
+                <small>JPEG, PNG, WebP, AVIF, GIF or BMP up to 25 MB · Simple SVG up to 2 MB</small>
+              )}
               {reference && method !== 'ai' && (
                 <PhotoWallCrop
                   src={reference.dataUrl}
@@ -307,11 +318,32 @@ export function FeatureWallStudio({
               )}
             </>
           )}
-          {method === 'cad' && fit?.circle && (
-            <label>
-              <input type="checkbox" checked={!omit} onChange={(e) => setOmit(!e.target.checked)} /> Include
-              disc
-            </label>
+          {method === 'cad' && reference && (
+            <details key={revision} open={!fit}>
+              <summary>{fit ? 'Refit from photo' : 'Photo fit'}</summary>
+              <label>
+                Detection
+                <select value={fitMode} onChange={(e) => setFitMode(e.target.value as FitMode)}>
+                  <option value="auto">Auto fit</option>
+                  <option value="trace">Trace artwork outlines</option>
+                  <option value="panels">Wall panels and slats</option>
+                </select>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={keepAspect}
+                  onChange={(e) => setKeepAspect(e.target.checked)}
+                />{' '}
+                Keep photo proportions
+              </label>
+              <small>Crop to the artwork first. Exclude captions, furniture and sample swatches.</small>
+              {fit && (
+                <button type="button" onClick={preview}>
+                  Replace edits with new fit
+                </button>
+              )}
+            </details>
           )}
           {recipe?.relief && (
             <label>

@@ -5,7 +5,8 @@ import {
   tryExtractDepthReliefHeightmap,
 } from '../../../../../features/sculta/compile-sculta-server';
 import { photoWallCad } from '../../../../../features/sculta/photo-wall-cad';
-import { fitPhotoWall, photoWallSchema, type PhotoWall } from '../../../../../features/sculta/photo-wall-fit';
+import { photoWallSchema, type PhotoWall } from '../../../../../features/sculta/photo-wall-fit';
+import { fitTracedWall, type FitMode } from '../../../../../features/sculta/fit-traces';
 
 export const runtime = 'nodejs';
 export const maxDuration = 90;
@@ -44,12 +45,19 @@ const requestSchema = z.object({
   params: z.record(mm).optional(),
   includeStep: z.boolean().optional(),
   previewOnly: z.boolean().optional(),
+  fitMode: z.enum(['auto', 'trace', 'panels']).optional(),
+  keepAspect: z.boolean().optional(),
   applyReferenceSkin: z.boolean().optional(),
 });
 
 const failure = (error: string, status = 422) => NextResponse.json({ ok: false, error }, { status });
 
-async function readPhoto(dataUrl: string): Promise<PhotoWall> {
+async function readPhoto(
+  dataUrl: string,
+  mode: FitMode,
+  wallAspect: number,
+  keepAspect: boolean,
+): Promise<PhotoWall> {
   const grid = await tryExtractDepthReliefHeightmap(dataUrl, undefined, true);
   if (!grid?.photo)
     throw new Error(
@@ -81,8 +89,14 @@ async function readPhoto(dataUrl: string): Promise<PhotoWall> {
     }
   if (bright - dark < 12)
     throw new Error('No visible wall detail. Try a clearer reference with more contrast.');
-  const fit = fitPhotoWall({ width: w, height: h, rgb, depth });
-  if (!fit.panels.length && !fit.circle && !fit.sweep) {
+  const fit = fitTracedWall(
+    { width: w, height: h, rgb, depth },
+    grid.photo.traces,
+    mode,
+    wallAspect,
+    keepAspect,
+  );
+  if (!fit.panels.length && !fit.circle && !fit.sweep && !fit.shapes?.length) {
     if (!grid.cncHeightmapPngBase64)
       throw new Error('No distinct architectural features found. Try cropping closer.');
     fit.relief = {
@@ -104,13 +118,25 @@ export async function POST(req: Request) {
   const { assemblyId, hostWall, referenceImageDataUrl, photoWall, params, includeStep, applyReferenceSkin } =
     parsed.data;
   if (!photoWall && !referenceImageDataUrl) return failure('Choose a wall reference photo.', 400);
-  if (!parsed.data.previewOnly && !process.env.SCULTA_WORKER_URL?.trim() && (!process.env.SCULTA_CLI_PATH || process.env.VERCEL))
+  if (
+    !parsed.data.previewOnly &&
+    !process.env.SCULTA_WORKER_URL?.trim() &&
+    (!process.env.SCULTA_CLI_PATH || process.env.VERCEL)
+  )
     return failure('Connect the Sculta CAD worker to build a photo wall.', 503);
   try {
-    const fit = photoWall ?? (await readPhoto(referenceImageDataUrl!));
+    const fit =
+      photoWall ??
+      (await readPhoto(
+        referenceImageDataUrl!,
+        parsed.data.fitMode ?? 'auto',
+        hostWall.wallLengthMm / hostWall.wallHeightMm,
+        !!parsed.data.keepAspect,
+      ));
     if (
       fit.relief &&
       (fit.panels.length ||
+        fit.shapes?.length ||
         fit.sweep ||
         fit.circle ||
         Buffer.from(fit.relief.dataBase64, 'base64').length !== 2 * fit.relief.width * fit.relief.height)

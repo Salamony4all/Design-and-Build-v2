@@ -1,3 +1,5 @@
+import { sampleShape, validShape } from './wall-shape';
+import { shapeSlats, swapAxes } from './wall-shape-cad';
 import type { HostWallContextMm, ScultaParamSpec } from 'design-build-export-services';
 import {
   cleanPolygonCCW,
@@ -57,7 +59,7 @@ export function photoWallCad(
   const notes: string[] = [];
   // The elevation consumes the exact opening cuts, lattice and curve used for the CAD script.
   const rectangles: (RectXZMm & { color: Rgb01; panelIndex?: number })[] = [];
-  const profiles: { points: Point[]; color: Rgb01 }[] = [];
+  const profiles: { points: Point[]; color: Rgb01; shapeIndex?: number }[] = [];
   const pitches: Record<string, number> = {};
   let discCandidate: { cx: number; cz: number; r: number } | undefined;
   let disc: { cx: number; cz: number; r: number; color: Rgb01 } | undefined;
@@ -90,7 +92,8 @@ export function photoWallCad(
     rectangles.push({ ...r, color: photo.backing });
     part('backing', 'sheet', plaster, photo.backing, box(r, 0, 15));
   }
-  let front = 15;
+  let front = 15,
+    totalBattens = 0;
   let relief: BasReliefDisplacementSpec | undefined;
   if (photo.relief) {
     const { color, ...grid } = photo.relief;
@@ -118,15 +121,17 @@ export function photoWallCad(
     const projection = knob('projection', 'Panel projection', 32, 4, 90);
     const slatD = photo.panels.some((p) => p.slats) ? knob('slatDepth', 'Slat depth', 24, 6, 60) : 0;
     let slats = 0,
-      panels = 0,
-      totalBattens = 0;
+      panels = 0;
     // Preserve parameter numbering even when a resized bay falls below the minimum size.
     const raised = new Set(photo.panelOrder);
     const order = [...photo.panels.map((_, i) => i).filter((i) => !raised.has(i)), ...raised];
     const bays = photo.panels.map((panel) => wallRect(panel, gap / 2));
     const usable = (r: RectXZMm) => r.x1 - r.x0 >= 30 && r.z1 - r.z0 >= 30;
     for (const [panelIndex, panel] of photo.panels.entries()) {
-      const bounds = bays[panelIndex];
+      const horizontal = panel.horizontal && panel.slats > 0;
+      // Work in lattice coordinates so cuts and intact battens share the same pitch.
+      const orient = <T extends RectXZMm>(r: T) => (horizontal ? swapAxes(r) : r);
+      const bounds = orient(bays[panelIndex]);
       const d = mm(12 + projection * (0.2 + 0.8 * panel.depth));
       const span = bounds.x1 - bounds.x0;
       if (panel.slats) slats++;
@@ -149,12 +154,32 @@ export function photoWallCad(
         .slice(order.indexOf(panelIndex) + 1)
         .filter((i) => bays[i] && usable(bays[i]))
         .map((i) => ({ ...wallRect(photo.panels[i], -gap / 2), kind: 'window' as const, id: 'panel-' + i }));
-      for (const r of subtractOpeningsFromRect(bounds, [...holes, ...masks], 25, 25)) {
-        part('panel', 'sheet', panel.slats ? 'MDF_OAK_VEN_18MM' : plaster, base, box(r, 15, d));
-        rectangles.push({ ...r, panelIndex, color: base });
+      const cuts = [...holes, ...masks].map(orient);
+      const sheets = subtractOpeningsFromRect(bounds, cuts, 25, 25);
+      for (const r of sheets) {
+        part('panel', 'sheet', panel.slats ? 'MDF_OAK_VEN_18MM' : plaster, base, box(orient(r), 15, d));
+        rectangles.push({ ...orient(r), panelIndex, color: base });
         panels++;
         front = Math.max(front, 15 + d);
-        if (!count) continue;
+      }
+      if (!count) continue;
+      // Keep side pieces even when a door head cuts through a horizontal row.
+      // Snap each obstruction to the gaps around all rows that it intersects.
+      const runs = horizontal
+        ? subtractOpeningsFromRect(
+            bounds,
+            cuts
+              .map((c) => ({
+                ...c,
+                x0: bounds.x0 + Math.floor((c.x0 - bounds.x0) / pitch + 0.22) * pitch,
+                x1: bounds.x0 + Math.ceil((c.x1 - bounds.x0) / pitch - 0.22) * pitch,
+              }))
+              .filter((c) => c.x1 > c.x0),
+            1,
+            25,
+          )
+        : sheets;
+      for (const r of runs) {
         // Use the same lattice above and below an opening. Keep only whole slats.
         const width = mm(pitch * 0.56);
         const first = Math.ceil((r.x0 + width / 2 - bounds.x0) / pitch - 0.5);
@@ -165,14 +190,20 @@ export function photoWallCad(
           throw new Error('Too many individual slats. Reduce the slat count or use a tighter crop.');
         for (let i = first; i <= last; i++) {
           const x = bounds.x0 + (i + 0.5) * pitch;
-          rectangles.push({ ...r, panelIndex, x0: x - width / 2, x1: x + width / 2, color: panel.color });
+          rectangles.push({
+            ...orient({ ...r, x0: x - width / 2, x1: x + width / 2 }),
+            panelIndex,
+            color: panel.color,
+          });
         }
         const name = 'fluted_slat_' + ++seq;
-        const proto = box({ ...r, x0: -width / 2, x1: width / 2 }, 15 + d, slatD);
+        const proto = box(orient({ ...r, x0: -width / 2, x1: width / 2 }), 15 + d, slatD);
+        const offset = `${mm(bounds.x0 + (first + 0.5) * pitch)} + i * ${pitch.toFixed(5)}`;
+        const position = horizontal ? `0, 0, ${offset}` : `${offset}, 0, 0`;
         script.push(
           `# @part ${name} | role=battens | grain=L | edge=NONE | material=${oak}`,
           `_${name} = ${proto} | mat("${oak}", color=${rgb(panel.color)})`,
-          `inst(_${name}, at=[(${mm(bounds.x0 + (first + 0.5) * pitch)} + i * ${pitch.toFixed(5)}, 0, 0) for i in range(${last - first + 1})], group="wall/flutes", name="${name}")`,
+          `inst(_${name}, at=[(${position}) for i in range(${last - first + 1})], group="wall/flutes", name="${name}")`,
         );
         front = Math.max(front, 15 + d + slatD);
       }
@@ -183,6 +214,14 @@ export function photoWallCad(
 
   let sweepEnds: PhotoWall['sweepEnds'];
   const sweep = photo.sweep;
+  if (sweep || photo.shapes?.length)
+    holes.forEach((r, i) => script.push(`_void_${i} = ${box(r, -100, 800)}`));
+  const cuts = holes.map((_, i) => ` | cut(_void_${i})`).join('');
+  const extrude = (pts: Point[], back: number, thickness: number, validated = false) => {
+    const polygon = validated ? pts : cleanPolygonCCW(pts);
+    if (polygon.length < 3) throw new Error('Sweep is too narrow to fit. Adjust the wall crop.');
+    return `extrude2d([${polygon.map(([x, z]) => '(' + mm(x) + ', ' + mm(z) + ')').join(', ')}], 0, ${thickness}) | rot(90, 0, 0) | move(0, ${-mm(back)}, 0)${cuts}`;
+  };
   if (sweep) {
     const d = knob('sweepDepth', 'Sweep depth', 24 + 36 * sweep.depth, 12, 85);
     const scale = knob('curve', 'Curve amplitude', 100, 10, 180, '%') / 100;
@@ -194,13 +233,6 @@ export function photoWallCad(
     const samples = smoothBoundary(sweep.samples).map((p) =>
       clamp(center + (p - center) * scale, 40 / axis, 1 - 40 / axis),
     );
-    holes.forEach((r, i) => script.push(`_void_${i} = ${box(r, -100, 800)}`));
-    const cuts = holes.map((_, i) => ` | cut(_void_${i})`).join('');
-    const extrude = (pts: Point[], back: number, thickness: number) => {
-      const polygon = cleanPolygonCCW(pts);
-      if (polygon.length < 3) throw new Error('Sweep is too narrow to fit. Adjust the wall crop.');
-      return `extrude2d([${polygon.map(([x, z]) => '(' + mm(x) + ', ' + mm(z) + ')').join(', ')}], 0, ${thickness}) | rot(90, 0, 0) | move(0, ${-mm(back)}, 0)${cuts}`;
-    };
     // Stop the sweep at the neighboring fluted bay, keeping both banks visible.
     const low = Math.min(...samples) - (led + 8) / axis,
       high = Math.max(...samples) + (led + 8) / axis;
@@ -258,6 +290,79 @@ export function photoWallCad(
     notes.push('Fitted sweep');
   }
 
+  if (photo.shapes?.length) {
+    const base = Math.max(front, relief ? 47 + relief.reliefDepthMm : 15);
+    const layers: (RectXZMm & { front: number })[] = [];
+    for (const [shapeIndex, shape] of photo.shapes.entries()) {
+      if (!validShape(shape)) throw new Error('Invalid shape. Check for crossing edges or duplicate points.');
+      const outline = sampleShape(shape).map(([x, y]): Point => [mm((x - 0.5) * W), mm((1 - y) * H)]);
+      const area = outline.reduce((sum, [x, y], i) => {
+        const [u, v] = outline[(i + 1) % outline.length];
+        if (x === u && y === v) throw new Error('Shape points are too close together.');
+        return sum + x * v - y * u;
+      }, 0);
+      if (Math.abs(area) < 100) throw new Error('Shape is too small to extrude.');
+      if (area < 0) outline.reverse();
+      const xs = outline.map((p) => p[0]),
+        zs = outline.map((p) => p[1]);
+      const x0 = Math.min(...xs),
+        x1 = Math.max(...xs),
+        z0 = Math.min(...zs),
+        z1 = Math.max(...zs);
+      if (holes.some((h) => h.x0 <= x0 && h.x1 >= x1 && h.z0 <= z0 && h.z1 >= z1)) {
+        notes.push(`Shape ${shapeIndex + 1} omitted at opening`);
+        continue;
+      }
+      const back = Math.max(
+        base,
+        ...layers.filter((r) => r.x0 < x1 && r.x1 > x0 && r.z0 < z1 && r.z1 > z0).map((r) => r.front),
+      );
+      const d = Math.round(8 + 20 * shape.depth);
+      const span = shape.horizontal ? z1 - z0 : x1 - x0;
+      const start = shape.horizontal ? z0 : x0;
+      const lattice = shape.horizontal ? outline.map(([x, z]): Point => [z, x]) : outline;
+      const openings = shape.horizontal ? holes.map(swapAxes) : holes;
+      const count = Math.min(shape.slats ?? 0, 160, Math.floor(span / 12));
+      const color = count ? (shape.color.map((c) => c * 0.46) as Rgb01) : shape.color;
+      profiles.push({ points: outline, color, shapeIndex });
+      part(
+        'custom_face',
+        'sheet',
+        count ? 'MDF_OAK_VEN_18MM' : plaster,
+        color,
+        extrude(outline, back, d, true),
+      );
+      let face = back + d;
+      const pitch = count ? span / count : 0;
+      for (let i = 0; i < count; i++) {
+        const center = mm(start + (i + 0.5) * pitch),
+          halfWidth = mm(0.28 * pitch),
+          left = mm(center - halfWidth),
+          right = mm(center + halfWidth);
+        for (const strip of shapeSlats(lattice, left, right, openings)) {
+          const r = shape.horizontal ? swapAxes(strip) : strip;
+          if (++totalBattens > 480) throw new Error('Too many individual slats. Reduce the slat count.');
+          profiles.push({
+            points: [
+              [r.x0, r.z0],
+              [r.x1, r.z0],
+              [r.x1, r.z1],
+              [r.x0, r.z1],
+            ],
+            color: shape.color,
+            shapeIndex,
+          });
+          part('custom_slat', 'battens', oak, shape.color, box(r, back + d, 14));
+          face = back + d + 14;
+        }
+      }
+      if (face > 400)
+        throw new Error('Overlapping shapes project beyond 400 mm. Reduce their depth or overlap.');
+      layers.push({ x0, x1, z0, z1, front: face });
+      front = Math.max(front, face);
+    }
+    notes.push(`${layers.length} custom shapes`);
+  }
   if (photo.circle) {
     const { x, y, rx, ry, color, depth } = photo.circle;
     const cx = mm((x - 0.5) * W),

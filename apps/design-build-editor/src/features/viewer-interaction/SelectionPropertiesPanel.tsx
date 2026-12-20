@@ -30,6 +30,7 @@ import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
+import { WALL_IMAGE_ACCEPT } from '../sculta/wall-image';
 import { PhotoWallCrop } from '../sculta/PhotoWallCrop';
 import {
   SCULTA_TEMPLATE_CATALOG,
@@ -905,9 +906,10 @@ function ScultaItemStudioSection({
     if (!file) return;
     try {
       const resized = await resizeReferenceImageFile(file);
-      setRefImage({ ...resized, file });
-    } catch {
-      setStatus('Could not read reference image');
+      setRefImage(resized);
+      setStatus(null);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Could not read reference image');
     }
   };
 
@@ -1119,7 +1121,7 @@ function ScultaItemStudioSection({
               <button type="button" className="db-wall-reset" onClick={() => setRefImage(null)}>Clear</button>
             </div>
           )}
-          <input ref={refInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={handleRefFile} />
+          <input ref={refInputRef} type="file" accept={WALL_IMAGE_ACCEPT} hidden onChange={handleRefFile} />
           {sculta.photoWall && refImage && (
             <PhotoWallCrop src={refImage.dataUrl} file={refImage.file} disabled={busy}
               onApply={(dataUrl) => { setRefImage({ title: refImage.title, dataUrl }); setStatus(null); }} />
@@ -1247,7 +1249,7 @@ function ScultaItemStudioSection({
             <button type="button" className="db-wall-reset" onClick={() => setRefImage(null)}>Clear</button>
           </div>
         )}
-        <input ref={refInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={handleRefFile} />
+        <input ref={refInputRef} type="file" accept={WALL_IMAGE_ACCEPT} hidden onChange={handleRefFile} />
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
         <input

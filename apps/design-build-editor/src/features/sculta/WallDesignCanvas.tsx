@@ -1,7 +1,27 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react';
-import { Magnet, Maximize2, Minimize2, Redo2, Undo2, Move, Minus, Plus, Scan, RotateCcw } from 'lucide-react';
+import {
+  Magnet,
+  Maximize2,
+  Minimize2,
+  Redo2,
+  Undo2,
+  Move,
+  Minus,
+  Plus,
+  Scan,
+  RotateCcw,
+  Trash2,
+  PenTool,
+  Image as PhotoIcon,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { deletePart } from './delete-wall-part';
+import { partOutline, movePoint, setOutline } from './edit-outline';
+import { shapePoint, sampleShape, validShape, type Vertex } from './wall-shape';
+import type { WallShape } from './photo-wall-fit';
 import type { HostWallContextMm } from 'design-build-export-services';
 import { photoWallCad } from './photo-wall-cad';
 import {
@@ -17,12 +37,16 @@ import {
 import styles from './WallDesignCanvas.module.css';
 
 type Props = {
+  reference?: string;
   host: HostWallContextMm;
   value: WallDraft;
   disabled?: boolean;
   onChange: (next: WallDraft) => void;
 };
 type Gesture = {
+  point?: number;
+  outline?: WallShape;
+  nextId?: string;
   pointerId: number;
   fromX: number;
   fromY: number;
@@ -57,14 +81,16 @@ function moveGrip(b: Box, width: number, height: number, scale: number) {
   const y = b.y + b.h / 2;
   if (Math.min(b.w, b.h) > 46 * scale) return { x, y };
   const gap = 26 * scale;
-  const left = b.x, right = width - b.x - b.w;
-  const top = b.y, bottom = height - b.y - b.h;
+  const left = b.x,
+    right = width - b.x - b.w;
+  const top = b.y,
+    bottom = height - b.y - b.h;
   return Math.max(left, right) >= Math.max(top, bottom)
     ? { x: left > right ? b.x - gap : b.x + b.w + gap, y }
     : { x, y: top > bottom ? b.y - gap : b.y + b.h + gap };
 }
 
-export function WallDesignCanvas({ host, value, disabled = false, onChange }: Props) {
+export function WallDesignCanvas({ host, value, disabled = false, onChange, reference }: Props) {
   const { wallLengthMm: W, wallHeightMm: H } = host;
   const hostKey = JSON.stringify(host);
   const svg = useRef<SVGSVGElement>(null);
@@ -72,6 +98,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
   const [expanded, setExpanded] = useState(false);
   const [snap, setSnap] = useState(true);
   const [outlines, setOutlines] = useState(false);
+  const [showPhoto, setShowPhoto] = useState(false);
+  const [focus, setFocus] = useState<Box>();
+  const [pointMode, setPointMode] = useState(false);
+  const [point, setPoint] = useState<number>();
+  const [drawing, setDrawing] = useState<Vertex[]>();
+  const [notice, setNotice] = useState('');
   const [selection, setSelection] = useState<string>();
   const [hover, setHover] = useState('');
   const [scale, setScale] = useState(1);
@@ -84,11 +116,12 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
   const initial = useRef(value);
   const draft = preview ?? value;
   const { photo, params } = draft;
-  const margin = Math.max(W, H) * 0.078;
-  const view = [-margin, -margin, W + 2 * margin, H + 2 * margin].join(' ');
+  const area = focus ?? { x: 0, y: 0, w: W, h: H };
+  const margin = Math.max(area.w, area.h) * 0.078;
+  const view = [area.x - margin, area.y - margin, area.w + 2 * margin, area.h + 2 * margin].join(' ');
   useLayoutEffect(() => {
     const el = svg.current;
-    if (expanded) dialog.current?.showModal();
+    if (expanded && !dialog.current?.open) dialog.current?.showModal();
     if (!el) return;
     const update = () => setScale(1 / (el.getScreenCTM()?.a || 1));
     update();
@@ -109,11 +142,32 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
     problem = error instanceof Error ? error.message : 'Cannot fit this design.';
   }
   const parts = cad ? wallParts(photo, host, cad) : [];
+  const activeId = (preview && gesture.current?.nextId) || selection;
   const selected =
-    selection === undefined
+    activeId === undefined
       ? (parts.find((p) => p.slats) ?? parts.at(-1))
-      : parts.find((p) => p.id === selection);
+      : parts.find((p) => p.id === activeId);
+  const outline = selected && cad ? partOutline(draft, selected, host, cad) : undefined;
+  const editing = pointMode && !!outline && !drawing;
+  const activePoint = editing && point != null && outline.points[point] ? point : undefined;
+  const frame = photo.referenceBox ?? { left: 0, top: 0, right: 1, bottom: 1 };
   const box = selected?.box;
+  function zoom() {
+    if (focus) {
+      setFocus(undefined);
+      return;
+    }
+    if (box) {
+      const size = Math.max(box.w, box.h) * 0.15;
+      setFocus({ x: box.x - size, y: box.y - size, w: box.w + 2 * size, h: box.h + 2 * size });
+    } else
+      setFocus({
+        x: frame.left * W,
+        y: frame.top * H,
+        w: (frame.right - frame.left) * W,
+        h: (frame.bottom - frame.top) * H,
+      });
+  }
   const grip = box && moveGrip(box, W, H, scale);
   const slats = selected?.slats ? cad?.paramSchema.find((s) => s.name === selected.slats) : undefined;
   const { rectangles = [], profiles = [], holes = [], disc, discCandidate } = cad?.elevation ?? {};
@@ -121,7 +175,8 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
   const hidden =
     selected?.panelIndex !== undefined && !rectangles.some((r) => r.panelIndex === selected.panelIndex);
   const isBlocked = !!discCandidate && !disc;
-  if (cad?.empty) problem = 'No features fit. Move the pattern clear of the openings.';
+  if (!parts.length && cad) problem = 'No elements left. Draw an outline, reset the layout or undo.';
+  else if (cad?.empty) problem = 'No features fit. Move the pattern clear of the openings.';
   else if (isBlocked) problem = 'The disc crosses an opening. Move it clear or it will be omitted.';
   else if (hidden) problem = 'This panel is covered. Drag its centre handle to reposition it.';
 
@@ -129,13 +184,78 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
     if (disabled || next === value) return;
     setPast((p) => keepLast(p, value));
     setFuture([]);
+    setNotice('');
     onChange(next);
+  }
+  function select(id?: string) {
+    setSelection(id);
+    setPoint(undefined);
+    setPointMode(false);
+    setDrawing(undefined);
+    setNotice('');
+  }
+  function removeElement() {
+    if (!selected || disabled || gesture.current) return;
+    const next = deletePart(value, selected);
+    if (next.photo.sweep && cad && selected.panelIndex !== undefined)
+      next.photo.sweepEnds = cad.elevation.sweepEnds;
+    select('');
+    commit(next);
+  }
+  function updateOutline(shape: WallShape, index?: number) {
+    if (!selected || !cad || disabled) return;
+    const next = setOutline(value, selected, cad, shape);
+    if (!next) {
+      setNotice('Keep edges separate and the outline inside the wall.');
+      return;
+    }
+    setSelection(next.id);
+    setPoint(index);
+    commit(next.draft);
+    svg.current?.focus({ preventScroll: true });
+  }
+  function changePoint(action: 'remove' | 'toggle' | 'add', index = activePoint) {
+    if (!outline || index == null) return;
+    const points = outline.points.slice(),
+      smooth = outline.smooth?.slice() ?? points.map(() => false);
+    if (action === 'remove') {
+      if (points.length <= 3) {
+        setNotice('A closed outline needs at least three points.');
+        return;
+      }
+      points.splice(index, 1);
+      smooth.splice(index, 1);
+    } else if (action === 'add') {
+      if (points.length >= 48) {
+        setNotice('An outline can have up to 48 points.');
+        return;
+      }
+      points.splice(index + 1, 0, shapePoint(outline, index, 0.5));
+      smooth.splice(index + 1, 0, smooth[index] && smooth[(index + 1) % smooth.length]);
+    } else smooth[index] = !smooth[index];
+    updateOutline(
+      { ...outline, points, smooth },
+      action === 'remove' ? undefined : action === 'add' ? index + 1 : index,
+    );
+  }
+  function finishDrawing() {
+    if (!drawing || disabled) return;
+    const shape: WallShape = { points: drawing, depth: 0.5, color: [0.74, 0.59, 0.44] };
+    if (!validShape(shape)) {
+      setNotice('Place at least three points without crossing edges.');
+      return;
+    }
+    const shapes = [...(value.photo.shapes ?? []), shape];
+    select('shape-' + (shapes.length - 1));
+    setPointMode(true);
+    commit({ ...value, photo: { ...value.photo, shapes } });
   }
   function history(redo: boolean) {
     if (disabled || gesture.current) return;
     const items = redo ? future : past,
       next = items.at(-1);
     if (!next) return;
+    select();
     (redo ? setFuture : setPast)(items.slice(0, -1));
     (redo ? setPast : setFuture)((p) => keepLast(p, value));
     onChange(next);
@@ -152,13 +272,35 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
     const target = (e.target as Element).closest('[data-part]');
     const part = parts.find((p) => p.id === target?.getAttribute('data-part'));
     e.stopPropagation();
-    setSelection(part?.id ?? '');
     const matrix = e.currentTarget.getScreenCTM();
+    if (drawing && matrix) {
+      e.preventDefault();
+      e.currentTarget.focus({ preventScroll: true });
+      const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+      if (p.x < 0 || p.y < 0 || p.x > W || p.y > H || drawing.length >= 48) return;
+      if (drawing.length >= 3 && Math.hypot(p.x - drawing[0][0] * W, p.y - drawing[0][1] * H) < 10 * scale) {
+        finishDrawing();
+        return;
+      }
+      setNotice('');
+      setDrawing([...drawing, [p.x / W, p.y / H]]);
+      return;
+    }
+    const knot = target?.getAttribute('data-knot');
+    if (editing && target?.hasAttribute('data-split')) {
+      e.preventDefault();
+      changePoint('add', Number(target.getAttribute('data-split')));
+      return;
+    }
+    if (knot == null) select(part?.id ?? '');
+    else setPoint(Number(knot));
     if (!part || !matrix) return;
     e.preventDefault();
     e.currentTarget.focus({ preventScroll: true });
     const handle = (target?.getAttribute('data-handle') ?? 'move') as Handle;
     gesture.current = {
+      point: knot == null ? undefined : Number(knot),
+      outline,
       part,
       handle,
       base: value,
@@ -181,11 +323,25 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
       dy = y - g.fromY;
     if (Math.hypot(dx, dy) < 2) {
       g.last = g.base;
+      g.nextId = undefined;
       setPreview(undefined);
       setGuides({});
       return;
     }
     const delta = new DOMPoint(dx, dy, 0, 0).matrixTransform(g.inverse);
+    if (g.point != null && g.outline) {
+      const shape = movePoint(g.outline, g.point, delta.x / W, delta.y / H);
+      const next = setOutline(g.base, g.part, g.cad, shape);
+      if (!next) {
+        setNotice('Edges cannot cross.');
+        return;
+      }
+      setNotice('');
+      g.last = next.draft;
+      g.nextId = next.id;
+      setPreview(g.last);
+      return;
+    }
     const result = transformBox(g.part, host, g.handle, delta.x, delta.y, {
       proportional: shift,
       others: g.parts,
@@ -214,7 +370,10 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
     if (!g || g.pointerId !== e.pointerId) return;
     drag(e.clientX, e.clientY, e.shiftKey, e.altKey);
     cancel();
-    if (g.hostKey === hostKey && g.base === value) commit(g.last);
+    if (g.hostKey === hostKey && g.base === value) {
+      if (g.nextId) setSelection(g.nextId);
+      commit(g.last);
+    }
   }
   function keys(e: KeyboardEvent<HTMLElement>) {
     e.stopPropagation();
@@ -222,6 +381,9 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
       if (gesture.current) {
         e.preventDefault();
         cancel();
+      } else if (pointMode || drawing) {
+        e.preventDefault();
+        select(selected?.id ?? '');
       } else if (expanded) {
         e.preventDefault();
         setExpanded(false);
@@ -229,6 +391,23 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
       return;
     }
     if (disabled || gesture.current) return;
+    if (drawing) {
+      if (e.key === 'Enter' && e.target === svg.current) {
+        e.preventDefault();
+        finishDrawing();
+      }
+      if (['Delete', 'Backspace'].includes(e.key) || ((e.metaKey || e.ctrlKey) && e.key === 'z')) {
+        e.preventDefault();
+        setDrawing(drawing.slice(0, -1));
+      }
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      if (activePoint != null) changePoint('remove');
+      else if (!pointMode) removeElement();
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       if (['z', 'y'].includes(e.key.toLowerCase())) {
         e.preventDefault();
@@ -241,6 +420,10 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
     const step = e.shiftKey ? 10 : 1;
     const dx = (Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft')) * step;
     const dy = (Number(e.key === 'ArrowDown') - Number(e.key === 'ArrowUp')) * step;
+    if (activePoint != null && outline) {
+      updateOutline(movePoint(outline, activePoint, dx / W, dy / H), activePoint);
+      return;
+    }
     const next = transformBox(selected, host, e.altKey ? (dx ? 'e' : 's') : 'move', dx, dy);
     if (!unchanged(selected.box, next.box)) commit(editPart(value, host, cad, selected, next.box));
   }
@@ -273,7 +456,10 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
             aria-label="Reset layout"
             title="Reset layout"
             disabled={disabled || value === initial.current}
-            onClick={() => commit(initial.current)}
+            onClick={() => {
+              select();
+              commit(initial.current);
+            }}
           >
             <RotateCcw />
           </button>
@@ -295,6 +481,26 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           >
             <Scan />
           </button>
+          {reference && (
+            <button
+              type="button"
+              aria-label="Overlay reference"
+              title="Overlay reference photo"
+              aria-pressed={showPhoto}
+              onClick={() => setShowPhoto(!showPhoto)}
+            >
+              <PhotoIcon />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={focus ? 'Show entire wall' : 'Zoom to artwork'}
+            title={focus ? 'Show entire wall' : box ? 'Zoom to selected element' : 'Zoom to reference area'}
+            aria-pressed={!!focus}
+            onClick={zoom}
+          >
+            {focus ? <ZoomOut /> : <ZoomIn />}
+          </button>
           <button
             type="button"
             title={expanded ? 'Return to inspector' : 'Expand canvas'}
@@ -311,7 +517,8 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           value={selected?.id ?? ''}
           disabled={disabled}
           onChange={(e) => {
-            setSelection(e.target.value);
+            select(e.target.value);
+            setFocus(undefined);
             svg.current?.focus({ preventScroll: true });
           }}
         >
@@ -345,9 +552,86 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           </div>
         )}
       </div>
+      <div className={styles.row}>
+        <div className={styles.tools}>
+          {drawing ? (
+            <>
+              <button type="button" disabled={disabled || drawing.length < 3} onClick={finishDrawing}>
+                Close outline
+              </button>
+              <button
+                type="button"
+                disabled={!drawing.length}
+                onClick={() => setDrawing(drawing.slice(0, -1))}
+              >
+                Undo point
+              </button>
+              <button type="button" onClick={() => select('')}>
+                Cancel drawing
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={disabled || !!photo.relief || (photo.shapes?.length ?? 0) >= 36}
+                onClick={() => {
+                  select('');
+                  setDrawing([]);
+                  if (reference) setShowPhoto(true);
+                  svg.current?.focus({ preventScroll: true });
+                }}
+              >
+                <PenTool /> Draw outline
+              </button>
+              <button
+                type="button"
+                disabled={disabled || !outline}
+                aria-pressed={!!editing}
+                onClick={() => {
+                  setPointMode(!pointMode);
+                  setPoint(undefined);
+                  setNotice('');
+                  svg.current?.focus({ preventScroll: true });
+                }}
+              >
+                {editing ? 'Done editing points' : 'Edit points'}
+              </button>
+              {editing && (
+                <>
+                  <button
+                    type="button"
+                    disabled={disabled || activePoint == null}
+                    onClick={() => changePoint('toggle')}
+                  >
+                    {activePoint != null && outline.smooth?.[activePoint] ? 'Make corner' : 'Smooth point'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || activePoint == null || outline.points.length <= 3}
+                    onClick={() => changePoint('remove')}
+                  >
+                    Remove point
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className={styles.remove}
+                disabled={!selected || disabled}
+                onClick={removeElement}
+                aria-label="Delete element"
+                title="Delete selected element"
+              >
+                <Trash2 /> Delete
+              </button>
+            </>
+          )}
+        </div>
+      </div>
       <svg
         ref={svg}
-        className={styles.stage}
+        className={styles.stage + (drawing ? ' ' + styles.drawing : '')}
         role="group"
         aria-label={`${host.side === 'exterior' ? 'Back' : 'Front'} face, ${W} by ${H} millimetres. Drag to move, use handles to resize or arrow keys to nudge.`}
         tabIndex={0}
@@ -361,22 +645,24 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           if (gesture.current?.pointerId === e.pointerId) cancel();
         }}
       >
-        <g
-          fill="#475569"
-          pointerEvents="none"
-          fontSize={Math.min(12 * scale, margin * 0.43)}
-          textAnchor="middle"
-        >
-          <text x={W / 2} y={-margin * 0.38}>
-            {W.toLocaleString()} mm
-          </text>
-          <text transform={`translate(${W + margin * 0.57},${H / 2}) rotate(-90)`}>
-            {H.toLocaleString()} mm
-          </text>
-          <text x={W / 2} y={H + margin * 0.7}>
-            {host.side === 'exterior' ? 'Back' : 'Front'} face
-          </text>
-        </g>
+        {!focus && (
+          <g
+            fill="#475569"
+            pointerEvents="none"
+            fontSize={Math.min(12 * scale, margin * 0.43)}
+            textAnchor="middle"
+          >
+            <text x={W / 2} y={-margin * 0.38}>
+              {W.toLocaleString()} mm
+            </text>
+            <text transform={`translate(${W + margin * 0.57},${H / 2}) rotate(-90)`}>
+              {H.toLocaleString()} mm
+            </text>
+            <text x={W / 2} y={H + margin * 0.7}>
+              {host.side === 'exterior' ? 'Back' : 'Front'} face
+            </text>
+          </g>
+        )}
         <rect width={W} height={H} fill={paint(photo.backing)} />
         <g transform={`translate(${W / 2},${H}) scale(1,-1)`}>
           {rectangles.map((r, i) => (
@@ -395,7 +681,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           {profiles.map((s, i) => (
             <polygon
               key={i}
-              data-part="sweep"
+              data-part={s.shapeIndex == null ? 'sweep' : 'shape-' + s.shapeIndex}
               points={s.points.join(' ')}
               fill={paint(s.color)}
               stroke="#44352240"
@@ -423,6 +709,18 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
             width={reliefBox.w}
             height={reliefBox.h}
             preserveAspectRatio="none"
+          />
+        )}
+        {reference && showPhoto && (
+          <image
+            href={reference}
+            x={frame.left * W}
+            y={frame.top * H}
+            width={(frame.right - frame.left) * W}
+            height={(frame.bottom - frame.top) * H}
+            opacity={drawing ? 0.82 : 0.48}
+            preserveAspectRatio="none"
+            pointerEvents="none"
           />
         )}
         {holes.map((r, i) => (
@@ -472,7 +770,84 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
           {guides.x != null && <path d={`M${guides.x} 0v${H}`} stroke="#d03f81" strokeWidth={scale} />}
           {guides.y != null && <path d={`M0 ${guides.y}h${W}`} stroke="#d03f81" strokeWidth={scale} />}
         </g>
-        {box && selected && grip && (
+        {drawing && (
+          <g pointerEvents="none">
+            <polyline
+              points={drawing.map(([x, y]) => [x * W, y * H]).join(' ')}
+              stroke="#2059e8"
+              strokeWidth={scale * 2}
+              fill="#2059e821"
+            />
+            {drawing.map(([x, y], i) => (
+              <circle
+                key={i}
+                cx={x * W}
+                cy={y * H}
+                r={(i === 0 ? 7 : 4) * scale}
+                stroke="white"
+                strokeWidth={scale * 1.5}
+                fill="#2059e8"
+              />
+            ))}
+          </g>
+        )}
+        {editing && selected && (
+          <g data-point-editor={selected.id}>
+            <polygon
+              points={sampleShape(outline)
+                .map(([u, v]) => [u * W, v * H])
+                .join(' ')}
+              fill="none"
+              stroke="#2059e8"
+              strokeWidth={scale * 2}
+              pointerEvents="none"
+            />
+            {outline.points.map(([u, v], i) => {
+              const [x, y] = shapePoint(outline, i, 0.5);
+              const next = outline.points[(i + 1) % outline.points.length];
+              if (
+                Math.hypot((next[0] - u) * W, (next[1] - v) * H) < 36 * scale ||
+                outline.points.length >= 48
+              )
+                return null;
+              return (
+                <g
+                  key={i}
+                  data-part={selected.id}
+                  data-split={i}
+                  style={{ cursor: 'copy' }}
+                  transform={`translate(${x * W},${y * H}) scale(${scale})`}
+                >
+                  <title>Insert point</title>
+                  <circle r="8" fill="white" stroke="#2059e8" strokeWidth="1.5" />
+                  <path d="M-4 0h8M0 -4v8" stroke="#2059e8" strokeWidth="1.5" />
+                </g>
+              );
+            })}
+            {outline.points.map(([u, v], i) => (
+              <g
+                key={i}
+                data-part={selected.id}
+                data-knot={i}
+                transform={`translate(${u * W},${v * H}) scale(${scale})`}
+              >
+                <title>{(outline.smooth?.[i] ? 'Smooth point ' : 'Corner ') + (i + 1)}</title>
+                <circle r="10" fill="transparent" />
+                <rect
+                  x="-5.5"
+                  y="-5.5"
+                  width="11"
+                  height="11"
+                  rx={outline.smooth?.[i] ? 6 : 1}
+                  fill={activePoint === i ? '#1646ba' : 'white'}
+                  stroke="#2059e8"
+                  strokeWidth="2"
+                />
+              </g>
+            ))}
+          </g>
+        )}
+        {box && selected && grip && !editing && (
           <g data-selection={selected.id}>
             <rect
               data-part={selected.id}
@@ -537,13 +912,18 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange }: Pr
       </svg>
       <footer>
         <span role="status" className={problem ? styles.warning : undefined}>
-          {problem ||
+          {notice ||
+            (drawing ? 'Click to place points · Click the first point to close · Esc cancels' : problem) ||
+            (editing ? 'Drag points · + inserts a point · Select a point to smooth or remove it' : '') ||
             (preview && box
               ? `Left ${Math.round(box.x)} mm · Top ${Math.round(box.y)} mm`
               : 'Drag to move · Pull handles to resize · Shift keeps proportions')}
         </span>
         <small>
-          {cad?.notes.join(' · ')}
+          {editing && !selected?.id.startsWith('shape-')
+            ? 'Changing a point converts this element to a custom face' +
+              (selected?.id === 'sweep' && cad?.params.led ? ' without the LED strip.' : '.')
+            : cad?.notes.join(' · ')}
           {holes.length > 0 && ` · ${holes.length} opening masks`}
         </small>
       </footer>

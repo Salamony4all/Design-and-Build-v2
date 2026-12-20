@@ -50,7 +50,7 @@ export async function tryExtractDepthReliefHeightmap(
   imageDataUrl: string | undefined,
   cropUV?: [number, number, number, number],
   photoCad = false,
-): Promise<(BasReliefHeightmapGrid & { photo?: { width: number; height: number; rgbBase64: string } }) | null> {
+): Promise<(BasReliefHeightmapGrid & { photo?: { width: number; height: number; rgbBase64: string; traces?: unknown } }) | null> {
   const workerUrl = process.env.DEPTH_WORKER_URL?.trim();
   if (!workerUrl || !imageDataUrl) return null;
   try {

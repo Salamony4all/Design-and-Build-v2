@@ -1,0 +1,159 @@
+import { z } from 'zod';
+import {
+  fitPhotoWall,
+  shapeSchema,
+  type PhotoSamples,
+  type PhotoWall,
+  type WallShape,
+} from './photo-wall-fit';
+import { localFlutes } from './local-flutes';
+
+const unit = z.number().min(0).max(1);
+const traceList = z
+  .array(
+    z.object({
+      points: z
+        .array(z.tuple([unit, unit]))
+        .min(3)
+        .max(24),
+      color: z.tuple([unit, unit, unit]),
+      pixels: z.array(z.number().int().min(0)).min(1).max(32),
+    }),
+  )
+  .max(12);
+
+function bounds({ points }: WallShape) {
+  const xs = points.map((p) => p[0]),
+    ys = points.map((p) => p[1]);
+  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+}
+const area = (b: ReturnType<typeof bounds>) => (b.right - b.left) * (b.bottom - b.top);
+
+function vectorShapes(img: PhotoSamples, traces: unknown) {
+  const data = traceList.safeParse(traces);
+  const shapes: WallShape[] = [];
+  if (!data.success) return shapes;
+  for (const { points, color, pixels } of data.data) {
+    const depths = pixels
+      .map((k) => img.depth[k])
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    if (!depths.length) continue;
+    const depth = depths[depths.length >> 1];
+    // Leave abrupt direction changes as corners. Soften the intervening
+    // knots in physical pixel space, even on a portrait crop.
+    const smooth = points.map(([x, y], i) => {
+      const [ax, ay] = points[(i + points.length - 1) % points.length],
+        [bx, by] = points[(i + 1) % points.length];
+      const u = (x - ax) * img.width,
+        v = (y - ay) * img.height,
+        p = (bx - x) * img.width,
+        q = (by - y) * img.height;
+      return points.length > 4 && u * p + v * q > 0.42 * Math.hypot(u, v) * Math.hypot(p, q);
+    });
+    const parsed = shapeSchema.safeParse({ points, smooth, color, depth });
+    if (parsed.success) shapes.push(parsed.data);
+  }
+  return shapes.sort((a, b) => a.depth - b.depth);
+}
+
+export type FitMode = 'auto' | 'trace' | 'panels';
+export function fitTracedWall(
+  img: PhotoSamples,
+  traces: unknown,
+  mode: FitMode,
+  wallAspect: number,
+  preserve: boolean,
+) {
+  const architecture = fitPhotoWall(img);
+  const shapes = vectorShapes(img, traces);
+  const banks = localFlutes(img);
+  const fullBanks = architecture.panels.filter((p) => p.slats && p.bottom - p.top > 0.8);
+  const strongPanels = fullBanks.length > 0 || (architecture.panels.length >= 2 && !shapes.length);
+  const local = banks.some((p) => p.horizontal || p.bottom - p.top < 0.84);
+  const useTraces =
+    mode === 'trace' ||
+    (mode === 'auto' &&
+      (local ||
+        (!strongPanels &&
+          (shapes.length >= 2 || (shapes.length && !architecture.circle && !architecture.sweep)))));
+  let result: PhotoWall;
+  if (useTraces) {
+    // A crop may contain both fine grooves and broad closed outlines. A
+    // second face covering a whole bank would hide its individual slats.
+    const panels = banks.length ? banks : fullBanks;
+    const outlines = shapes.filter((s) => {
+      const r = bounds(s);
+      return !panels.some((p) => {
+        const intersection =
+          Math.max(0, Math.min(p.right, r.right) - Math.max(p.left, r.left)) *
+          Math.max(0, Math.min(p.bottom, r.bottom) - Math.max(p.top, r.top));
+        return intersection > 0.45 * Math.min(area(r), area(p));
+      });
+    });
+    const disc = architecture.circle;
+    const matched =
+      disc &&
+      outlines.some((s) => {
+        const r = bounds(s);
+        return (
+          Math.abs((r.left + r.right) / 2 - disc.x) < disc.rx * 0.4 &&
+          Math.abs((r.top + r.bottom) / 2 - disc.y) < disc.ry * 0.4
+        );
+      });
+    result = {
+      version: 1,
+      backing: architecture.backing,
+      panels,
+      shapes: outlines,
+      circle: mode === 'auto' && !matched ? disc : undefined,
+    };
+    if (!outlines.length && !panels.length && mode === 'trace')
+      throw new Error('No clear closed outlines found. Crop closer or try Auto fit.');
+  } else result = architecture;
+  if (!preserve || (!result.shapes?.length && !result.panels.length && !result.circle && !result.sweep))
+    return result;
+  return fitWithinWall(result, img.width / img.height, wallAspect);
+}
+
+// Preserve photographic proportions when placing a standalone feature on a
+// much wider wall. This also records where to draw the reference overlay.
+export function fitWithinWall(fit: PhotoWall, source: number, wall: number): PhotoWall {
+  const w = Math.min(1, source / wall),
+    h = Math.min(1, wall / source);
+  const x = (u: number) => Math.min(1, (1 - w) / 2 + w * u);
+  const y = (v: number) => Math.min(1, (1 - h) / 2 + h * v);
+  const c = fit.circle,
+    s = fit.sweep;
+  const referenceBox = { left: x(0), right: x(1), top: y(0), bottom: y(1) };
+  const placed: PhotoWall = {
+    ...fit,
+    referenceBox,
+    panels: fit.panels.map((p) => ({
+      ...p,
+      left: x(p.left),
+      right: x(p.right),
+      top: y(p.top),
+      bottom: y(p.bottom),
+    })),
+    shapes: fit.shapes?.map((p) => ({ ...p, points: p.points.map(([u, v]) => [x(u), y(v)]) })),
+    circle: c && { ...c, x: x(c.x), y: y(c.y), rx: c.rx * w, ry: c.ry * h },
+  };
+  if (s) {
+    // Use the fitted boundary in its original coordinate system and map
+    // the complete face to the crop, including its terminating straight edge.
+    const axis = s.horizontal ? y : x;
+    const low = Math.min(...s.samples),
+      high = Math.max(...s.samples);
+    const banks = fit.panels.filter((p) => p.slats);
+    const near = Math.max(0, ...banks.map((p) => (s.horizontal ? p.bottom : p.right)).filter((t) => t < low));
+    const far = Math.min(1, ...banks.map((p) => (s.horizontal ? p.top : p.left)).filter((t) => t > high));
+    const a = axis(s.nearStart ? near : low),
+      b = axis(s.nearStart ? high : far);
+    placed.sweepEnds = { near, far };
+    placed.sweepBox = s.horizontal
+      ? { left: x(s.start), right: x(s.end), top: a, bottom: b }
+      : { left: a, right: b, top: y(s.start), bottom: y(s.end) };
+  }
+  return placed;
+}

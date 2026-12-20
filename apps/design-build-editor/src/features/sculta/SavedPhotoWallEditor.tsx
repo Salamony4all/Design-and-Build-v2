@@ -63,7 +63,15 @@ export function SavedPhotoWallEditor({
         {session instanceof Error ? (
           <p role="alert">{session.message}</p>
         ) : (
-          draft && <WallDesignCanvas host={session.host} value={draft} onChange={setDraft} disabled={busy} />
+          draft && (
+            <WallDesignCanvas
+              host={session.host}
+              reference={session.reference}
+              value={draft}
+              onChange={setDraft}
+              disabled={busy}
+            />
+          )
         )}
         <div className={styles.controls}>
           <strong>Edit photo wall</strong>

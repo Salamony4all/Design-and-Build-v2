@@ -1,9 +1,24 @@
 import { z } from 'zod';
+import { validShape } from './wall-shape';
 import type { Rgb01 } from './spec-to-sculta';
 
 // Image coordinates throughout this file are normalized, measured from the top left.
 const unit = z.number().min(0).max(1);
 const color = z.tuple([unit, unit, unit]);
+export const shapeSchema = z
+  .object({
+    points: z
+      .array(z.tuple([unit, unit]))
+      .min(3)
+      .max(48),
+    smooth: z.array(z.boolean()).max(48).optional(),
+    color,
+    depth: unit,
+    slats: z.number().int().min(0).max(160).optional(),
+    horizontal: z.boolean().optional(),
+  })
+  .refine(validShape, 'Each shape must have one closed outline with no crossed edges.');
+export type WallShape = z.infer<typeof shapeSchema>;
 const photoBox = z
   .object({ left: unit, right: unit, top: unit, bottom: unit })
   .refine((r) => r.left < r.right && r.top < r.bottom);
@@ -17,12 +32,15 @@ const region = z
     color,
     depth: unit,
     slats: z.number().int().min(0).max(160),
+    horizontal: z.boolean().optional(),
   })
   .refine((r) => r.left < r.right && r.top < r.bottom);
 export const photoWallSchema = z.object({
   version: z.literal(1),
   backing: color,
   panels: z.array(region).max(36),
+  shapes: z.array(shapeSchema).max(36).optional(),
+  referenceBox: photoBox.optional(),
   panelOrder: z.array(z.number().int().min(0).max(35)).max(36).optional(),
   sweepBox: photoBox.optional(),
   sweepEnds: z.object({ near: unit, far: unit }).optional(),
@@ -113,7 +131,7 @@ interface Run {
 function flutes(profile: Float32Array) {
   const xs = peaks(profile, 0.31);
   const runs: Run[] = [];
-  for (let i = 0; i + 4 < xs.length; ) {
+  for (let i = 0; i + 4 < xs.length;) {
     let j = i + 1;
     const first = xs[j] - xs[i];
     if (first >= 3 && first <= profile.length * 0.065) {
@@ -222,7 +240,8 @@ function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32A
     let r = min;
     for (let j = min + 1; j <= bound; j++) if (radiusVotes[j] > radiusVotes[r]) r = j;
     if (radiusVotes[r] < 24) continue;
-    let score = 0;
+    let score = 0,
+      positive = 0;
     for (let k = 0; k < 64; k++) {
       const u = Math.cos((k * Math.PI) / 32),
         v = Math.sin((k * Math.PI) / 32);
@@ -231,11 +250,15 @@ function findCircle(w: number, h: number, edgesX: Float32Array, edgesY: Float32A
         const radial = Math.abs(gx[i] * u + gy[i] * v);
         if (radial > 16 && radial > 2.5 * Math.abs(gx[i] * v - gy[i] * u)) {
           score++;
+          if (gx[i] * u + gy[i] * v > 0) positive++;
           break;
         }
       }
     }
-    if (score >= 46 && (!best || score > best.score)) best = { x, y, r, score };
+    // Text, leaves and parallel strips can vote along a ring, but a real
+    // medallion has coherent contrast on the majority of its perimeter.
+    if (score >= 49 && Math.max(positive, score - positive) >= 0.78 * score && (!best || score > best.score))
+      best = { x, y, r, score };
   }
   return best;
 }
@@ -303,6 +326,7 @@ function traceSweep(
   let p = costs.indexOf(Math.max(...costs));
   const path = new Array<number>(n);
   let support = 0,
+    positive = 0,
     light = 0;
   const a: number[] = [],
     b: number[] = [];
@@ -311,6 +335,7 @@ function traceSweep(
     if (evidence[t * m + p] > 0.32) {
       support++;
       const i = index(t, p);
+      if (axis[i] > 0) positive++;
       if (
         Math.max(e.gray[i - stride], e.gray[i + stride]) > 232 &&
         Math.abs(e.gray[i - 3 * stride] - e.gray[i + 3 * stride]) > 28
@@ -321,7 +346,7 @@ function traceSweep(
     }
     p += prev[t * m + p];
   }
-  if (support < n * 0.47) return;
+  if (support < n * 0.52 || Math.max(positive, support - positive) < 0.76 * support) return;
   const raw = Array.from({ length: 17 }, (_, j) => {
     const center = Math.round(((n - 1) * j) / 16),
       radius = Math.ceil(n / 36);
@@ -439,5 +464,6 @@ export function fitPhotoWall(img: PhotoSamples): PhotoWall {
       }
     }
   }
+  if (fit.panels.length > 36) fit.panels = fit.panels.slice(0, 36);
   return fit;
 }

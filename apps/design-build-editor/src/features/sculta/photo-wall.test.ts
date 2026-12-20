@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { parseGlbMeshesMm } from 'design-build-export-services';
 import { encodePng } from '../../harness/encode-png';
 import { POST } from '../../app/api/models/sculta/photo-wall/route';
-import { fitPhotoWall } from './photo-wall-fit';
+import { fitPhotoWall, type WallShape } from './photo-wall-fit';
 import { photoWallCad, smoothBoundary } from './photo-wall-cad';
 import { wallProjection } from './photo-wall-crop';
 
@@ -48,6 +48,10 @@ function fixture(type = 'mixed') {
           c = 244;
           d = 0.91;
         }
+      } else if (type === 'art' || type === 'reflected') {
+        const u = type === 'art' ? x : width - 1 - x;
+        if (Math.abs(u - 110) + 0.7 * Math.abs(y - 150) < 88) c = 40;
+        if (Math.hypot((u - 345) / 97, (y - 182) / 106) < 1) c = 95;
       } else if (type === 'dark') {
         if (x < 144 || x >= 336) c = x % 8 >= 4 ? 19 : 13;
         else if (y > 174 + 42 * Math.sin(((x - 144) * Math.PI) / 96)) {
@@ -145,22 +149,33 @@ const dir = resolve(process.cwd(), '../../tools');
 it.skipIf(!existsSync(resolve(dir, 'sculta-worker/node_modules/sculta-3d')))(
   'matches the cut list to each scaled GLB slat when only one fluted bay is resized',
   async () => {
-    const { compileScultaAssembly } = await import(pathToFileURL(resolve(dir, 'sculta-worker/server.mjs')).href);
+    const { compileScultaAssembly } = await import(
+      pathToFileURL(resolve(dir, 'sculta-worker/server.mjs')).href
+    );
     const host = { ...hostWall, wallLengthMm: 13495 };
     const fit = fitPhotoWall(fixture());
     const first = fit.panels[0];
     const last = fit.panels[fit.panels.length - 1];
-    const { script } = photoWallCad({
-      ...fit,
-      panels: [
-        { ...first, right: 3583 / 13495, bottom: 1931.2 / 3000 },
-        { ...last, color: first.color },
-      ],
-    }, host);
-    const built = await compileScultaAssembly({ code: script, unit: 'mm', includeStep: false, includePng: false });
+    const { script } = photoWallCad(
+      {
+        ...fit,
+        panels: [
+          { ...first, right: 3583 / 13495, bottom: 1931.2 / 3000 },
+          { ...last, color: first.color },
+        ],
+      },
+      host,
+    );
+    const built = await compileScultaAssembly({
+      code: script,
+      unit: 'mm',
+      includeStep: false,
+      includePng: false,
+    });
     expect(built.ok, built.error).toBe(true);
-    const slats = parseGlbMeshesMm(Buffer.from(built.glbBase64, 'base64'))
-      .filter((mesh) => mesh.name.startsWith('fluted_slat_'));
+    const slats = parseGlbMeshesMm(Buffer.from(built.glbBase64, 'base64')).filter((mesh) =>
+      mesh.name.startsWith('fluted_slat_'),
+    );
     expect(slats).toHaveLength(24);
     for (const mesh of slats) {
       const part = built.parts.find((p: { name: string }) => p.name === mesh.name);
@@ -181,27 +196,73 @@ const ready =
   ) &&
   existsSync(resolve(dir, 'depth-worker/node_modules/@huggingface/transformers')) &&
   existsSync(resolve(dir, 'sculta-worker/node_modules/sculta-3d'));
+async function withWorkers(run: (image: (type: string) => string) => Promise<void>) {
+  const servers: Server[] = [];
+  const serve = async (folder: string, method: string) => {
+    const worker = await import(pathToFileURL(resolve(dir, folder, 'server.mjs')).href);
+    const server: Server = worker[method]();
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('No worker address');
+    return 'http://127.0.0.1:' + addr.port;
+  };
+  const image = (type: string) => {
+    const f = fixture(type);
+    return 'data:image/png;base64,' + encodePng(f.rgba, f.width, f.height).toString('base64');
+  };
+  try {
+    vi.stubEnv('DEPTH_OFFLINE_ONLY', '1');
+    vi.stubEnv('SCULTA_WORKER_URL', await serve('sculta-worker', 'createScultaWorkerServer'));
+    vi.stubEnv('DEPTH_WORKER_URL', await serve('depth-worker', 'createDepthWorkerServer'));
+    await run(image);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const server of servers) server.close();
+  }
+}
+
+it.skipIf(!ready)(
+  'traces distinct artwork with real workers and rebuilds edited outlines without clashes',
+  () =>
+    withWorkers(async (image) => {
+      const outlines = [];
+      for (const [type, fitMode] of [
+        ['art', 'trace'],
+        ['reflected', 'auto'],
+      ]) {
+        const built = await request({ referenceImageDataUrl: image(type), fitMode });
+        expect(built.ok, built.error).toBe(true);
+        expect(built.manifest.clashCount).toBe(0);
+        const shapes: WallShape[] = built.photoWall.shapes ?? [];
+        expect(shapes.length).toBeGreaterThanOrEqual(2);
+        expect(shapes.every((s) => s.depth >= 0 && s.depth <= 1)).toBe(true);
+        expect(shapes.some((s) => s.smooth?.some(Boolean))).toBe(true);
+        const dark = shapes.reduce((a, b) => (a.color[0] < b.color[0] ? a : b));
+        const meanX = dark.points.reduce((sum, [x]) => sum + x, 0) / dark.points.length;
+        expect(meanX).toBeCloseTo(type === 'art' ? 0.23 : 0.77, 1);
+        expect(new Set(shapes.map((s) => s.depth)).size).toBeGreaterThan(1);
+        outlines.push(shapes.map((s) => s.points));
+
+        const photoWall = structuredClone(built.photoWall);
+        const [point, next] = photoWall.shapes[0].points;
+        point[0] += (next[0] - point[0]) * 0.1;
+        point[1] += (next[1] - point[1]) * 0.1;
+        const edited = await request({ photoWall });
+        expect(edited.ok, edited.error).toBe(true);
+        expect(edited.manifest.clashCount).toBe(0);
+        expect(edited.script).not.toEqual(built.script);
+        expect(edited.glbBase64 === built.glbBase64).toBe(false);
+      }
+      expect(outlines[0]).not.toEqual(outlines[1]);
+    }),
+  90000,
+);
+
 it.skipIf(!ready)(
   'uses real Depth and Sculta workers, edits the saved fit offline from depth, and cuts openings',
-  async () => {
-    const servers: Server[] = [];
-    const serve = async (folder: string, method: string) => {
-      const worker = await import(pathToFileURL(resolve(dir, folder, 'server.mjs')).href);
-      const server: Server = worker[method]();
-      servers.push(server);
-      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') throw new Error('No worker address');
-      return 'http://127.0.0.1:' + addr.port;
-    };
-    const image = (type: string) => {
-      const f = fixture(type);
-      return 'data:image/png;base64,' + encodePng(f.rgba, f.width, f.height).toString('base64');
-    };
-    try {
-      vi.stubEnv('DEPTH_OFFLINE_ONLY', '1');
-      vi.stubEnv('SCULTA_WORKER_URL', await serve('sculta-worker', 'createScultaWorkerServer'));
-      vi.stubEnv('DEPTH_WORKER_URL', await serve('depth-worker', 'createDepthWorkerServer'));
+  () =>
+    withWorkers(async (image) => {
       const legacy = await fetch(process.env.DEPTH_WORKER_URL + '/v1/extract-relief', {
         method: 'POST',
         headers: {
@@ -228,27 +289,28 @@ it.skipIf(!ready)(
       expect(organic.ok, organic.error).toBe(true);
       expect(organic.basReliefSpec.heightmapEngine).toBe('depth-anything-v2-small');
       vi.stubEnv('DEPTH_WORKER_URL', '');
-      const reliefBox = {left:0.2,top:0.1,right:0.8,bottom:0.6};
-      const resizedRelief = await request({photoWall:{...organic.photoWall,reliefBox}});
-      expect(resizedRelief.ok,resizedRelief.error).toBe(true);
+      const reliefBox = { left: 0.2, top: 0.1, right: 0.8, bottom: 0.6 };
+      const resizedRelief = await request({ photoWall: { ...organic.photoWall, reliefBox } });
+      expect(resizedRelief.ok, resizedRelief.error).toBe(true);
       expect(resizedRelief.basReliefSpec.bounds).toEqual(reliefBox);
       expect(resizedRelief.manifest.clashCount).toBe(0);
       expect(resizedRelief.script).toContain('box(2700, 32, 1500)');
       const layout = {
         ...result.photoWall,
-        panels: result.photoWall.panels.map((p:object,i:number) => i === 0
-          ? {...p,left:0.12,right:0.45,top:0.1,bottom:0.8} : p),
+        panels: result.photoWall.panels.map((p: object, i: number) =>
+          i === 0 ? { ...p, left: 0.12, right: 0.45, top: 0.1, bottom: 0.8 } : p,
+        ),
         panelOrder: [0],
-        sweepBox: {left:0.15,top:0.08,right:0.65,bottom:0.75},
-        circle: {...result.photoWall.circle,x:0.68,y:0.44},
+        sweepBox: { left: 0.15, top: 0.08, right: 0.65, bottom: 0.75 },
+        circle: { ...result.photoWall.circle, x: 0.68, y: 0.44 },
       };
-      const moved = await request({photoWall:layout,params:{diameter:680,slats1:14,led:12}});
-      expect(moved.ok,moved.error).toBe(true);
+      const moved = await request({ photoWall: layout, params: { diameter: 680, slats1: 14, led: 12 } });
+      expect(moved.ok, moved.error).toBe(true);
       expect(moved.manifest.clashCount).toBe(0);
       expect(moved.script).toContain('cyl(340,');
       expect(moved.script).toContain('move(810, 0, 1680)');
       expect(moved.photoWall).toEqual(layout);
-      expect(moved.glbBase64===result.glbBase64).toBe(false);
+      expect(moved.glbBase64 === result.glbBase64).toBe(false);
       const replay = await request({ photoWall: result.photoWall, params: result.params });
       expect(replay.ok, replay.error).toBe(true);
       expect(replay.glbBase64 === result.glbBase64).toBe(true);
@@ -272,10 +334,6 @@ it.skipIf(!ready)(
       expect(cut.curvedWallRadiusMm).toBeGreaterThan(0);
       expect(cut.manifest.clashCount).toBe(0);
       expect(cut.stepBase64).toBeNull();
-    } finally {
-      vi.unstubAllEnvs();
-      for (const server of servers) server.close();
-    }
-  },
+    }),
   90000,
 );

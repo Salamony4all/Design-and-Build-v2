@@ -99,6 +99,22 @@
 .stage [data-part] {
   cursor: move;
 }
+.stage.drawing,
+.stage.drawing [data-part] {
+  cursor: crosshair;
+}
+.canvas .row .tools:only-child {
+  margin-left: 0;
+  flex-wrap: wrap;
+}
+.tools .remove {
+  color: #a92336;
+}
+.tools .remove:hover:enabled {
+  color: #911629;
+  background: #fff1f2;
+  border-color: #fca5a5;
+}
 .stage:focus-visible {
   outline: 2px solid #4366d2;
   outline-offset: -2px;
@@ -134,7 +150,7 @@
   position: static;
 }
 .dialog .stage {
-  height: calc(94dvh - 170px);
+  height: max(210px, calc(94dvh - 225px));
 }
 @container (max-width:470px) {
   .canvas header,
@@ -156,7 +172,7 @@
     height: clamp(210px, 33dvh, 350px);
   }
   .dialog .stage {
-    height: calc(92dvh - 225px);
+    height: max(200px, calc(92dvh - 298px));
   }
 }
 @media (max-width: 760px) {
