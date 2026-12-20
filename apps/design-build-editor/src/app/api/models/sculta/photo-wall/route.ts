@@ -43,6 +43,7 @@ const requestSchema = z.object({
   photoWall: photoWallSchema.optional(),
   params: z.record(mm).optional(),
   includeStep: z.boolean().optional(),
+  previewOnly: z.boolean().optional(),
   applyReferenceSkin: z.boolean().optional(),
 });
 
@@ -103,7 +104,7 @@ export async function POST(req: Request) {
   const { assemblyId, hostWall, referenceImageDataUrl, photoWall, params, includeStep, applyReferenceSkin } =
     parsed.data;
   if (!photoWall && !referenceImageDataUrl) return failure('Choose a wall reference photo.', 400);
-  if (!process.env.SCULTA_WORKER_URL?.trim() && (!process.env.SCULTA_CLI_PATH || process.env.VERCEL))
+  if (!parsed.data.previewOnly && !process.env.SCULTA_WORKER_URL?.trim() && (!process.env.SCULTA_CLI_PATH || process.env.VERCEL))
     return failure('Connect the Sculta CAD worker to build a photo wall.', 503);
   try {
     const fit = photoWall ?? (await readPhoto(referenceImageDataUrl!));
@@ -116,6 +117,8 @@ export async function POST(req: Request) {
     ) {
       return failure('Invalid saved relief geometry.');
     }
+    // The editor fits once, then uses the same normalized recipe for local edits and Apply.
+    if (parsed.data.previewOnly) return NextResponse.json({ ok: true, photoWall: fit });
     const cad = photoWallCad(fit, hostWall, params);
     if (cad.script.length > 65536)
       return failure('Too many separate parts. Select a smaller portion of the reference.');

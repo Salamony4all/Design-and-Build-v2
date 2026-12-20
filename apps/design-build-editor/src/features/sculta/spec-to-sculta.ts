@@ -631,7 +631,7 @@ export function resolveLocalOpeningsMm(
     const z0 = op.kind === 'door' || op.z0 <= 60 ? 0 : Math.max(0, op.z0 - padMm);
     const z1 = Math.min(H, Math.max(z0 + 100, op.z1 + padMm));
     if (x1 - x0 >= 40 && z1 - z0 >= 80) {
-      out.push({ id: op.id, kind: op.kind, x0, x1, z0, z1 });
+      out.push({ id: op.id ?? `opening-${out.length}`, kind: op.kind, x0, x1, z0, z1 });
     }
   }
   out.sort((a, b) => a.x0 - b.x0);

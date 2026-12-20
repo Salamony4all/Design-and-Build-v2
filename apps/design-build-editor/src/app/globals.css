@@ -3148,6 +3148,10 @@ button { cursor: pointer; }
 .db-props__details summary { padding: 4px 0; color: var(--muted); font-weight: 600; cursor: pointer; }
 .db-props__details .db-prop-row .v { overflow-wrap: anywhere; }
 
+.db-wall-section { display:grid; gap:8px; color:#162b48; font-size:12px; font-weight:600; }
+.db-wall-section select { display:block; box-sizing:border-box; margin-top:4px; width:100%; padding:7px 9px; border:1px solid #c7d4e5; border-radius:8px; font:inherit; font-weight:400; min-height:36px; background:white; color:inherit; }
+.db-props:has(.db-feature-expanded) { width:min(990px,calc(100vw - 32px)); background:#f8fafcfa; }
+.db-props:has(.db-feature-expanded) .db-wall-studio__head { justify-content: flex-start; gap:14px; }
 .db-wall-studio {
   margin-top: 10px;
   padding-top: 10px;

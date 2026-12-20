@@ -194,7 +194,7 @@ export async function generateScultaViaApi(payload: {
   try {
     let aiHeaders: Record<string, string> = {};
     try {
-      aiHeaders = providerRequestHeaders('extraction');
+      if (!payload.forceDepthRelief) aiHeaders = providerRequestHeaders('extraction');
     } catch {
       aiHeaders = {};
     }
@@ -203,13 +203,21 @@ export async function generateScultaViaApi(payload: {
       headers: { 'Content-Type': 'application/json', ...aiHeaders },
       body: JSON.stringify({ ...payload, assemblyId }),
     });
+    if (payload.forceDepthRelief) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data.glbBase64 || !data.manifest || !data.basReliefSpec?.heightmapEngine) {
+        throw new Error(data?.error || 'Carving failed. Check the Depth and Sculta workers and retry.');
+      }
+      return data;
+    }
     if (res.ok) {
       const data = (await res.json()) as ScultaCompiledAssemblyResult;
       if (data?.ok && data.glbBase64 && data.manifest) {
         return data;
       }
     }
-  } catch {
+  } catch (error) {
+    if (payload.forceDepthRelief) throw error;
     // Fallback to matched template
   }
   const matched = matchPromptToScultaTemplate(payload.prompt || payload.referenceImageTitle || '', payload.placement);
@@ -315,6 +323,9 @@ function computeWallMountedPose(
 export async function installScultaWallAddon(opts: {
   wallId: string;
   photoCad?: boolean;
+  photoWall?: Record<string, unknown>;
+  expectedWall?: string;
+  isCurrent?: () => boolean;
   templateId?: ScultaTemplateId;
   prompt?: string;
   locationDescription?: string;
@@ -331,11 +342,14 @@ export async function installScultaWallAddon(opts: {
   const side: 'front' | 'back' = opts.side ?? 'front';
   const wallGeom = extractHostWallContext(opts.wallId, nodes, side);
   if (!wallGeom) return null;
+  const revision = JSON.stringify(wallGeom);
+  if (opts.expectedWall && revision !== opts.expectedWall) throw new Error('Wall changed. Check the preview again.');
 
   const levelId = resolveActiveLevelId(nodes, wallGeom.parentId);
   if (!levelId) return null;
 
-  const sceneContext = opts.photoCad ? undefined : extractSceneDesignContext(nodes, {
+  const usePhoto = !!(opts.photoCad || opts.photoWall);
+  const sceneContext = usePhoto ? undefined : extractSceneDesignContext(nodes, {
     hostWall: wallGeom.context,
     wallMidM: [wallGeom.midX, wallGeom.midZ],
     archFeatures: getActiveArchitecturalFeatures(),
@@ -343,10 +357,11 @@ export async function installScultaWallAddon(opts: {
   });
 
   const nodeId = uid('item');
-  const compiled = opts.photoCad
+  const compiled = usePhoto
     ? await compileScultaViaApi({
         assemblyId: nodeId,
         photoCad: true,
+        photoWall: opts.photoWall,
         referenceImageDataUrl: opts.referenceImageDataUrl,
         params: opts.params,
         hostWall: wallGeom.context,
@@ -375,6 +390,10 @@ export async function installScultaWallAddon(opts: {
           includePng: true,
         });
 
+  if (opts.isCurrent && !opts.isCurrent()) return null;
+  if (revision !== JSON.stringify(extractHostWallContext(opts.wallId, getScene().nodes, side))) {
+    throw new Error('Wall or openings changed while building. Check the new preview and apply again.');
+  }
   const glbBytes = base64ToUint8(compiled.glbBase64);
   const src = registerManagedGlbBlob(glbBytes);
   const dimsM = dimensionsMFromManifest(compiled);
@@ -578,6 +597,8 @@ export async function recompileScultaItemNode(
   const wallId = typeof node.wallId === 'string' ? node.wallId : prev.hostWallContext?.wallId;
   const side: 'front' | 'back' = node.side === 'back' || prev.hostWallContext?.side === 'exterior' ? 'back' : 'front';
   const freshWall = wallId ? extractHostWallContext(wallId, nodes, side) : null;
+  if (wallId && !freshWall) throw new Error('The host wall is missing. Select a wall and build again.');
+  const revision = JSON.stringify(freshWall);
   const hostWall = freshWall?.context ?? prev.hostWallContext ?? null;
   const nextRefUrl = updates.referenceImageDataUrl !== undefined ? updates.referenceImageDataUrl : prev.referenceImageDataUrl;
   const nextRefTitle = updates.referenceImageTitle !== undefined ? updates.referenceImageTitle : prev.referenceImageTitle;
@@ -645,6 +666,10 @@ export async function recompileScultaItemNode(
     });
   }
 
+  const latest = getScene().nodes;
+  if (!latest[nodeId] || (wallId && revision !== JSON.stringify(extractHostWallContext(wallId, latest, side)))) {
+    throw new Error('The wall or assembly changed. Check your selection and try again.');
+  }
   const glbBytes = base64ToUint8(compiled.glbBase64);
   const src = registerManagedGlbBlob(glbBytes);
   const dimsM = dimensionsMFromManifest(compiled);

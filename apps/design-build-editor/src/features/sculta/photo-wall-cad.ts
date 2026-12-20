@@ -50,6 +50,11 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
   const params: Record<string, number> = {};
   const paramSchema: ScultaParamSpec[] = [];
   const notes: string[] = [];
+  // The elevation consumes the exact opening cuts, lattice and curve used for the CAD script.
+  const rectangles: (RectXZMm & { color: Rgb01 })[] = [];
+  const profiles: { points: Point[]; color: Rgb01 }[] = [];
+  const pitches: Record<string, number> = {};
+  let disc: { cx: number; cz: number; r: number; color: Rgb01 } | undefined;
   function knob(name: string, label: string, initial: number, min: number, max: number, unit = 'mm') {
     const def = clamp(Math.round(initial), min, max);
     const value = clamp(Math.round(input[name] ?? def), min, max);
@@ -69,7 +74,10 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     `box(${mm(r.x1 - r.x0)}, ${mm(d)}, ${mm(r.z1 - r.z0)}) | move(${mm((r.x0 + r.x1) / 2)}, 0, 0) | align(y, max, ${-mm(back)}) | align(z, min, ${mm(r.z0)})`;
   const solids = subtractOpeningsFromRect(full, holes, 30, 30);
   if (!solids.length) throw new Error('No clear wall area remains around the openings.');
-  for (const r of solids) part('backing', 'sheet', plaster, photo.backing, box(r, 0, 15));
+  for (const r of solids) {
+    rectangles.push({ ...r, color: photo.backing });
+    part('backing', 'sheet', plaster, photo.backing, box(r, 0, 15));
+  }
   let front = 15;
   let relief: BasReliefDisplacementSpec | undefined;
   if (photo.relief) {
@@ -117,9 +125,11 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
           )
         : 0;
       const pitch = count ? span / count : 0;
+      if (count) pitches['slats' + slats] = pitch;
       const base = panel.slats ? (panel.color.map((c) => c * 0.46) as Rgb01) : panel.color;
       for (const r of subtractOpeningsFromRect(bounds, holes, 25, 25)) {
         part('panel', 'sheet', panel.slats ? 'MDF_OAK_VEN_18MM' : plaster, base, box(r, 15, d));
+        rectangles.push({ ...r, color: base });
         panels++;
         front = Math.max(front, 15 + d);
         if (!count) continue;
@@ -131,6 +141,10 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
         totalBattens += last - first + 1;
         if (totalBattens > 480)
           throw new Error('Too many individual slats. Reduce the slat count or use a tighter crop.');
+        for (let i = first; i <= last; i++) {
+          const x = bounds.x0 + (i + 0.5) * pitch;
+          rectangles.push({ ...r, x0: x - width / 2, x1: x + width / 2, color: panel.color });
+        }
         const name = 'fluted_slat_' + ++seq;
         const proto = box({ ...r, x0: -width / 2, x1: width / 2 }, 15 + d, slatD);
         script.push(
@@ -178,17 +192,15 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
     const end = near
       ? Math.max(0, ...banks.map((p) => (sweep.horizontal ? p.bottom : p.right)).filter((b) => b <= low))
       : Math.min(1, ...banks.map((p) => (sweep.horizontal ? p.top : p.left)).filter((b) => b >= high));
-    part(
-      'gypsum_sweep',
-      'sheet',
-      plaster,
-      sweep.color,
-      extrude([...boundary, point(samples.length - 1, end), point(0, end)], front, d),
-    );
+    const outline = [...boundary, point(samples.length - 1, end), point(0, end)];
+    profiles.push({ points: outline, color: sweep.color });
+    part('gypsum_sweep', 'sheet', plaster, sweep.color, extrude(outline, front, d));
     front += d;
     if (led > 0) {
       const offset = samples.map((v, i) => point(i, v + ((near ? -1 : 1) * led) / axis));
-      part('curved_cove_led', 'hardware', light, warm, extrude([...boundary, ...offset.reverse()], front, 6));
+      const cove = [...boundary, ...offset.reverse()];
+      profiles.push({ points: cove, color: warm });
+      part('curved_cove_led', 'hardware', light, warm, extrude(cove, front, 6));
       front += 6;
     }
     notes.push('Fitted sweep');
@@ -214,10 +226,18 @@ export function photoWallCad(photo: PhotoWall, host: HostWallContextMm, input: R
           color,
           `cyl(${r}, ${d}, axis="y") | move(${cx}, 0, ${cz}) | align(y, max, ${-mm(front)})`,
         );
+        disc = { cx, cz, r, color };
         notes.push('Circular medallion');
       }
-    }
+    } else notes.push('Disc omitted at wall edge');
   }
   if (seq === solids.length) throw new Error('No features fit the clear wall. Try another crop or wall.');
-  return { script: script.join('\n'), paramSchema, params, relief, notes };
+  return {
+    script: script.join('\n'),
+    paramSchema,
+    params,
+    relief,
+    notes,
+    elevation: { rectangles, profiles, holes, disc, pitches },
+  };
 }

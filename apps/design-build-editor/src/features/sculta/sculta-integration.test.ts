@@ -476,7 +476,7 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Shop Dra
     // ---- Dynamic Vision-AI Synthesis: Primary Blueprint JSON + Secondary Raw Sculta Repair ----
     const realFetch = globalThis.fetch;
     let geminiCalls = 0;
-    let capturedGeminiPayload: Record<string, unknown> | null = null;
+    let capturedGeminiPayload: Record<string, unknown> = {};
     const wallBlueprintJson = JSON.stringify({
       kind: 'wall-elevation',
       title: 'Curved Backlit Gypsum TV Feature Wall',
@@ -1075,7 +1075,7 @@ top_cap = pipe(580, 440, 60) | align(z, min, H - 60) | mat("ALU_BRONZE_PVD", col
         kind: 'wall-elevation',
         title: 'Organic Swirl Bas Relief Curved Wall',
         referenceAspectRatio: 1.05,
-        distributionMode: 'continuous-pattern',
+        distributionMode: 'continuous-relief',
         backingColorRgb: [0.93, 0.90, 0.85],
         coveTopLed: true,
         elements: [

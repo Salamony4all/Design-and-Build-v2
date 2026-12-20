@@ -112,6 +112,25 @@ it('keeps orthogonal panel seams straight and uses depth to separate surfaces', 
   expect(cad.script).toContain('box(2234.6, 26.1');
   expect(photoWallCad(fit, hostWall, { gap: 14 }).script).not.toEqual(cad.script);
 });
+it('previews the actual slat spacing, mirrored masks and excluded disc', async () => {
+  const photoWall = fitPhotoWall(fixture());
+  const opening = { kind: 'window' as const, u0: 1250, u1: 2000, z0: 1100, z1: 2000 };
+  const back = { ...hostWall, side: 'exterior' as const, openingsMm: [opening] };
+  const data = await request({ previewOnly: true, photoWall, hostWall: back });
+  expect(data).toEqual({ ok: true, photoWall });
+  const cad = photoWallCad(data.photoWall, back, { slats1: 9, diameter: 600 });
+  expect(cad.elevation.holes[0]).toMatchObject({ x0: 220, x1: 1030 });
+  expect(cad.elevation.disc).toBeUndefined();
+  expect(cad.notes).toContain('Disc omitted at opening');
+  expect(cad.script).not.toContain('medallion_disk');
+  expect(cad.elevation.pitches.slats1).toBeCloseTo(
+    ((photoWall.panels[0].right - photoWall.panels[0].left) * 4500 - 6) / 9,
+  );
+  const front = photoWallCad(photoWall, { ...back, side: 'interior' }, { diameter: 600 });
+  expect(front.elevation.disc?.r).toBe(300);
+  expect(front.script).toContain('cyl(300,');
+});
+
 it('rejects missing workers without substituting a template', async () => {
   vi.stubEnv('SCULTA_WORKER_URL', '');
   vi.stubEnv('SCULTA_CLI_PATH', '');
@@ -160,7 +179,10 @@ it.skipIf(!ready)(
       expect(legacy.ok, legacy.error).toBe(true);
       expect(legacy.width).toBe(160);
       expect(legacy.photo).toBeUndefined();
-      const result = await request({ referenceImageDataUrl: image('mixed'), includeStep: true });
+      const preview = await request({ referenceImageDataUrl: image('mixed'), previewOnly: true });
+      expect(preview.ok, preview.error).toBe(true);
+      expect(preview.glbBase64).toBeUndefined();
+      const result = await request({ photoWall: preview.photoWall, includeStep: true });
       expect(result.ok, result.error).toBe(true);
       expect(result.engine).toBe('sculta-worker');
       expect(result.manifest.clashCount).toBe(0);

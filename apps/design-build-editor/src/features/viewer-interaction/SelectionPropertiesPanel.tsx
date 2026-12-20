@@ -28,15 +28,14 @@ import {
 } from 'lucide-react';
 import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
+import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { PhotoWallCrop } from '../sculta/PhotoWallCrop';
 import {
   SCULTA_TEMPLATE_CATALOG,
   type ScultaTemplateId,
 } from '../sculta/sculta-templates';
 import {
-  extractHostWallContext,
   installScultaFloorAssembly,
-  installScultaWallAddon,
   recompileScultaItemNode,
   resizeReferenceImageFile,
 } from '../sculta/compile-sculta-client';
@@ -155,15 +154,9 @@ function WallCladdingDecorSection({
   const [, setRev] = useState(0);
   const [tabOverride, setTabOverride] = useState<'paint' | 'cladding' | 'glass' | null>(null);
   const [lastClicked, setLastClicked] = useState<LastClickedWallInfo | null>(() => getLastClickedWall());
-  const [scultaBusy, setScultaBusy] = useState(false);
-  const [scultaPrompt, setScultaPrompt] = useState('');
-  const [scultaRefImage, setScultaRefImage] = useState<{ dataUrl: string; title: string; file?: File } | null>(null);
-  const [referenceMode, setReferenceMode] = useState('ai');
-  const photoCad = !!scultaRefImage && referenceMode === 'photo-cad';
-  const forceDepthRelief = !!scultaRefImage && referenceMode === 'relief';
-  const [scultaStatus, setScultaStatus] = useState<string | null>(null);
+  const [section,setSection] = useState(wallIds.length===1?'feature':'dimensions');
+  const [shortcut,setShortcut] = useState(0);
   const artFileRef = useRef<HTMLInputElement | null>(null);
-  const wallRefInputRef = useRef<HTMLInputElement | null>(null);
   const nodes = useScene((s) => s.nodes) as unknown as Record<string, WallLike | undefined>;
   const wallSelectionKey = wallIds.join(',');
 
@@ -183,10 +176,21 @@ function WallCladdingDecorSection({
     if (primaryWall?.backSide === clicked) return 'back';
     return clicked === 'exterior' ? 'back' : 'front';
   };
-  const mountedSide = resolveWallSide(lastClicked && wallIds.includes(lastClicked.wallId) ? lastClicked.side : null);
-  const wallSurfaceInfo = wallIds[0]
-    ? extractHostWallContext(wallIds[0], nodes as unknown as Record<string, Record<string, unknown>>, mountedSide)
-    : null;
+  const mountedSide = resolveWallSide(lastClicked && wallIds[0] === lastClicked.wallId ? lastClicked.side : null);
+  const edit = <div className="db-wall-section">
+    <label>Edit
+      <select value={section} onChange={e=>setSection(e.target.value)}>
+        {wallIds.length === 1 && <option value="feature">Feature wall</option>}
+        <option value="dimensions">Dimensions</option>
+        <option value="surface">Surface &amp; glass</option>
+        <option value="trim">Trim &amp; lighting</option>
+        <option value="art">Artwork</option>
+      </select>
+    </label>
+    {section!=='feature' && (wallIds.length===1
+      ? <button type="button" className="db-btn-quiet" onClick={()=>{setSection('feature');setShortcut(v=>v+1)}}><Upload size={14}/> Build from photo</button>
+      : <small>Select one wall to build from a photo.</small>)}
+  </div>;
   const current: ManualWallTreatment = wallIds.length ? getManualWallTreatment(wallIds[0]) : {};
   const claddingPreset = current.claddingPreset ?? 'none';
   const side = current.side ?? 'both';
@@ -310,6 +314,10 @@ function WallCladdingDecorSection({
         </div>
       </div>
 
+      {section!=='feature' && edit}
+      {wallIds.length===1 && <FeatureWallStudio wallId={wallIds[0]} nodes={nodes as unknown as Record<string, Record<string,unknown>>}
+        initialSide={mountedSide} onInvalidate={onInvalidate} edit={edit} active={section==='feature'} shortcut={shortcut}/>}
+      {section==='surface' && <>
       {activeClickedFace && (
         <div className="db-wall-face-pill">
           <span>Clicked face: {activeClickedFace === 'interior' ? 'Interior' : 'Exterior'}</span>
@@ -495,6 +503,8 @@ function WallCladdingDecorSection({
         </>
       )}
 
+      </>}
+      {section==='dimensions' && <>
       <div className="db-wall-label">Dimensions (Live 3D)</div>
       <div className="db-wall-sliders">
         <label className="db-wall-slider">
@@ -541,6 +551,8 @@ function WallCladdingDecorSection({
         </label>
       </div>
 
+      </>}
+      {section==='trim' && <>
       <div className="db-wall-label">Mouldings &amp; LED Grazing</div>
       <div className="db-wall-toggles">
         <button
@@ -573,6 +585,8 @@ function WallCladdingDecorSection({
         </button>
       </div>
 
+      </>}
+      {section==='art' && <>
       <div className="db-wall-label">Wall Decor &amp; Artwork</div>
       <div className="db-wall-swatches">
         {WALL_DECOR_PRESETS.map((d) => (
@@ -619,204 +633,7 @@ function WallCladdingDecorSection({
         </div>
       )}
 
-      <div className="db-wall-label">Gypsum Art, Reliefs &amp; Elevation Wall Addons (Sculta CAD)</div>
-      {wallSurfaceInfo && (() => {
-        const doorCount = wallSurfaceInfo.context.openingsMm.filter((o) => o.kind === 'door').length;
-        const winCount = wallSurfaceInfo.context.openingsMm.filter((o) => o.kind === 'window').length;
-        const openingParts: string[] = [];
-        if (doorCount > 0) openingParts.push(`${doorCount} ${doorCount === 1 ? 'door' : 'doors'}`);
-        if (winCount > 0) openingParts.push(`${winCount} ${winCount === 1 ? 'window' : 'windows'}`);
-        const openingTag = openingParts.length > 0 ? ` · ${openingParts.join(', ')} (auto-cutout)` : '';
-        return (
-          <div
-            style={{
-              fontSize: 10.5,
-              color: wallSurfaceInfo.isCurved || openingParts.length > 0 ? '#0f766e' : '#475569',
-              background: wallSurfaceInfo.isCurved || openingParts.length > 0 ? 'rgba(15,118,110,0.08)' : 'rgba(148,163,184,0.12)',
-              border: `1px solid ${wallSurfaceInfo.isCurved || openingParts.length > 0 ? 'rgba(15,118,110,0.25)' : 'rgba(148,163,184,0.25)'}`,
-              borderRadius: 6,
-              padding: '4px 7px',
-              marginBottom: 6,
-            }}
-          >
-            {wallSurfaceInfo.isCurved
-              ? `Curved wall · R=${wallSurfaceInfo.faceRadiusM.toFixed(2)}m (${wallSurfaceInfo.concave ? 'concave' : 'convex'}) · ${(wallSurfaceInfo.context.wallLengthMm / 1000).toFixed(2)}m arc${openingTag}`
-              : `Straight wall · ${(wallSurfaceInfo.context.wallLengthMm / 1000).toFixed(2)}m × ${(wallSurfaceInfo.context.wallHeightMm / 1000).toFixed(2)}m${openingTag || ' — builds straight'}`}
-          </div>
-        );
-      })()}
-      <div className="db-wall-upload" style={{ marginBottom: 6 }}>
-        <button
-          type="button"
-          className="db-btn-quiet"
-          disabled={scultaBusy}
-          onClick={() => wallRefInputRef.current?.click()}
-        >
-          <Upload size={12} /> {scultaRefImage ? 'Change Gypsum / Wall Reference' : 'Upload Gypsum Art / Wall Reference Photo'}
-        </button>
-        {scultaRefImage && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
-            <div className="db-wall-art-preview">
-              <img src={scultaRefImage.dataUrl} alt={scultaRefImage.title} />
-              <span>{scultaRefImage.title}</span>
-              <button
-                type="button"
-                className="db-wall-reset"
-                disabled={scultaBusy}
-                onClick={() => { setScultaRefImage(null); setScultaStatus(null); }}
-              >
-                Clear
-              </button>
-            </div>
-            <label style={{ display: 'grid', gap: 4, fontSize: 11, fontWeight: 600 }}>
-              Build from reference
-              <select
-                value={referenceMode}
-                disabled={scultaBusy}
-                onChange={(e) => { setReferenceMode(e.target.value); setScultaStatus(null); }}
-                style={{ padding: 5, border: '1px solid #cbd5e1', borderRadius: 6, color: '#0f172a' }}
-              >
-                <option value="ai">AI Studio match</option>
-                <option value="photo-cad">Photo-to-Parametric CAD</option>
-                <option value="relief">3D Carved Relief</option>
-              </select>
-            </label>
-            {(photoCad || forceDepthRelief) && (
-              <div style={{ fontSize: 11, color: '#0f766e' }}>
-                {photoCad
-                  ? 'Use a tight, front-facing wall crop. Fit panels, slats, curves and discs or carve organic relief. Depth is estimated and editable.'
-                  : 'Carve a continuous relief from the photo using Depth Anything V2.'}
-                {' '}No AI Studio key needed.
-              </div>
-            )}
-            {photoCad && (
-              <PhotoWallCrop src={scultaRefImage.dataUrl} file={scultaRefImage.file} disabled={scultaBusy}
-                onApply={(dataUrl) => { setScultaRefImage({ title: scultaRefImage.title, dataUrl }); setScultaStatus(null); }} />
-            )}
-          </div>
-        )}
-        <input
-          ref={wallRefInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          hidden
-          onChange={async (e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (!file) return;
-            try {
-              const resized = await resizeReferenceImageFile(file);
-              setScultaRefImage({ ...resized, file });
-              setScultaStatus(null);
-            } catch {
-              setScultaStatus('Could not read reference image');
-            }
-          }}
-        />
-      </div>
-      <div className="db-wall-upload" style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
-        {!photoCad && <input
-          type="text"
-          value={scultaPrompt}
-          onChange={(e) => setScultaPrompt(e.target.value)}
-          placeholder="Describe design, location & finish (or upload reference)..."
-          disabled={scultaBusy}
-          style={{
-            flex: 1,
-            fontSize: 11,
-            padding: '5px 8px',
-            borderRadius: 6,
-            border: '1px solid rgba(148,163,184,0.35)',
-            background: 'rgba(255,255,255,0.85)',
-            color: '#0f172a',
-          }}
-        />}
-        <button
-          type="button"
-          className="db-wall-btn"
-          disabled={scultaBusy || (!scultaPrompt.trim() && !scultaRefImage)}
-          onClick={async () => {
-            if (!wallIds[0] || (!scultaPrompt.trim() && !scultaRefImage)) return;
-            setScultaBusy(true);
-            setScultaStatus(
-              photoCad
-                ? 'Reading depth, fitting shapes and building CAD parts...'
-                : forceDepthRelief
-                ? 'Extracting 3D bas-relief heightfield via Depth Anything V2...'
-                : scultaRefImage
-                  ? 'Analyzing reference photo & space context...'
-                  : 'Building parametric wall addon...',
-            );
-            try {
-              const res = await installScultaWallAddon({
-                wallId: wallIds[0],
-                prompt: photoCad ? undefined : scultaPrompt.trim() || undefined,
-                photoCad,
-                referenceImageDataUrl: scultaRefImage?.dataUrl,
-                referenceImageTitle: scultaRefImage?.title,
-                forceDepthRelief,
-                side: mountedSide,
-                onInvalidate,
-              });
-              if (res) {
-                setScultaPrompt('');
-                setScultaRefImage(null);
-                setScultaStatus(res.compiled.aiNote || `Built ${res.compiled.manifest.name}`);
-                selectNodes([res.nodeId]);
-              }
-            } catch (err) {
-              setScultaStatus(err instanceof Error ? err.message : 'Build failed');
-            } finally {
-              setScultaBusy(false);
-            }
-          }}
-        >
-          {scultaBusy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} {photoCad ? 'Build photo wall' : 'Build'}
-        </button>
-      </div>
-      {!photoCad && <div className="db-wall-swatches">
-        {SCULTA_TEMPLATE_CATALOG.filter((t) => t.placement === 'wall-side').map((tpl) => (
-          <button
-            key={tpl.id}
-            type="button"
-            className="db-wall-chip"
-            disabled={scultaBusy}
-            title={tpl.description}
-            onClick={async () => {
-              if (!wallIds[0]) return;
-              setScultaBusy(true);
-              setScultaStatus(null);
-              try {
-                const res = await installScultaWallAddon({
-                  wallId: wallIds[0],
-                  templateId: tpl.id,
-                  side: mountedSide,
-                  referenceImageDataUrl: scultaRefImage?.dataUrl,
-                  referenceImageTitle: scultaRefImage?.title,
-                  onInvalidate,
-                });
-                if (res) {
-                  setScultaStatus(
-                    `Added ${res.compiled.manifest.name} (${res.compiled.manifest.parts.length} parts${
-                      res.compiled.curvedWallRadiusMm ? ` · curved R=${(res.compiled.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''
-                    })`,
-                  );
-                  selectNodes([res.nodeId]);
-                }
-              } catch (err) {
-                setScultaStatus(err instanceof Error ? err.message : 'Addon build failed');
-              } finally {
-                setScultaBusy(false);
-              }
-            }}
-          >
-            <Box size={11} /> {tpl.shortLabel}
-          </button>
-        ))}
-      </div>}
-      {scultaStatus && (
-        <div style={{ fontSize: 11, color: '#0f766e', marginTop: 4 }}>{scultaStatus}</div>
-      )}
+      </>}
     </section>
   );
 }
@@ -1271,6 +1088,7 @@ function ScultaItemStudioSection({
           </div>
         </details>
 
+        {sculta.photoWall && <p style={{fontSize:12}}>Adjust dimensions to keep the current fit. Rebuilding from a new photo resets dimension overrides.</p>}
         <div className="db-wall-upload" style={{ marginTop: 8 }}>
           <button
             type="button"
@@ -1950,7 +1768,7 @@ export function SelectionPropertiesPanel({
           </div>
           <button type="button" className="db-icon-btn" onClick={clearSelection} aria-label="Clear the selection"><X size={16} /></button>
         </div>
-        {studioExpanded && wallIds.length > 0 && <WallCladdingDecorSection wallIds={wallIds} onInvalidate={onInvalidate} />}
+        {studioExpanded && wallIds.length > 0 && <WallCladdingDecorSection key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
         {studioExpanded && slabIds.length > 0 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
         {(canEditFinishes || onZoomTo) && (
           <div className="db-props__actions">
@@ -2006,7 +1824,7 @@ export function SelectionPropertiesPanel({
         )
         .map(([k, v]) => <Row key={k} k={k} v={v} />)}
       {!studioExpanded && !swapExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} />}
-      {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection wallIds={wallIds} onInvalidate={onInvalidate} />}
+      {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
       {studioExpanded && slabIds.length === 1 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
       {studioExpanded && itemIds.length === 1 && <ScultaItemStudioSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}
       {swapExpanded && itemIds.length === 1 && <ItemSwapModelSection itemId={itemIds[0]} onInvalidate={onInvalidate} />}

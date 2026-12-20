@@ -120,7 +120,7 @@ export function extractHostWallContext(
     } else {
       sillM = child.type === 'window' ? 0.9 : 0;
     }
-    const centerOffsetM = Math.max(0, Math.min(chordM, Number(pos[0]) || chordM / 2)) * arcScale;
+    const centerOffsetM = Math.max(0, Math.min(chordM, Number.isFinite(pos[0]) ? pos[0] : chordM / 2)) * arcScale;
     const wallLenMm = Math.round(effectiveLengthM * 1000);
     const u0 = Math.max(0, Math.round((centerOffsetM - widthM / 2) * 1000));
     const u1 = Math.min(wallLenMm, Math.round((centerOffsetM + widthM / 2) * 1000));

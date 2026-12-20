@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   installScultaWallAddon,
+  generateScultaViaApi,
   recompileScultaItemNode,
   rehydrateScultaItemNode,
 } from './compile-sculta-client';
@@ -37,6 +38,25 @@ vi.mock('design-build-simplified-viewer-shell', () => ({
   }),
 }));
 
+it('does not replace a failed depth carving with an unrelated template', async () => {
+  const generate = () =>
+    generateScultaViaApi({
+      placement: 'wall-side',
+      forceDepthRelief: true,
+      referenceImageDataUrl: 'data:image/png;base64,AA==',
+    });
+  const api = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, glbBase64: 'AA==', manifest: {} }))
+    .mockRejectedValueOnce(new Error('offline'));
+  vi.stubGlobal('fetch', api);
+  try {
+    await expect(generate()).rejects.toThrow('Carving failed');
+    await expect(generate()).rejects.toThrow('offline');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it('installs on the selected face, saves edits, reloads and replaces photos without calling AI Studio', async () => {
   const photoWall = { version: 1, panels: [], backing: [0, 0, 0] };
   const ref = 'data:image/jpeg;base64,AA==';
@@ -80,6 +100,22 @@ it('installs on the selected face, saves edits, reloads and replaces photos with
     expect(payload(3).photoWall).toBeUndefined();
     expect(payload(3).referenceImageDataUrl).toBe(ref + 'A');
     const before = nodes.item_test;
+    const opts = {
+      wallId: 'wall',
+      side: 'back' as const,
+      photoWall,
+      referenceImageDataUrl: ref,
+      params: { slats1: 12 },
+    };
+    expect(await installScultaWallAddon({ ...opts, isCurrent: () => false })).toBeNull();
+    expect(payload(4)).toMatchObject({ photoWall, params: { slats1: 12 } });
+    expect(payload(4).referenceImageDataUrl).toBeUndefined();
+    expect(nodes.item_test).toBe(before);
+    const pending = installScultaWallAddon(opts);
+    nodes.wall.end = [5, 0];
+    await expect(pending).rejects.toThrow('Wall or openings changed');
+    nodes.wall.end = [4, 0];
+    expect(nodes.item_test).toBe(before);
     fetchApi.mockResolvedValueOnce(
       Response.json({ ok: false, error: 'Worker unavailable' }, { status: 503 }),
     );

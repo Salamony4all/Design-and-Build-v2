@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { type Corner, rectifyWall } from './photo-wall-crop';
+import type { Corner } from './photo-wall-crop';
+import { rectifyAsync } from './rectify-async';
 
 const names = ['top left', 'top right', 'bottom right', 'bottom left'];
 const startingPoints = [
@@ -35,6 +36,12 @@ export function PhotoWallCrop({
     setOriginal(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setBusy(false);
+    return () => pending.current?.abort();
+  }, [src, file]);
   const [points, setPoints] = useState<Corner[]>([]);
   const [error, setError] = useState('');
   const [cursor, setCursor] = useState<Corner | null>(null);
@@ -59,6 +66,10 @@ export function PhotoWallCrop({
       </button>
       <dialog
         ref={dialog}
+        onClose={() => {
+          pending.current?.abort();
+          setBusy(false);
+        }}
         aria-label="Straighten reference wall"
         style={{
           margin: 'auto',
@@ -76,7 +87,9 @@ export function PhotoWallCrop({
         </p>
         <button
           type="button"
-          aria-label="Select a wall corner with the pointer or arrow keys and Enter"
+          disabled={busy}
+          aria-label={points.length === 4 ? 'Wall outline' : `Select ${names[points.length]}. Use arrow keys to move, Shift for larger steps, Enter to confirm.`}
+          onFocus={() => setCursor(c => c ?? startingPoints[points.length] ?? null)}
           style={{
             position: 'relative',
             display: 'block',
@@ -103,6 +116,7 @@ export function PhotoWallCrop({
                 ? (cursor ?? startingPoints[points.length])
                 : { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height) };
             reset([...points, point]);
+            if (e.detail === 0) setCursor(startingPoints[points.length + 1] ?? null);
           }}
         >
           <img
@@ -157,7 +171,7 @@ export function PhotoWallCrop({
           <button
             type="button"
             className="db-btn-quiet"
-            disabled={!points.length}
+            disabled={busy || !points.length}
             onClick={() => reset(points.slice(0, -1))}
           >
             Undo corner
@@ -165,18 +179,29 @@ export function PhotoWallCrop({
           <button
             type="button"
             className="db-wall-btn"
-            disabled={points.length !== 4}
-            onClick={() => {
-              if (!image.current) return;
+            disabled={disabled || busy || points.length !== 4}
+            onClick={async () => {
+              if (!image.current || busy) return;
+              const job = new AbortController();
+              pending.current = job;
+              setBusy(true);
+              setError('');
               try {
-                onApply(rectifyWall(image.current, points));
+                const url = await rectifyAsync(image.current, points, job.signal);
+                if (job.signal.aborted || !dialog.current?.open) return;
+                onApply(url);
                 dialog.current?.close();
               } catch (err) {
-                setError(err instanceof Error ? err.message : 'Could not crop this image.');
+                if (!job.signal.aborted) setError(err instanceof Error ? err.message : 'Could not crop this image.');
+              } finally {
+                if (pending.current === job) {
+                  pending.current = null;
+                  setBusy(false);
+                }
               }
             }}
           >
-            Apply crop
+            {busy ? 'Straightening...' : 'Apply crop'}
           </button>
         </div>
       </dialog>

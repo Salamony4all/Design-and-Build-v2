@@ -861,7 +861,7 @@ export async function POST(req: NextRequest) {
           hostWall: body.hostWall,
           referenceSkin: makeRefSkin(undefined, 'planar-front'),
           basRelief: directRelief,
-          includeStep: body.includeStep === true,
+          includeStep: false,
           includePng: true,
         });
         if (directAttempt.engine === 'sculta-worker' || directAttempt.engine === 'sculta-cli') {
@@ -878,6 +878,10 @@ export async function POST(req: NextRequest) {
           });
         }
       }
+    }
+
+    if (forceDepthRelief) {
+      return NextResponse.json({ok:false,error:'No relief was generated. Check both workers and try a clearer photo.'}, {status:422});
     }
 
     // Scale-aware fallback: NEVER shrink a full floor-to-ceiling column/gate into a 1m reception counter!

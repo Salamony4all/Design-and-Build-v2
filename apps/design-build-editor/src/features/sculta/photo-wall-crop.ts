@@ -35,16 +35,22 @@ export function wallProjection(corners: Corner[]) {
   return { width, height, map };
 }
 
-export function rectifyWall(img: HTMLImageElement, corners: Corner[]) {
-  const scale = Math.min(1, 2560 / Math.max(img.naturalWidth, img.naturalHeight));
-  const w = Math.round(img.naturalWidth * scale),
-    h = Math.round(img.naturalHeight * scale);
+export function drawRectifiedWall(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  img: HTMLImageElement | ImageBitmap,
+  corners: Corner[],
+) {
+  const naturalWidth = 'naturalWidth' in img ? img.naturalWidth : img.width;
+  const naturalHeight = 'naturalHeight' in img ? img.naturalHeight : img.height;
+  if (!naturalWidth || !naturalHeight) throw new Error('Wait for the image to load.');
+  const scale = Math.min(1, 2560 / Math.max(naturalWidth, naturalHeight));
+  const w = Math.round(naturalWidth * scale),
+    h = Math.round(naturalHeight * scale);
   const projection = wallProjection(corners.map((p) => ({ x: p.x * (w - 1), y: p.y * (h - 1) })));
   const { map } = projection;
   const outputScale = Math.min(1, 1024 / Math.max(projection.width, projection.height));
   const width = Math.round(projection.width * outputScale),
     height = Math.round(projection.height * outputScale);
-  const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
@@ -72,5 +78,10 @@ export function rectifyWall(img: HTMLImageElement, corners: Corner[]) {
       out.data[dest + 3] = 255;
     }
   ctx.putImageData(out, 0, 0);
+}
+
+export function rectifyWall(img: HTMLImageElement, corners: Corner[]) {
+  const canvas = document.createElement('canvas');
+  drawRectifiedWall(canvas, img, corners);
   return canvas.toDataURL('image/jpeg', 0.94);
 }
