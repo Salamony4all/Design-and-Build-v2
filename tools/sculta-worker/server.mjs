@@ -44,21 +44,21 @@ function enrichPartsFromGlb(buf, parts) {
 
   const partMap = new Map(parts.map((p) => [p.name, p]));
 
-  function visit(nodeIdx, groupParts, tx, ty, tz) {
+  function visit(nodeIdx, groupParts, parentOrigin, parentScale) {
     const node = nodes[nodeIdx];
     if (!node) return;
-    const t = Array.isArray(node.translation) ? node.translation : [0, 0, 0];
-    const nx = tx + (Number(t[0]) || 0);
-    const ny = ty + (Number(t[1]) || 0);
-    const nz = tz + (Number(t[2]) || 0);
+    // Sculta reuses a mesh across differently sized inst() batches. Its
+    // accessor bounds are local to the first mesh, even for a shorter bay.
+    const origin = parentOrigin.map((v, i) => v + parentScale[i] * (node.translation?.[i] ?? 0));
+    const scale = parentScale.map((v, i) => v * (node.scale?.[i] ?? 1));
     const name = typeof node.name === 'string' && node.name.trim() ? node.name.trim() : `node_${nodeIdx}`;
 
     if (typeof node.mesh === 'number' && meshes[node.mesh]) {
       const mesh = meshes[node.mesh];
       const prims = Array.isArray(mesh.primitives) ? mesh.primitives : [];
       let matCode = undefined;
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
       let verts = 0;
       let faces = 0;
 
@@ -71,12 +71,12 @@ function enrichPartsFromGlb(buf, parts) {
           const acc = accessors[posAccIdx];
           verts += Number(acc.count) || 0;
           if (Array.isArray(acc.min) && Array.isArray(acc.max)) {
-            if (acc.min[0] + nx < minX) minX = acc.min[0] + nx;
-            if (acc.min[1] + ny < minY) minY = acc.min[1] + ny;
-            if (acc.min[2] + nz < minZ) minZ = acc.min[2] + nz;
-            if (acc.max[0] + nx > maxX) maxX = acc.max[0] + nx;
-            if (acc.max[1] + ny > maxY) maxY = acc.max[1] + ny;
-            if (acc.max[2] + nz > maxZ) maxZ = acc.max[2] + nz;
+            for (let i = 0; i < 3; i++) {
+              const a = origin[i] + acc.min[i] * scale[i];
+              const b = origin[i] + acc.max[i] * scale[i];
+              min[i] = Math.min(min[i], a, b);
+              max[i] = Math.max(max[i], a, b);
+            }
           }
         }
         const idxAccIdx = pr.indices;
@@ -85,6 +85,8 @@ function enrichPartsFromGlb(buf, parts) {
         }
       }
 
+      const [minX, minY, minZ] = min;
+      const [maxX, maxY, maxZ] = max;
       const groupPath = groupParts.join('/');
       const existing = partMap.get(name);
       if (existing) {
@@ -123,13 +125,13 @@ function enrichPartsFromGlb(buf, parts) {
     if (Array.isArray(node.children)) {
       const nextGroup = typeof node.mesh === 'number' ? groupParts : [...groupParts, name];
       for (const childIdx of node.children) {
-        visit(childIdx, nextGroup, nx, ny, nz);
+        visit(childIdx, nextGroup, origin, scale);
       }
     }
   }
 
   for (const rootIdx of roots) {
-    visit(rootIdx, [], 0, 0, 0);
+    visit(rootIdx, [], [0, 0, 0], [1, 1, 1]);
   }
 }
 

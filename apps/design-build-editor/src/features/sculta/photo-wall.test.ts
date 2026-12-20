@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
+import { parseGlbMeshesMm } from 'design-build-export-services';
 import { encodePng } from '../../harness/encode-png';
 import { POST } from '../../app/api/models/sculta/photo-wall/route';
 import { fitPhotoWall } from './photo-wall-fit';
@@ -141,6 +142,39 @@ it('rejects missing workers without substituting a template', async () => {
   }
 });
 const dir = resolve(process.cwd(), '../../tools');
+it.skipIf(!existsSync(resolve(dir, 'sculta-worker/node_modules/sculta-3d')))(
+  'matches the cut list to each scaled GLB slat when only one fluted bay is resized',
+  async () => {
+    const { compileScultaAssembly } = await import(pathToFileURL(resolve(dir, 'sculta-worker/server.mjs')).href);
+    const host = { ...hostWall, wallLengthMm: 13495 };
+    const fit = fitPhotoWall(fixture());
+    const first = fit.panels[0];
+    const last = fit.panels[fit.panels.length - 1];
+    const { script } = photoWallCad({
+      ...fit,
+      panels: [
+        { ...first, right: 3583 / 13495, bottom: 1931.2 / 3000 },
+        { ...last, color: first.color },
+      ],
+    }, host);
+    const built = await compileScultaAssembly({ code: script, unit: 'mm', includeStep: false, includePng: false });
+    expect(built.ok, built.error).toBe(true);
+    const slats = parseGlbMeshesMm(Buffer.from(built.glbBase64, 'base64'))
+      .filter((mesh) => mesh.name.startsWith('fluted_slat_'));
+    expect(slats).toHaveLength(24);
+    for (const mesh of slats) {
+      const part = built.parts.find((p: { name: string }) => p.name === mesh.name);
+      const zs = mesh.verts.map((p) => p.z);
+      const xs = mesh.verts.map((p) => p.x);
+      expect(Math.min(...zs)).toBeCloseTo(Math.min(...xs) < 0 ? 1071.8 : 3, 1);
+      expect(Math.max(...zs)).toBeCloseTo(2997, 1);
+      expect(part.invariants.bbox_min[2]).toBeCloseTo(Math.min(...zs), 1);
+      expect(part.invariants.bbox_max[2]).toBeCloseTo(Math.max(...zs), 1);
+      expect(part.invariants.size[0]).toBeCloseTo(Math.max(...xs) - Math.min(...xs), 1);
+    }
+  },
+);
+
 const ready =
   existsSync(
     resolve(dir, 'depth-worker/.cache/onnx-community/depth-anything-v2-small/onnx/model_quantized.onnx'),
