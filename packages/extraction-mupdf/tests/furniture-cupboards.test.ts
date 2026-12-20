@@ -121,7 +121,7 @@ describe('cupboards with their doors', () => {
 });
 
 describe('cupboards in the furniture reading', () => {
-  it('reads wardrobes in a bed unit as wardrobes, and a plain square at a bed\'s head as its bedside table', () => {
+  it.each([false, true])('reads wardrobes in a bed unit (mixed layers=%s) as wardrobes, and a plain square at a bed\'s head as its bedside table', mixed => {
     // a 6 m x 3.8 m bed unit: two beds with their heads to the top wall, a bedside square at
     // each, two pair-door wardrobes against the bottom wall
     const x0 = 100, y0 = 100, W = 6 * M, H = 3.8 * M;
@@ -134,10 +134,15 @@ describe('cupboards in the furniture reading', () => {
     }
     for (const wx of [200, 450]) vectors.push(...wardrobe(wx, y0 + H - 6, 0.9 * M, 0.6 * M));
     const texts = [{ text: 'G-001', x: 330, y: 330, w: 30, h: 8 }, { text: '6 BED UNIT', x: 320, y: 340, w: 50, h: 8 }];
+    if (mixed) vectors.push(...polyline([{ x: 110, y: 330 }, { x: 130, y: 330 }]).map(v => ({ ...v, layer: 'A-FURN' })));
     const res = detectFurniture({ vectors, scaleMmPerPt: 10, texts, walls, within: [80, 80, 720, 500] });
     const wardrobes = res.pieces.filter((p) => p.subtype === 'wardrobe');
     expect(wardrobes).toHaveLength(2);
-    for (const w of wardrobes) expect(w.depthM).toBeLessThan(0.7);
+    for (const w of wardrobes) {
+      expect(w.depthM).toBeLessThan(0.7);
+      expect(w.facingBy).toBe('door-swing');
+      expect(w.facing).toBeCloseTo(-Math.PI / 2, 2);
+    }
     expect(res.pieces.some((p) => p.kind === 'table' || p.kind === 'sanitary')).toBe(false);
     expect(res.pieces.filter((p) => p.subtype === 'bedside-table')).toHaveLength(2);
   });

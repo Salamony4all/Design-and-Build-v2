@@ -2113,7 +2113,8 @@ export function buildCustomFurnitureGroup(recipe: CustomModelRecipe): THREE.Grou
     const carcassMat = bodyMat;
     const plinth = safeExtrude(clean, recipe.centerM, 0, 0.07, accentMat) ?? fallbackBox(recipe, 0, 0.07, accentMat);
     const carcass = safeExtrude(clean, recipe.centerM, 0.07, h - 0.04, carcassMat) ?? fallbackBox(recipe, 0.07, h - 0.04, carcassMat);
-    const cornice = safeExtrude(clean, recipe.centerM, h - 0.04, h, secMat, true) ?? fallbackBox(recipe, h - 0.04, h, secMat);
+    // An outward bevel would extend the top 10 mm into the backing wall and adjacent bays.
+    const cornice = safeExtrude(clean, recipe.centerM, h - 0.04, h, secMat) ?? fallbackBox(recipe, h - 0.04, h, secMat);
     group.add(plinth, carcass, cornice);
 
     const effFacing = facing !== null ? facing : recipe.angle + Math.PI / 2;

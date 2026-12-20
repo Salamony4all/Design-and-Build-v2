@@ -16,7 +16,7 @@
  */
 import type { Vec2 } from './vector-device';
 
-export type FacingCue = 'table' | 'chair' | 'shape' | 'curve' | 'wall' | 'room';
+export type FacingCue = 'table' | 'chair' | 'shape' | 'curve' | 'wall' | 'room' | 'door-swing';
 
 export interface FacingPiece {
   kind: string;

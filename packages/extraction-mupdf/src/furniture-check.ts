@@ -220,6 +220,9 @@ export function pickCheckCandidates(
 ): CheckCandidate[] {
   const byType = new Map<string, FurniturePiece[]>();
   for (const p of pieces) {
+    // The measured box and hinged leaves already identify the cupboard.
+    // Exclude it before grouping so similar, ambiguous storage can still be checked.
+    if (p.facingBy === 'door-swing') continue;
     const k = p.typeId || p.id;
     const list = byType.get(k);
     if (list) list.push(p);
@@ -573,8 +576,9 @@ export function applyFurnitureCheck(
   const changes: CheckChange[] = [];
   const keptPieces = pieces;
   const usedInk = new Set(pieces.flatMap(p => p.vectorIds));
-  const measuredCornerDesks = new Set(pieces
-    .filter(p => p.kind === 'desk' && p.shape === 'l-shape' && p.customModel && (p.confidence ?? 0) >= 0.93)
+  const measuredPieces = new Set(pieces
+    .filter(p => p.facingBy === 'door-swing' ||
+      (p.kind === 'desk' && p.shape === 'l-shape' && p.customModel && (p.confidence ?? 0) >= 0.93))
     .map(p => p.id));
 
   for (const c of cands) {
@@ -582,7 +586,7 @@ export function applyFurnitureCheck(
     if (!v || v.label === 'unsure') continue;
     if (c.source === 'kept') {
       const was = c.subtype ?? c.kind ?? '';
-      if (c.pieceIds.some(id => measuredCornerDesks.has(id))) continue;
+      if (c.pieceIds.some(id => measuredPieces.has(id))) continue;
       if (v.label === 'not-furniture') {
         if (v.confidence >= (c.layered ? cfg.removeLayered : cfg.remove) && c.confidence < cfg.keepSure) {
           for (const id of c.pieceIds) removed.add(id);

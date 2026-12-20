@@ -237,6 +237,20 @@ describe('furniture check: geometry proposes, the model names', () => {
     }
   });
 
+  it('keeps hinged cupboards out of AI review while allowing similar unconfirmed pieces', () => {
+    const measured = piece({ cx: 0, cy: 0, w: 0.9, d: 0.6, kind: 'storage', subtype: 'wardrobe', facingBy: 'door-swing' });
+    const uncertain = piece({ cx: 300, cy: 0, w: 0.9, d: 0.6, kind: 'storage', subtype: 'wardrobe' });
+    const pieces = [measured, uncertain];
+    groupFurnitureTypes(pieces);
+    const candidates = pickCheckCandidates(pieces);
+    expect(candidates.map(c => c.pieceIds)).toEqual([[uncertain.id]]);
+    const answer = [{ id: 'c1', label: 'dining-table' as const, confidence: 1 }];
+    const result = applyFurnitureCheck(pieces, candidates, answer, M_PER_PT);
+    expect(result.pieces.map(p => p.subtype)).toEqual(['wardrobe', 'dining-table']);
+    const stale = [{ ...candidates[0]!, pieceIds: [measured.id] }];
+    expect(applyFurnitureCheck(pieces, stale, answer, M_PER_PT).changes).toEqual([]);
+  });
+
   it('renames within a kind only on a very sure answer', () => {
     const wardrobes = [0, 1].map((i) => piece({ cx: i * 300, cy: 0, w: 0.9, d: 0.6, kind: 'storage', subtype: 'wardrobe', room: 'bedroom' }));
     groupFurnitureTypes(wardrobes);

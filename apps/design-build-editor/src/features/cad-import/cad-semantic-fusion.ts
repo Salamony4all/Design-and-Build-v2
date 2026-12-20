@@ -111,6 +111,38 @@ export function buildingBoundsFromPureWalls(
   return count >= 4 ? { minX, minY, maxX, maxY } : undefined;
 }
 
+type Point = { x: number; y: number };
+
+// Clip the measured outline against each edge of the oriented CAD rectangle.
+// Coverage of the smaller footprint keeps a fixture inside a larger symbol
+// eligible without treating a grazing edge as a duplicate.
+function footprintCoverage(outline: Point[], box: Point[]): number {
+  const area = (poly: Point[]) => Math.abs(poly.reduce((sum, a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    return sum + a.x * b.y - a.y * b.x;
+  }, 0)) / 2;
+  const smaller = Math.min(area(outline), area(box));
+  if (!(smaller > 0)) return 0;
+  let poly = outline;
+  for (let i = 0; i < box.length && poly.length; i++) {
+    const a = box[i], b = box[(i + 1) % box.length];
+    const side = (p: Point) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    const next: Point[] = [];
+    let prev = poly[poly.length - 1];
+    for (const point of poly) {
+      const u = side(prev), v = side(point);
+      if ((u >= 0) !== (v >= 0)) {
+        const t = u / (u - v);
+        next.push({ x: prev.x + t * (point.x - prev.x), y: prev.y + t * (point.y - prev.y) });
+      }
+      if (v >= 0) next.push(point);
+      prev = point;
+    }
+    poly = next;
+  }
+  return area(poly) / smaller;
+}
+
 /**
  * Fuses native CAD `INSERT` sanitary & furniture blocks into serialized furniture output:
  *  - Upgrades generic/ambiguous overlapping MuPDF detections with authoritative CAD names
@@ -148,64 +180,62 @@ export function fuseCadBlocksIntoFurniture(input: {
     if (t?.typeId) typeIndex.set(String(t.typeId), t);
   }
 
+  // Process measured inserts first. Stable tie breaks keep conflicting labels
+  // and duplicate recovery independent of the DXF entity order.
+  relevant.sort((a, b) => Number(b.hasExtents) - Number(a.hasExtents)
+    || a.cx - b.cx || a.cy - b.cy || a.blockName.localeCompare(b.blockName)
+    || a.subtype.localeCompare(b.subtype) || a.angleRad - b.angleRad);
+  const ids = new Set(pieces.map(p => p.id));
   for (const blk of relevant) {
     const [px, py] = input.toPascal(blk.cx, blk.cy);
-    if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-    if (!isInsideBounds(px, py, input.buildingBounds, 0.45)) continue;
+    const { widthM: w, depthM: d } = blk;
+    if (![px, py, w, d, blk.angleRad].every(Number.isFinite) ||
+        !isInsideBounds(px, py, input.buildingBounds, 0.45) ||
+        w < 0.18 || d < 0.18 || w > 5.8 || d > 5.8) continue;
 
-    // 1. Find nearest existing MuPDF piece within matching footprint tolerance
-    const matchRadius = Math.max(0.45, Math.min(0.95, Math.max(blk.widthM, blk.depthM) * 0.55));
-    let bestIdx = -1;
-    let bestDist = matchRadius;
+    const angle = -blk.angleRad;
+    const box = makeRotatedOutline(px, py, w, d, angle);
+    const radius = Math.max(0.45, Math.min(0.95, Math.max(w, d) * 0.55));
+    let best: { index: number; rank: number; score: number } | undefined;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (!p?.centerM) continue;
-      const d = Math.hypot(p.centerM.x - px, p.centerM.y - py);
-      if (d <= bestDist) {
-        bestDist = d;
-        bestIdx = i;
-      }
+      const distance = Math.hypot(p.centerM.x - px, p.centerM.y - py);
+      if (!(distance <= radius)) continue;
+      const outline = p.outlineM?.length >= 3 ? p.outlineM
+        : p.widthM > 0 && p.depthM > 0
+          ? makeRotatedOutline(p.centerM.x, p.centerM.y, p.widthM, p.depthM, p.angle ?? 0)
+          : undefined;
+      const coverage = outline ? footprintCoverage(outline, box) : 0;
+      if (outline ? coverage < 0.5 : distance > 0.1) continue;
+      const same = p.kind === blk.kind && p.subtype === blk.subtype;
+      const generic = ['fixture', 'unknown', blk.kind].includes(p.kind)
+        && (!p.subtype || ['generic', 'rect', 'unknown', 'fixture'].includes(p.subtype));
+      const protectedPiece = p.aiCheck || p.locked || p.userLocked || p.architecturalLock ||
+        p.classificationLocked || p.facingBy === 'door-swing' || p.customModel || matchedPieceIndices.has(i);
+      const rank = same ? 2 : generic && !protectedPiece && outline && blk.hasExtents ? 1 : 0;
+      const score = coverage - distance / radius;
+      if (!best || rank > best.rank || (rank === best.rank && (score > best.score ||
+          (score === best.score && p.id < pieces[best.index].id)))) best = { index: i, rank, score };
     }
-
-    if (bestIdx >= 0) {
-      const existing = pieces[bestIdx];
-      // Do not override a Vision-AI-verified piece or already-matched piece
-      if (!matchedPieceIndices.has(bestIdx) && !existing.aiCheck) {
-        matchedPieceIndices.add(bestIdx);
-        const isGeneric =
-          !existing.subtype ||
-          existing.kind === 'fixture' ||
-          existing.kind === 'unknown' ||
-          existing.subtype === 'rect' ||
-          existing.subtype === 'generic' ||
-          (blk.category === 'sanitary' && existing.kind !== 'sanitary') ||
-          (blk.kind === 'bed' && existing.kind !== 'bed') ||
-          (blk.kind === 'desk' && existing.kind === 'table');
-        if (isGeneric) {
-          existing.kind = blk.kind;
-          existing.subtype = blk.subtype;
-          existing.family = familyForKind(blk.kind);
-          existing.label = blk.label;
-          existing.cadBlockName = blk.blockName;
-          relabelledCount++;
+    if (best) {
+      const existing = pieces[best.index];
+      if (best.rank === 1) {
+        Object.assign(existing, { kind: blk.kind, subtype: blk.subtype, family: familyForKind(blk.kind),
+          label: blk.label, cadBlockName: blk.blockName });
+        matchedPieceIndices.add(best.index);
+        relabelledCount++;
+      } else if (best.rank === 0) {
+        // Preserve both observations without installing a second object.
+        const conflicts: Array<{ blockName: string; subtype: string }> = existing.cadConflicts ?? [];
+        if (!conflicts.some(c => c.blockName === blk.blockName && c.subtype === blk.subtype)) {
+          existing.cadConflicts = [...conflicts, { ...blk, outlineM: box }];
         }
       }
       continue;
     }
 
-    // 2. Recover genuinely missed CAD block (strict physical size & non-duplicate check)
-    const w = Math.max(0.22, Math.min(5.5, blk.widthM));
-    const d = Math.max(0.22, Math.min(5.5, blk.depthM));
-    if (blk.widthM < 0.18 || blk.depthM < 0.18 || blk.widthM > 5.8 || blk.depthM > 5.8) continue;
-
-    // Dedup against already-recovered blocks too
-    const dedupRadius = Math.max(0.32, Math.min(0.65, Math.min(w, d) * 0.5));
-    const dup = pieces.some((p) => p?.centerM && Math.hypot(p.centerM.x - px, p.centerM.y - py) < dedupRadius);
-    if (dup) continue;
-
-    seq++;
-    // Negate CAD CCW angle because Pascal Z points downward from top-down PDF Y
-    const angle = -blk.angleRad;
+    do { seq++; } while (ids.has(`cad_blk_${seq}`));
     const typeId = `cadblk_${blk.subtype}_${Math.round(w * 10)}x${Math.round(d * 10)}`;
     const family = familyForKind(blk.kind);
     const heightM = DEFAULT_HEIGHT_BY_KIND[blk.kind] ?? 0.8;
@@ -231,7 +261,7 @@ export function fuseCadBlocksIntoFurniture(input: {
       label: blk.label,
       cadBlockName: blk.blockName,
       centerM: { x: Math.round(px * 1000) / 1000, y: Math.round(py * 1000) / 1000 },
-      outlineM: makeRotatedOutline(px, py, w, d, angle),
+      outlineM: box,
     };
     pieces.push(newPiece);
     recoveredCount++;

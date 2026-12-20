@@ -1023,11 +1023,14 @@ export function detectFurniture(
     }
   }
 
-  // 1b. Broad reading when the drawing keeps no furniture layers (or mode === 'broad').
+  // A few isolated marks on a furniture layer need not describe the whole
+  // sheet. Keep their explicit interpretation and read only the other pens.
+  const sparseLayers = mode === 'auto' && strokes.length > 0 && strokes.length <= 8 && input.broad !== 'rules'
+    && input.vectors.some(v => !v.sourceRootId && (!v.layer || v.layer === '0'));
   let scene: ResidualScene | null = null;
   let readable = true;
   const overhead: Stroke[] = [];
-  if (mode === 'broad' || (mode !== 'layered' && strokes.length === 0)) {
+  if (sparseLayers || mode === 'broad' || (mode !== 'layered' && strokes.length === 0)) {
     if (input.broad === 'rules') {
       const broadVectors = collectBroadCandidateVectors({
         vectors: input.vectors,
@@ -1066,7 +1069,7 @@ export function detectFurniture(
           walls: input.walls,
           claimedVectorIds: claimedRoots,
           doors: input.doors,
-          skipLayer: (layer) => NOT_FURNITURE_LAYER_RE.test(layer),
+          skipLayer: (layer) => NOT_FURNITURE_LAYER_RE.test(layer) || (sparseLayers && isFurnitureLayer(layer)),
         },
         { ...RESIDUAL_DEFAULTS, maxPieceM: cfg.maxPieceM },
       );
@@ -1657,6 +1660,9 @@ export function detectFurniture(
           p.widthM = Math.round(f.widthM * 1000) / 1000;
           p.depthM = Math.round(f.depthM * 1000) / 1000;
           p.angle = f.angle;
+          // The hinge line gives the actual front, even beside a return wall.
+          p.facing = Math.atan2(-f.cupboard.inward.y, -f.cupboard.inward.x);
+          p.facingBy = 'door-swing';
           p.areaM2 = Math.round(f.widthM * f.depthM * 1000) / 1000;
           settled.add(f.index);
           cupboardsFixed++;
@@ -2192,7 +2198,7 @@ export function detectFurniture(
   );
   out.forEach((p, i) => {
     const f = facings[i];
-    if (f && p.facingBy !== 'chair') {
+    if (f && p.facingBy !== 'chair' && p.facingBy !== 'door-swing') {
       p.facing = Math.round(f.angle * 1000) / 1000;
       p.facingBy = f.by;
     }

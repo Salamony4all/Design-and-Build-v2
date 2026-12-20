@@ -477,3 +477,64 @@ describe('Native AutoCAD DWG & DXF Upload Pipeline', () => {
     expect(colFused.columns[1]).toMatchObject({ footprintType: 'RECTANGULAR', widthM: 0.45, depthM: 0.45 });
   });
 });
+
+describe('CAD furniture footprint matching', () => {
+  const wardrobe = {
+    id: 'cab', kind: 'storage', subtype: 'wardrobe', centerM: { x: 2, y: 2 },
+    widthM: 0.894, depthM: 0.6, facing: Math.PI / 2, facingBy: 'door-swing',
+  };
+  const bed: CadSemanticBlock = {
+    cx: 2, cy: 2.86, widthM: 2, depthM: 0.9, angleRad: 0, hasExtents: true,
+    blockName: 'BED_SINGLE', layer: 'A-FURN', category: 'furniture', kind: 'bed',
+    subtype: 'single-bed', label: 'Single bed',
+  };
+  const fuse = (pieces: object[], cadBlocks: CadSemanticBlock[]) => fuseCadBlocksIntoFurniture({
+    pieces, cadBlocks, types: [], layers: [], toPascal: (x, y) => [x, y],
+    buildingBounds: { minX: 0, minY: 0, maxX: 10, maxY: 8 },
+  });
+
+  it.each([false, true])('recovers a separate bed once, reversed=%s', reverse => {
+    const inserts = [bed, bed, { ...bed, cy: 2.87 }];
+    const result = fuse([wardrobe], reverse ? inserts.reverse() : inserts);
+    expect(result.stats).toEqual({ relabelledCount: 0, recoveredCount: 1 });
+    expect(result.pieces).toHaveLength(2);
+    expect(result.pieces[0]).toEqual(wardrobe);
+    expect(result.pieces[1]).toMatchObject({ subtype: 'single-bed', centerM: { x: 2, y: 2.86 } });
+  });
+
+  it('separates rotated footprints whose axis-aligned bounds overlap', () => {
+    const offset = 0.86 / Math.sqrt(2);
+    const result = fuse([{ ...wardrobe, angle: -Math.PI / 4 }],
+      [{ ...bed, angleRad: Math.PI / 4, cx: 2 + offset, cy: 2 + offset }]);
+    expect(result.pieces).toHaveLength(2);
+    expect(result.pieces[1].angle).toBeCloseTo(-Math.PI / 4);
+  });
+
+  it('retains distinct narrow inserts inside the old duplicate radius', () => {
+    const narrow = { ...bed, kind: 'storage', subtype: 'cabinet', blockName: 'CAB',
+      widthM: 0.22, depthM: 0.6 };
+    const result = fuse([], [narrow, { ...narrow, cx: 2.26 }]);
+    expect(result.pieces).toHaveLength(2);
+    expect(result.stats.recoveredCount).toBe(2);
+  });
+
+  it('keeps a competing label and footprint for review without double placement', () => {
+    const conflict = { ...bed, cy: 2 };
+    const result = fuse([wardrobe], [conflict, conflict]);
+    expect(result.pieces).toHaveLength(1);
+    expect(result.pieces[0]).toMatchObject({ ...wardrobe, cadConflicts: [{ blockName: 'BED_SINGLE' }] });
+    expect(result.pieces[0].cadConflicts[0].outlineM).toHaveLength(4);
+  });
+
+  it.each([false, true])('prefers a compatible fixture and respects locks, reversed=%s', reverse => {
+    const generic = { id: 'free', kind: 'fixture', subtype: 'generic', widthM: 2, depthM: 0.9, centerM: { x: 2, y: 2.1 } };
+    const locked = { ...generic, id: 'manual', userLocked: true, centerM: wardrobe.centerM };
+    const pieces = [locked, generic, wardrobe];
+    const result = fuse(reverse ? pieces.reverse() : pieces, [{ ...bed, cy: 2 }]);
+    expect(result.pieces.find(p => p.id === 'free').kind).toBe('bed');
+    expect(result.pieces.find(p => p.id === 'manual')).toEqual(locked);
+    const protectedResult = fuse([locked], [{ ...bed, cy: 2 }]);
+    expect(protectedResult.pieces).toHaveLength(1);
+    expect(protectedResult.pieces[0]).toMatchObject(locked);
+  });
+});

@@ -649,7 +649,7 @@ it('measures an already installed workstation once and protects a later opening 
   }
 });
 
-it('fits a low return to a locked CAD desk and preserves the six corners when switched to flush', async () => {
+function stubGlbFileReader() {
   // GLTFExporter uses FileReader in its binary export path, including in Node.
   vi.stubGlobal('FileReader', class {
     result?: ArrayBuffer;
@@ -659,6 +659,44 @@ it('fits a low return to a locked CAD desk and preserves the six corners when sw
       this.onloadend?.();
     }
   });
+}
+
+it('fits a hinged wardrobe to its measured bay with both doors on the room side', async () => {
+  stubGlbFileReader();
+  const wardrobe: PlanFurniturePiece = {
+    id: 'hinged', typeId: 'storage', family: 'furniture', layer: '__broad__', kind: 'storage',
+    subtype: 'wardrobe', customModel: true, shape: 'rect', widthM: 0.894, depthM: 0.6, heightM: 2.1,
+    areaM2: 0.536, angle: 0, centerM: { x: 2, y: 3 }, facing: -Math.PI / 2, facingBy: 'door-swing',
+    outlineM: [{x:1.553,y:2.7}, {x:2.447,y:2.7}, {x:2.447,y:3.3}, {x:1.553,y:3.3}],
+  };
+  try {
+    mockState.nodes.officeLevel = { type: 'level' };
+    expect(await installPlanFurniture({ pieces: [wardrobe] })).toEqual({ installed: 1 });
+    const node = planFurnitureNodes().get(wardrobe.id)!.node;
+    expect(node.metadata).toMatchObject({ geometrySpec: { subtype: 'wardrobe' }, facingBy: 'door-swing' });
+    const src = (node.asset as { src: string }).src;
+    const { scene } = await new GLTFLoader().parseAsync(await (await fetch(src)).arrayBuffer(), '');
+    const bounds = new THREE.Box3().setFromObject(scene);
+    expect(bounds.max.x - bounds.min.x).toBeCloseTo(0.894, 2);
+    expect(bounds.max.z).toBeCloseTo(0.3, 2);
+    const leaves: THREE.Box3[] = [];
+    scene.traverse(child => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const box = new THREE.Box3().setFromObject(child);
+      if (box.max.y - box.min.y > 1.8 && box.max.z - box.min.z < 0.04) leaves.push(box);
+    });
+    expect(leaves).toHaveLength(2);
+    for (const leaf of leaves) expect(leaf.min.z).toBeLessThan(-0.3);
+  } finally {
+    removePlanFurniture();
+    delete mockState.nodes.officeLevel;
+    disposePlanFurnitureAssets();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('fits a low return to a locked CAD desk and preserves the six corners when switched to flush', async () => {
+  stubGlbFileReader();
   const desk: PlanFurniturePiece = {
     id: 'office-desk', typeId: 'corner', family: 'furniture', layer: 'TABLE', kind: 'desk',
     subtype: 'desk', customModel: true, shape: 'l-shape', widthM: 1.8, depthM: 1.63, heightM: 0.75,
@@ -723,14 +761,7 @@ it('fits a low return to a locked CAD desk and preserves the six corners when sw
 });
 
 it('upgrades legacy L-desks and restores only missing desks supporting installed equipment', async () => {
-  vi.stubGlobal('FileReader', class {
-    result?: ArrayBuffer;
-    onloadend?: () => void;
-    async readAsArrayBuffer(blob: Blob) {
-      this.result = await blob.arrayBuffer();
-      this.onloadend?.();
-    }
-  });
+  stubGlbFileReader();
   const original = { ...mockState.nodes };
   const desk: PlanFurniturePiece = {
     id:'missing', typeId:'desk', layer:'TABLE', family:'furniture', kind:'desk', subtype:'workstation',

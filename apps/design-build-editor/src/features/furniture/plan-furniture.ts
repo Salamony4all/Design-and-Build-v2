@@ -82,8 +82,9 @@ export interface PlanFurniturePiece {
    * desk, the foot of a bed. Absent where the drawing does not tell.
    */
   facing?: number;
-  /** What told the front: 'table', 'chair', 'shape', 'curve', 'wall' or 'room'. */
+  /** Source of the front direction, including measured cupboard door swings. */
   facingBy?: string;
+  cadConflicts?: {blockName:string; subtype:string}[];
   /** Pascal plan metres: x, and y = Pascal z. */
   centerM: { x: number; y: number };
   outlineM: { x: number; y: number }[];
@@ -883,8 +884,10 @@ export async function installPlanFurniture(f: PlanFurniture, opts: { kinds?: Set
       }
 
       // 2. Curated commercial GLB catalog (P1 office, P2 hotel, P3 kitchen, P4 custom/statement)
+      // Keep hinged wardrobes on the measured footprint. The sliding-door
+      // catalog model has a minimum width that can exceed a single bed bay.
       const allowGlbWhileLocked =
-        (p.subtype === 'wardrobe' && p.shape !== 'curved' && !p.subParts?.length) ||
+        (p.subtype === 'wardrobe' && p.facingBy !== 'door-swing' && p.shape !== 'curved' && !p.subParts?.length) ||
         (p.subtype === 'banquette' && p.shape === 'l-shape');
       const commercialMatch = !archLocked || allowGlbWhileLocked ? resolveCommercialGlbAsset(p) : null;
       // 3. Built-in Pascal fallback (sanitary fixtures & fridges)
