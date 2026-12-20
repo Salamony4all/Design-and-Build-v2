@@ -2179,8 +2179,10 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
       addFile('Drawings/Cutting_List_&_Nesting.xlsx', cutListBlob);
     }
 
-    // Bundle ISO 10303-21 STEP AP214 CNC solid files + 3-axis CNC Relief Heightmap PNGs for every compiled Sculta assembly
+    // Bundle ISO 10303-21 STEP AP214 CNC solid files, native 3-view SVG blueprints,
+    // and 3-axis CNC Relief Heightmap PNGs for every compiled Sculta assembly
     let stepIdx = 0;
+    let svgIdx = 0;
     let reliefIdx = 0;
     for (const [nodeId, rawNode] of Object.entries(snap.safeNodes)) {
       const node = rawNode as Record<string, unknown> | undefined;
@@ -2193,6 +2195,13 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
         addFile(
           `Drawings/CNC/${String(stepIdx).padStart(2, '0')}_${asmSlug}.step`,
           dataUrlToBlob(`data:application/step;base64,${sculta.stepBase64}`),
+        );
+      }
+      if (sculta?.blueprintSvg) {
+        svgIdx++;
+        addFile(
+          `Drawings/CNC/${String(svgIdx).padStart(2, '0')}_${asmSlug}_Blueprint.svg`,
+          new Blob([sculta.blueprintSvg], { type: 'image/svg+xml' }),
         );
       }
       if (sculta?.cncHeightmapPngBase64) {

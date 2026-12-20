@@ -7,11 +7,13 @@ import { isPilotCommercialExcluded } from '../window-pilot/install-pilot-windows
 import type { PlanFurniture } from '../furniture/plan-furniture';
 import {
   analyzeEnclosedFloorGeometry,
+  buildStructureAddonBoqRows,
   type DetectedRoom,
   type EnclosedColumnInput,
   type EnclosedDoorInput,
   type EnclosedItemInput,
   type EnclosedWallInput,
+  type StructureAddonBoqRow,
 } from 'design-build-export-services';
 
 export interface GeometricTakeoff {
@@ -74,6 +76,8 @@ export interface GeometricTakeoff {
     depthM: number;
     isJoinery: boolean;
   }[];
+  /** Deterministic Division 2 BOQ rows for saved Sculta Structure Add-ons (Canopy / Shell). */
+  structureAddonBoq?: StructureAddonBoqRow[];
 }
 
 export interface StandaloneBoqRow {
@@ -465,6 +469,7 @@ export function computeSceneGeometricTakeoff(
 
   const furnitureGroups = [...groups.values()].sort((a, b) => b.count - a.count);
   const furnitureTotalCount = furnitureGroups.reduce((s, g) => s + g.count, 0);
+  const structureAddonBoq = buildStructureAddonBoqRows(rawNodes);
 
   return {
     netFloorAreaM2: r2(netFloorAreaM2),
@@ -513,6 +518,7 @@ export function computeSceneGeometricTakeoff(
       urinal: urinalCount,
     },
     furnitureGroups,
+    ...(structureAddonBoq.length ? { structureAddonBoq } : {}),
   };
 }
 
@@ -859,6 +865,30 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
       leadTimeDays: division === 'joinery' ? 21 : 14,
       finishes: FINISHES[spec.finish].map((f) => ({ ...f })),
       tagKeys: [...c.typeIds].map((id) => `type:${id}`),
+    });
+  }
+
+  // Append deterministic Division 2 rows for saved Structure Add-ons (Canopy & Shell)
+  // without altering or duplicating their host wall or host furniture items.
+  for (const sRow of takeoff.structureAddonBoq ?? []) {
+    rows.push({
+      id: sRow.id,
+      sn: '',
+      code: sRow.code,
+      division: 'joinery',
+      category: sRow.category,
+      brand: sRow.brand,
+      model: sRow.model,
+      description: sRow.description,
+      qty: sRow.qty,
+      unit: sRow.unit,
+      rate: sRow.rate,
+      amount: sRow.amount,
+      basis: sRow.basis,
+      dimensionsMm: sRow.dimensionsMm,
+      leadTimeDays: sRow.leadTimeDays,
+      finishes: sRow.finishes.map((f) => ({ ...f })),
+      tagKeys: [...sRow.tagKeys],
     });
   }
 

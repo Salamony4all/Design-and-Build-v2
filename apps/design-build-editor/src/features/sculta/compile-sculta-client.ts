@@ -220,6 +220,10 @@ function buildAssemblyMetadata(
     ...(typeof compiled.aiSynthesized === 'boolean' ? { aiSynthesized: compiled.aiSynthesized } : {}),
     ...(compiled.aiNote ? { aiNote: compiled.aiNote } : {}),
     ...(compiled.stepBase64 ? { stepBase64: compiled.stepBase64 } : {}),
+    ...(compiled.svg ? { blueprintSvg: compiled.svg } : {}),
+    ...(typeof compiled.lintClean === 'boolean' ? { lintClean: compiled.lintClean } : {}),
+    ...(compiled.lintFindings?.length ? { lintFindings: compiled.lintFindings } : {}),
+    ...(compiled.booleanApproximate ? { booleanApproximate: true } : {}),
   };
   return sanitizeJsonMetadata(raw);
 }
@@ -536,6 +540,7 @@ async function compileStructure(
   preview: boolean,
   preferred = 12,
   signal?: AbortSignal,
+  category: 'wall-addon' | 'joinery' = 'joinery',
 ): Promise<ScultaCompiledAssemblyResult & { trimSegments: number }> {
   if (design.kind !== 'canopy' && design.kind !== 'shell') throw new Error('Unknown structure type.');
   // Change only the edge tessellation if a shell hits a CAD tolerance issue.
@@ -554,9 +559,11 @@ async function compileStructure(
       body: JSON.stringify({
         assemblyId,
         script,
+        category,
         name: design.kind === 'shell' ? 'Sculpted shell' : 'Slatted canopy',
         includeStep: !preview,
         includePng: !preview,
+        includeSvg: !preview,
       }),
     });
     const result = await response.json().catch(() => null);
@@ -614,7 +621,7 @@ async function writeStructure(opts: StructureSave) {
   if (opts.isCurrent && !opts.isCurrent()) return null;
   const initialWallRevision = wall ? JSON.stringify(extractHostWallContext(hostId, nodes, wallSide)) : '';
   const preferred = (existing?.metadata as { structureSegments?: number } | undefined)?.structureSegments;
-  const compiled = await compileStructure(design, nodeId, false, preferred, opts.signal);
+  const compiled = await compileStructure(design, nodeId, false, preferred, opts.signal, wall ? 'wall-addon' : 'joinery');
   const latest = getScene().nodes;
   if (opts.isCurrent && !opts.isCurrent()) return null;
   const latestWall = wall ? extractHostWallContext(hostId, latest, wallSide) : null;
@@ -654,7 +661,7 @@ async function writeStructure(opts: StructureSave) {
       customModel: true,
       structureSegments: compiled.trimSegments,
       structureAddon: { hostId, mount, design: { kind: design.kind, params: compiled.params } },
-      scultaAssembly: buildAssemblyMetadata(compiled),
+      scultaAssembly: buildAssemblyMetadata(compiled, latestWall?.context ?? null),
     },
   };
   if (existing) scene.updateNode(nodeId, patch);

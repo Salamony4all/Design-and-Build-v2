@@ -133,6 +133,29 @@ export interface AssemblyProjectedViews {
   anchors?: ProjectedPartAnchor2D[];
 }
 
+export interface ScultaLintFinding {
+  severity: 'warn' | 'info';
+  code: string;
+  part: string;
+  message: string;
+}
+
+export interface StructureAddonMountMeta {
+  face: 'front' | 'back' | 'top' | 'surround';
+  offsetXmm: number;
+  offsetYmm: number;
+  offsetZmm: number;
+}
+
+export interface StructureAddonMetadata {
+  hostId: string;
+  design: {
+    kind: 'canopy' | 'shell';
+    params: Record<string, number>;
+  };
+  mount: StructureAddonMountMeta;
+}
+
 export interface FabricationAssemblyManifest {
   assemblyId: string;
   nodeId?: string;
@@ -147,6 +170,12 @@ export interface FabricationAssemblyManifest {
   contacts: FabricationContact[];
   clashCount: number;
   warnings: string[];
+  /** True when Sculta Layer-A geometric lint reported zero findings/clashes. */
+  lintClean?: boolean;
+  /** Structured Layer-A craftsmanship/contact findings from the Sculta worker. */
+  lintFindings?: ScultaLintFinding[];
+  /** True when a Sculta boolean fell back to approximate mesh evaluation. */
+  booleanApproximate?: boolean;
   /** True when compiled by Sculta with WT=ok, NM=0 and 0 unpermitted clashes. */
   verified: boolean;
   /** Origin tier: 'sculta' (exact B-Rep), 'parametric-ts' (built-in exact boxes), 'schematic' (Tier-2 estimate). */
@@ -207,6 +236,14 @@ export interface ScultaAssemblyMetadata {
   /** Short human-readable summary of how the model was synthesized or adapted. */
   aiNote?: string;
   stepBase64?: string;
+  /** Optional 3-view orthographic SVG blueprint generated natively by Sculta (`includeSvg: true`). */
+  blueprintSvg?: string;
+  /** True when Sculta Layer-A geometric lint reported zero issues. */
+  lintClean?: boolean;
+  /** Structured Layer-A lint findings forwarded from the Sculta worker. */
+  lintFindings?: ScultaLintFinding[];
+  /** True when Sculta reported an approximate boolean fallback during compilation. */
+  booleanApproximate?: boolean;
 }
 
 export interface WorkshopStandards {

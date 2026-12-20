@@ -14,6 +14,12 @@ import {
   buildProjectCuttingList,
   extractSchematicManifestFromItem,
 } from './cutting-list';
+import {
+  buildStructureAddonBoqRows,
+  buildStructureAddonProjectedViews,
+  buildStructureAddonSpecLines,
+  extractStructureAddonMetadata,
+} from './structure-addon-export';
 import { analyzeEnclosedFloorGeometry, type DetectedRoom } from './enclosed-area';
 import { buildProjectedViewsFromParts } from './hlr-projection';
 import type {
@@ -22,6 +28,7 @@ import type {
   FabricationAssemblyManifest,
   FabricationEdgeBanding,
   ScultaAssemblyMetadata,
+  StructureAddonMetadata,
   WorkshopStandards,
 } from './fabrication-types';
 import type {
@@ -191,6 +198,7 @@ interface ParsedItem {
   code?: string;
   finishes?: { role: string; code: string; name: string; hex: string }[];
   scultaAssembly?: ScultaAssemblyMetadata;
+  structureAddon?: StructureAddonMetadata;
 }
 
 interface SceneGeometry {
@@ -439,6 +447,14 @@ function parseSceneGeometry(
   archFeatures?: ArchitecturalFeatureSnapshot,
 ): SceneGeometry {
   const list = Object.values(rawNodes ?? {}).filter((n): n is AnyNode => Boolean(n && typeof n === 'object'));
+  const nodeById = new Map<string, AnyNode>();
+  for (const [key, raw] of Object.entries(rawNodes ?? {})) {
+    if (raw && typeof raw === 'object') {
+      const rec = raw as AnyNode;
+      nodeById.set(key, rec);
+      if (typeof rec.id === 'string' && rec.id) nodeById.set(rec.id, rec);
+    }
+  }
   const wallById = new Map<string, ParsedWall>();
   const walls: ParsedWall[] = [];
   const doors: ParsedDoor[] = [];
@@ -702,10 +718,13 @@ function parseSceneGeometry(
         meta.scultaAssembly && typeof meta.scultaAssembly === 'object'
           ? (meta.scultaAssembly as ScultaAssemblyMetadata)
           : undefined;
+      const structureAddon = extractStructureAddonMetadata(n);
       const hasSemantic =
         Boolean(scultaAssembly) ||
+        Boolean(structureAddon) ||
         meta.source === 'plan-furniture' ||
         meta.source === 'sculta-custom' ||
+        meta.source === 'sculta-parametric' ||
         meta.architecturalRole !== undefined ||
         typeof n.category === 'string' ||
         Array.isArray(meta.sizeM) ||
@@ -725,17 +744,20 @@ function parseSceneGeometry(
           ? [n.size[0], (n.size as unknown[])[2] ?? (n.size as unknown[])[1]]
           : scultaAssembly?.manifest?.overallMm
             ? [scultaAssembly.manifest.overallMm[0] / MM, scultaAssembly.manifest.overallMm[1] / MM]
-            : [0.6, 0.6];
+            : structureAddon
+              ? [num(structureAddon.design.params.W, 2400) / MM, num(structureAddon.design.params.D, 1400) / MM]
+              : [0.6, 0.6];
       let wMm = Math.max(40, num(sizeArr[0], 0.6) * MM * sx);
       let dMm = Math.max(40, num(sizeArr[1], 0.6) * MM * sz);
       const dims = Array.isArray(assetObj?.dimensions) ? (assetObj!.dimensions as unknown[]) : null;
-      const kind = String(meta.kind ?? n.category ?? (scultaAssembly ? 'joinery' : 'furniture'));
+      const kind = String(meta.kind ?? n.category ?? (scultaAssembly || structureAddon ? 'joinery' : 'furniture'));
       let hMm =
         (scultaAssembly?.manifest?.overallMm?.[2] ? scultaAssembly.manifest.overallMm[2] * sy : undefined) ??
+        (structureAddon ? num(structureAddon.design.params.H, 2400) * sy : undefined) ??
         DEFAULT_HEIGHT_BY_KIND[kind] ??
         (Array.isArray(n.size) && num((n.size as unknown[])[1]) > 0.05 ? num((n.size as unknown[])[1]) * MM * sy : 850);
 
-      if (Array.isArray(dims) && num(dims[0]) > 0 && num(dims[2]) > 0) {
+      if (!structureAddon && Array.isArray(dims) && num(dims[0]) > 0 && num(dims[2]) > 0) {
         const dx = num(dims[0]) * MM * sx;
         const dy = num(dims[1]) * MM * sy;
         const dz = num(dims[2]) * MM * sz;
@@ -745,7 +767,37 @@ function parseSceneGeometry(
         if (dy > 50 && dy < 6000) hMm = dy;
       }
 
-      const rotY = Array.isArray(n.rotation) ? num(n.rotation[1]) : num(n.rotation);
+      // Resolve parent-item local transforms (position + yaw) into level space so
+      // item-mounted Structure Add-ons render at their true host-relative coordinates.
+      let worldX = num(pos[0]);
+      let worldY = num(pos[1]);
+      let worldZ = num(pos[2]);
+      let worldYaw = Array.isArray(n.rotation) ? num(n.rotation[1]) : num(n.rotation);
+      let parentCursor = typeof n.parentId === 'string' ? n.parentId : undefined;
+      const visitedParents = new Set<string>();
+      while (parentCursor && !visitedParents.has(parentCursor)) {
+        visitedParents.add(parentCursor);
+        const parentNode = nodeById.get(parentCursor);
+        if (!parentNode || parentNode.type !== 'item') break;
+        const pPos = Array.isArray(parentNode.position) ? (parentNode.position as unknown[]) : [0, 0, 0];
+        const pYaw = Array.isArray(parentNode.rotation) ? num(parentNode.rotation[1]) : num(parentNode.rotation);
+        const c = Math.cos(pYaw);
+        const s = Math.sin(pYaw);
+        const nx = num(pPos[0]) + c * worldX + s * worldZ;
+        const nz = num(pPos[2]) - s * worldX + c * worldZ;
+        worldX = nx;
+        worldY += num(pPos[1]);
+        worldZ = nz;
+        worldYaw += pYaw;
+        parentCursor = typeof parentNode.parentId === 'string' ? parentNode.parentId : undefined;
+      }
+
+      // Structure Add-on GLBs project forward from their back-plane pivot Z=0 to +D,
+      // so shift the bounding-box center forward by D/2 along the resolved yaw axis.
+      const centerWorldX = worldX + (structureAddon ? (Math.sin(worldYaw) * (dMm / MM)) / 2 : 0);
+      const centerWorldZ = worldZ + (structureAddon ? (Math.cos(worldYaw) * (dMm / MM)) / 2 : 0);
+
+      const rotY = worldYaw;
       const spec = meta.geometrySpec && typeof meta.geometrySpec === 'object' ? (meta.geometrySpec as AnyNode) : null;
       let outlineMm: Point2D[] | undefined;
       let subParts: ParsedSubPart[] | undefined;
@@ -763,7 +815,7 @@ function parseSceneGeometry(
               const dx = (num(p?.x) - scx) * MM * sx;
               const dy = (num(p?.y) - scy) * MM * sz;
               const rot = rotatePt(dx, -dy, rotY);
-              return { x: cadX(num(pos[0])) + rot.x, y: cadY(num(pos[2])) + rot.y };
+              return { x: cadX(centerWorldX) + rot.x, y: cadY(centerWorldZ) + rot.y };
             })
             .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 
@@ -796,10 +848,10 @@ function parseSceneGeometry(
       // Include asset.offset[1] so wall-mounted TVs/mirrors/art, chandeliers, and stacked printers
       // sit at their true elevation above FFL on elevations, sections, and tiled-bay merges!
       const assetOffset = Array.isArray(assetObj?.offset) ? (assetObj!.offset as unknown[]) : null;
-      const subtype = String(meta.subtype ?? '');
+      const subtype = String(meta.subtype ?? structureAddon?.design.kind ?? '');
       const bakedMountY =
-        subtype === 'wall-art' && num(pos[1], 0) === 0 && num(assetOffset?.[1], 0) === 0 && Boolean(spec) ? 0.92 : 0;
-      const elevationMm = Math.max(0, (num(pos[1], 0) + num(assetOffset?.[1], 0) + bakedMountY) * MM);
+        subtype === 'wall-art' && worldY === 0 && num(assetOffset?.[1], 0) === 0 && Boolean(spec) ? 0.92 : 0;
+      const elevationMm = Math.max(0, (worldY + num(assetOffset?.[1], 0) + bakedMountY) * MM);
 
       const attachTo =
         typeof assetObj?.attachTo === 'string'
@@ -812,12 +864,14 @@ function parseSceneGeometry(
           ? n.wallId
           : typeof meta.wallId === 'string'
             ? meta.wallId
-            : scultaAssembly?.hostWallContext?.wallId;
+            : scultaAssembly?.hostWallContext?.wallId ??
+              (structureAddon && wallById.has(structureAddon.hostId) ? structureAddon.hostId : undefined);
       const wallT = typeof n.wallT === 'number' ? n.wallT : undefined;
       const side = typeof n.side === 'string' ? n.side : scultaAssembly?.hostWallContext?.side;
 
       const isNonJoineryEquipment =
         !scultaAssembly &&
+        !structureAddon &&
         (kind === 'screen' ||
           kind === 'equipment' ||
           kind === 'appliance' ||
@@ -832,9 +886,10 @@ function parseSceneGeometry(
       const isJoinery =
         !isNonJoineryEquipment &&
         (Boolean(scultaAssembly) ||
+          Boolean(structureAddon) ||
           kind === 'joinery' ||
           meta.customModel === true ||
-          /credenza|counter|reception|millwork|kitchen|vanity|cabinet|banquette|booth|wardrobe|canopy|island|kiosk|slat-screen|feature-column/i.test(
+          /credenza|counter|reception|millwork|kitchen|vanity|cabinet|banquette|booth|wardrobe|canopy|shell|island|kiosk|slat-screen|feature-column/i.test(
             `${kind} ${subtype} ${String(n.name ?? '')}`,
           ));
 
@@ -850,8 +905,8 @@ function parseSceneGeometry(
         kind,
         subtype,
         label: String(scultaAssembly?.manifest?.name ?? product?.model ?? n.name ?? (subtype || kind)),
-        cx: cadX(num(pos[0])),
-        cy: cadY(num(pos[2])),
+        cx: cadX(centerWorldX),
+        cy: cadY(centerWorldZ),
         wMm,
         dMm,
         hMm,
@@ -870,6 +925,7 @@ function parseSceneGeometry(
         ...(side ? { side } : {}),
         ...(Array.isArray(product?.finishes) ? { finishes: product.finishes as ParsedItem['finishes'] } : {}),
         ...(scultaAssembly ? { scultaAssembly } : {}),
+        ...(structureAddon ? { structureAddon } : {}),
       };
 
       const parentPieceId = typeof meta.parentPieceId === 'string' ? meta.parentPieceId : '';
@@ -1203,10 +1259,15 @@ function emitDetailedFurniturePlanInterior(it: ParsedItem): CadEntity[] {
   const out: CadEntity[] = [];
   const detLayer = it.isJoinery ? 'A-MILL-DETL' : 'A-FURN';
 
-  // Tier 1: Project exact Sculta 2D HLR plan lines when available
-  const scultaPlan = it.scultaAssembly?.manifest?.projectedViews?.plan;
+  // Tier 1: Project exact Sculta 2D HLR plan lines (or deterministic Structure Add-on paths) when available
+  const scultaPlan =
+    it.scultaAssembly?.manifest?.projectedViews?.plan?.length
+      ? it.scultaAssembly.manifest.projectedViews.plan
+      : it.structureAddon
+        ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly?.manifest).plan
+        : undefined;
   if (scultaPlan && scultaPlan.length > 0) {
-    const [ow, od] = it.scultaAssembly!.manifest.overallMm;
+    const [ow, od] = it.scultaAssembly?.manifest?.overallMm ?? [it.wMm, it.dMm];
     const hw = ow * 0.5;
     const hd = od * 0.5;
     for (const e of scultaPlan) {
@@ -1574,10 +1635,15 @@ function emitItemElevationDetails(
   const h = z1 - z0;
   if (span < 80 || h < 80) return out;
 
-  // Tier 1: Project Sculta HLR front edges scaled into [u0..u1, z0..z1]
-  const scultaFront = it.scultaAssembly?.manifest?.projectedViews?.front;
+  // Tier 1: Project Sculta HLR front edges (or deterministic Structure Add-on paths) scaled into [u0..u1, z0..z1]
+  const scultaFront =
+    it.scultaAssembly?.manifest?.projectedViews?.front?.length
+      ? it.scultaAssembly.manifest.projectedViews.front
+      : it.structureAddon
+        ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly?.manifest).front
+        : undefined;
   if (scultaFront && scultaFront.length > 0 && !hidden) {
-    const [ow, , oh] = it.scultaAssembly!.manifest.overallMm;
+    const [ow, , oh] = it.scultaAssembly?.manifest?.overallMm ?? [it.wMm, it.dMm, it.hMm];
     const sx = ow > 1 ? span / ow : 1;
     const sz = oh > 1 ? h / oh : 1;
     for (const e of scultaFront) {
@@ -2086,21 +2152,44 @@ function buildInteriorWallElevations(scene: SceneGeometry): { title: string; ent
           vAlign: 'middle',
         },
       );
-      // Part balloon tags (P01..P10) directly on IE-10x elevation for Sculta gypsum / wall addons
-      const pv = addon.scultaAssembly?.manifest?.projectedViews;
+      // Part balloon tags (P01..P10) directly on IE-10x elevation with collision spacing
+      const pv =
+        addon.scultaAssembly?.manifest?.projectedViews ??
+        (addon.structureAddon ? buildStructureAddonProjectedViews(addon.structureAddon, addon.scultaAssembly?.manifest) : undefined);
       const [ow, od, oh] = addon.scultaAssembly?.manifest?.overallMm ?? [aW, addon.dMm, aH];
       if (pv?.anchors?.length) {
         const sx = ow > 1 ? (au1 - au0) / ow : 1;
         const sz = oh > 1 ? (az1 - az0) / oh : 1;
+        const placedBalloons: Point2D[] = [];
         for (const anc of pv.anchors.slice(0, 10)) {
           if (!anc.front) continue;
           const px = au0 + anc.front.x * sx;
-          const py = az0 + anc.front.y * sz;
+          let py = az0 + anc.front.y * sz;
           if (px < au0 - 20 || px > au1 + 20 || py < az0 - 20 || py > az1 + 20) continue;
+          let tries = 0;
+          while (tries < 4 && placedBalloons.some((p) => Math.hypot(p.x - px, p.y - py) < 160)) {
+            py = Math.min(az1 - 80, py + 170);
+            tries++;
+          }
+          placedBalloons.push({ x: px, y: py });
           out.push(
             { kind: 'circle', layer: 'A-MILL-PART', center: { x: px, y: py }, radius: 70 },
             { kind: 'text', layer: 'A-MILL-PART', position: { x: px, y: py }, height: 55, text: anc.partTag, hAlign: 'center', vAlign: 'middle' },
           );
+        }
+      }
+      if (addon.structureAddon) {
+        const specLines = buildStructureAddonSpecLines(addon.structureAddon, addon.scultaAssembly?.manifest);
+        if (specLines[1]) {
+          out.push({
+            kind: 'text',
+            layer: 'A-ANNO-TAGS',
+            position: { x: (au0 + au1) / 2, y: az1 + 290 },
+            height: 78,
+            text: specLines[1],
+            hAlign: 'center',
+            vAlign: 'middle',
+          });
         }
       }
 
@@ -2476,13 +2565,25 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
   const entries: JoinerySheetEntry[] = uniqueItems
     .map((it) => {
       if (it.scultaAssembly?.manifest) {
+        const rawViews = it.scultaAssembly.manifest.projectedViews;
+        const hasViews = Boolean(rawViews && (rawViews.plan.length > 0 || rawViews.front.length > 0));
+        const resolvedViews = hasViews
+          ? rawViews
+          : it.structureAddon
+            ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly.manifest)
+            : buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts);
         const m: FabricationAssemblyManifest = {
           ...it.scultaAssembly.manifest,
           nodeId: it.id,
           ...(it.refSn ? { boqRef: it.refSn } : {}),
-          projectedViews: it.scultaAssembly.manifest.projectedViews ?? buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts),
+          projectedViews: resolvedViews,
         };
         return { item: it, manifest: m, previewPngDataUrl: it.scultaAssembly.previewPngDataUrl };
+      }
+      if (it.structureAddon) {
+        const m = extractSchematicManifestFromItem(it);
+        m.projectedViews = buildStructureAddonProjectedViews(it.structureAddon, m);
+        return { item: it, manifest: m };
       }
       return {
         item: it,
@@ -2601,12 +2702,19 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         { kind: 'dimLinear', layer: 'A-ANNO-DIMS', p1: { x: cursorX + w, y: ey }, p2: { x: cursorX + w, y: ey + h }, dimLinePoint: { x: cursorX + w + 280, y: ey + h / 2 }, textOverride: `${Math.round(h)}` },
       );
 
-      // Balloon part callouts (P01..Pn) on Front Elevation
+      // Balloon part callouts (P01..Pn) on Front Elevation with collision avoidance
       if (pv?.anchors?.length) {
+        const placedBalloons: Point2D[] = [];
         for (const anc of pv.anchors.slice(0, 12)) {
           if (!anc.front) continue;
           const bx = cursorX + anc.front.x;
-          const by = ey + anc.front.y;
+          let by = ey + anc.front.y;
+          let tries = 0;
+          while (tries < 4 && placedBalloons.some((p) => Math.hypot(p.x - bx, p.y - by) < 135)) {
+            by += 145;
+            tries++;
+          }
+          placedBalloons.push({ x: bx, y: by });
           out.push(
             { kind: 'circle', layer: 'A-MILL-PART', center: { x: bx, y: by }, radius: 55 },
             { kind: 'text', layer: 'A-MILL-PART', position: { x: bx, y: by }, height: 48, text: anc.partTag, hAlign: 'center', vAlign: 'middle' },
@@ -2641,6 +2749,23 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         { kind: 'text', layer: 'A-ANNO-TAGS', position: { x: sx, y: ey - 220 }, height: 95, text: 'SIDE SECTION A-A' },
         { kind: 'dimLinear', layer: 'A-ANNO-DIMS', p1: { x: sx, y: ey + h }, p2: { x: sx + sideSpanD, y: ey + h }, dimLinePoint: { x: sx + sideSpanD / 2, y: ey + h + 260 }, textOverride: `${Math.round(d)}` },
       );
+
+      // Dedicated Structure Add-on Specification Callout block placed cleanly in the open
+      // zone below Side Section A-A (to the right of Plan View, well above the cut list).
+      if (j.structureAddon) {
+        const specLines = buildStructureAddonSpecLines(j.structureAddon, manifest);
+        const specTopY = Math.max(planSpanY, 480);
+        const lineStep = 125;
+        specLines.forEach((line, idx) => {
+          out.push({
+            kind: 'text',
+            layer: 'A-ANNO-TAGS',
+            position: { x: sx, y: specTopY - idx * lineStep },
+            height: 54,
+            text: line,
+          });
+        });
+      }
 
       // 4) Embedded Working Cutting List Schedule below Plan View (generous CAD column widths — zero text overflow!)
       const tableTopY = -560;
@@ -3187,6 +3312,7 @@ export function buildShopDrawingDocument(
   const cuttingList = fabricationAssemblies.length > 0
     ? buildProjectCuttingList(fabricationAssemblies, opts.workshopStandards)
     : undefined;
+  const structureBoq = buildStructureAddonBoqRows(rawNodes);
 
   const blocks: CadBlockDef[] = [
     {
@@ -3227,5 +3353,6 @@ export function buildShopDrawingDocument(
     },
     ...(fabricationAssemblies.length ? { fabricationAssemblies } : {}),
     ...(cuttingList ? { cuttingList } : {}),
+    ...(structureBoq.length ? { structureBoq } : {}),
   };
 }

@@ -19,6 +19,7 @@ import {
   type LinearBarCut,
   type LinearMaterialNesting,
   type ProjectCuttingListReport,
+  type ScultaLintFinding,
   type ScultaParamSpec,
   type SheetMaterialNesting,
   type SheetPlacement,
@@ -187,6 +188,13 @@ const VALID_ROLES = new Set<FabricationPartRole>([
   'upholstery', 'metal', 'glass', 'hardware', 'plinth', 'decor',
 ]);
 
+const ROLE_ALIASES: Record<string, FabricationPartRole> = {
+  rib: 'battens',
+  rail: 'linear',
+  post: 'linear',
+  shell: 'decor',
+};
+
 export function parseScultaAnnotations(script: string): ScultaAssemblyAnnotations {
   const parts = new Map<string, ScultaPartAnnotation>();
   const materialByPart = new Map<string, string>();
@@ -216,7 +224,12 @@ export function parseScultaAnnotations(script: string): ScultaAssemblyAnnotation
         for (const seg of segs.slice(1)) {
           const [k, v] = seg.split('=').map((s) => s.trim());
           if (!k || v === undefined) continue;
-          if (k === 'role' && VALID_ROLES.has(v as FabricationPartRole)) ann.role = v as FabricationPartRole;
+          if (k === 'role') {
+            const mapped = VALID_ROLES.has(v as FabricationPartRole)
+              ? (v as FabricationPartRole)
+              : ROLE_ALIASES[v.toLowerCase()];
+            if (mapped) ann.role = mapped;
+          }
           else if (k === 'grain' && ['L', 'W', 'H', 'N'].includes(v.toUpperCase())) ann.grain = v.toUpperCase() as ScultaPartAnnotation['grain'];
           else if (k === 'edge') ann.edges = v.toUpperCase().split(',').map((s) => s.trim()).filter(Boolean);
           else if (k === 'eb_mm') ann.edgeBandMm = Number(v);
@@ -325,6 +338,8 @@ const MATERIAL_HUMAN_NAMES: Record<string, string> = {
   MARBLE_TRAVERTINE_20MM: '20 mm Honed Travertine Stone',
   SOLID_OAK_BATTEN: 'Solid White Oak Timber Batten',
   SOLID_WALNUT_BATTEN: 'Solid American Walnut Batten',
+  GLULAM_OAK: 'Glulam White Oak Structural Timber',
+  SOLID_SURFACE_IVORY: 'Thermoformed Ivory Solid Surface',
   PET_FELT_9MM_CHARCOAL: '9 mm Acoustic Charcoal PET Felt',
   ALU_BRONZE_PVD: 'Brushed Bronze PVD Aluminium Profile',
   ALU_BRONZE_PVD_18X33: '18×33 mm Brushed Bronze PVD Channel',
@@ -350,7 +365,10 @@ export function humanizeMaterialCode(code: string): string {
 
 function inferRoleFromGroupAndMaterial(group: string, name: string, matCode: string, dims: [number, number, number]): FabricationPartRole {
   const hay = `${group} ${name} ${matCode}`.toLowerCase();
-  if (/hardware|pull|handle|rail|hinge|foot|cleat|led/.test(hay)) return 'hardware';
+  if (/hardware|pull|handle|hinge|foot|cleat|led/.test(hay)) return 'hardware';
+  if (/shell|solid_surface/.test(hay)) return 'decor';
+  if (/post|glulam/.test(hay) || (/rail/.test(hay) && /oak|walnut|wood|timber|glulam/.test(hay))) return 'linear';
+  if (/rail/.test(hay)) return 'hardware';
   if (/upholst|cushion|foam|fabric|boucle|velvet|leather|channel/.test(hay)) return 'upholstery';
   if (/glass|vitrine|mirror/.test(hay)) return 'glass';
   if (/metal|alu|pvd|steel|brass|bronze|trim|inlay/.test(hay)) return 'metal';
@@ -409,6 +427,9 @@ export function extractFabricationManifestFromSculta(input: {
   parts: readonly ScultaCompilePartPayload[];
   contacts?: readonly ScultaRawContact[];
   warnings?: readonly string[];
+  lintClean?: boolean;
+  lintFindings?: readonly ScultaLintFinding[];
+  booleanApproximate?: boolean;
   standards?: Partial<WorkshopStandards>;
 }): FabricationAssemblyManifest {
   const standards: WorkshopStandards = { ...DEFAULT_WORKSHOP_STANDARDS, ...(input.standards ?? {}) };
@@ -613,6 +634,15 @@ export function extractFabricationManifestFromSculta(input: {
   if (clashCount > 0) {
     warnings.push(`${clashCount} unpermitted panel intersection(s) detected — review before workshop issue.`);
   }
+  const lintFindings = input.lintFindings ? [...input.lintFindings] : [];
+  if (input.booleanApproximate) {
+    warnings.push('Sculta boolean fell back to approximate mesh evaluation — verify geometry before workshop issue.');
+  }
+  for (const f of lintFindings) {
+    if (f.severity === 'warn') {
+      warnings.push(`CAD lint (${f.part || f.code}): ${f.message}`);
+    }
+  }
   const allWatertight = partsOut.length > 0 && partsOut.every((p) => p.watertight);
   const overallMm: [number, number, number] = Number.isFinite(minX)
     ? [Math.round(maxX - minX), Math.round(maxY - minY), Math.round(maxZ - minZ)]
@@ -630,6 +660,9 @@ export function extractFabricationManifestFromSculta(input: {
     contacts,
     clashCount,
     warnings,
+    ...(typeof input.lintClean === 'boolean' ? { lintClean: input.lintClean } : {}),
+    ...(lintFindings.length ? { lintFindings } : {}),
+    ...(input.booleanApproximate ? { booleanApproximate: true } : {}),
     verified: allWatertight && clashCount === 0,
     sourceEngine: input.sourceEngine,
   };
@@ -969,13 +1002,16 @@ export function buildProjectCuttingList(
       const [L, W, T] = part.cutMm;
 
       if (part.role === 'hardware') {
+        const isLinearLed = /led|strip/i.test(`${part.name} ${part.materialCode}`);
+        const isLinearUnit = isLinearLed || /rail/i.test(`${part.name} ${part.materialCode}`);
+        const linearMeters = isLinearLed ? Math.max(0.1, Number(((part.qty * L) / 1000).toFixed(2))) : part.qty;
         hardwareSchedule.push({
           assemblyId: asm.assemblyId,
           assemblyName: asm.name,
           code: part.materialCode,
           description: `${part.name} (${Math.round(L)}×${Math.round(W)}×${Math.round(T)} mm)`,
-          qty: part.qty,
-          unit: /led|strip|rail/i.test(`${part.name} ${part.materialCode}`) ? 'lm' : 'Nos',
+          qty: linearMeters,
+          unit: isLinearUnit ? 'lm' : 'Nos',
           notes: part.notes,
         });
         continue;

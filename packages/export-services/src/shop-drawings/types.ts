@@ -150,11 +150,13 @@ import type {
   ProjectCuttingListReport,
   WorkshopStandards,
 } from './fabrication-types';
+import type { StructureAddonBoqRow } from './structure-addon-export';
 
 export type {
   ArchitecturalFeatureSnapshot,
   FabricationAssemblyManifest,
   ProjectCuttingListReport,
+  StructureAddonBoqRow,
   WorkshopStandards,
 };
 
@@ -270,6 +272,7 @@ export interface ShopDrawingDocument {
   };
   fabricationAssemblies?: FabricationAssemblyManifest[];
   cuttingList?: ProjectCuttingListReport;
+  structureBoq?: StructureAddonBoqRow[];
 }
 
 export type ShopDrawingEngineBackend = 'cadcraft-cli' | 'builtin-vector';

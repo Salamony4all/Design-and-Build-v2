@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Camera, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
-import type { FabricationAssemblyManifest } from 'design-build-export-services';
+import type { FabricationAssemblyManifest, ScultaLintFinding } from 'design-build-export-services';
 import { compileStructurePreview, saveStructureAddon } from './compile-sculta-client';
 import { structureCad, type StructureKind } from './structure-cad';
 import { estimateStructureFromPhoto } from './structure-fit-client';
@@ -20,8 +20,21 @@ type PreviewView = 'front' | 'side' | 'top';
 type PreviewStatus =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'ready'; parts: number; clashes: number; engine: string; overallMm: [number, number, number] }
+  | {
+      state: 'ready';
+      parts: number;
+      clashes: number;
+      engine: string;
+      overallMm: [number, number, number];
+      booleanApproximate: boolean;
+      lintFindings: ScultaLintFinding[];
+    }
   | { state: 'error'; message: string };
+
+const isActionableLintFinding = (f: ScultaLintFinding) =>
+  f.severity === 'warn' &&
+  !(f.code === 'THIN_WALL' && /led/i.test(f.part)) &&
+  !(f.code === 'EXTREME_ASPECT' && /rail/i.test(f.part));
 
 const SHARED_PARAM_KEYS = ['W', 'D', 'H', 'WAVE', 'PEAK', 'RADIUS', 'LED'] as const;
 
@@ -153,6 +166,8 @@ export function StructureAddonStudio({
             clashes: compiled.manifest.clashCount,
             engine: compiled.engine,
             overallMm: compiled.manifest.overallMm,
+            booleanApproximate: Boolean(compiled.booleanApproximate || compiled.manifest.booleanApproximate),
+            lintFindings: compiled.lintFindings ?? compiled.manifest.lintFindings ?? [],
           });
         })
         .catch((err) => {
@@ -314,9 +329,29 @@ export function StructureAddonStudio({
           </span>
         )}
         {preview.state === 'ready' && (
-          <span className={`${styles.badge} ${preview.clashes > 0 ? styles.badgeWarn : ''}`}>
-            {preview.clashes === 0 ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-            {preview.clashes === 0 ? `3D OK · ${preview.parts} pcs` : `${preview.clashes} Clash`}
+          <span
+            className={`${styles.badge} ${
+              preview.clashes > 0 ||
+              preview.booleanApproximate ||
+              preview.lintFindings.some(isActionableLintFinding)
+                ? styles.badgeWarn
+                : ''
+            }`}
+          >
+            {preview.clashes === 0 &&
+            !preview.booleanApproximate &&
+            !preview.lintFindings.some(isActionableLintFinding) ? (
+              <CheckCircle2 size={11} />
+            ) : (
+              <AlertTriangle size={11} />
+            )}
+            {preview.clashes > 0
+              ? `${preview.clashes} Clash`
+              : preview.booleanApproximate
+                ? `Approx bool · ${preview.parts} pcs`
+                : preview.lintFindings.some(isActionableLintFinding)
+                  ? `Lint warn · ${preview.parts} pcs`
+                  : `3D OK · ${preview.parts} pcs`}
           </span>
         )}
         {preview.state === 'error' && (
@@ -599,6 +634,20 @@ export function StructureAddonStudio({
           {msg}
         </p>
       ))}
+      {preview.state === 'ready' && preview.booleanApproximate && (
+        <p className={styles.warn}>
+          CAD boolean used an approximate fallback; review geometry or adjust thickness/profile before fabrication.
+        </p>
+      )}
+      {preview.state === 'ready' &&
+        preview.lintFindings
+          .filter(isActionableLintFinding)
+          .slice(0, 3)
+          .map((f, i) => (
+            <p key={`lint-${i}`} className={styles.warn}>
+              CAD lint ({f.part || f.code}): {f.message}
+            </p>
+          ))}
       {note && <p className={styles.info}>{note}</p>}
       {error && (
         <p className={styles.error} role="alert">

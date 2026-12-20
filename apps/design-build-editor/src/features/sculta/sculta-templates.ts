@@ -15,6 +15,7 @@ import {
   type FabricationAssemblyManifest,
   type HostWallContextMm,
   type ScultaCompilePartPayload,
+  type ScultaLintFinding,
   type ScultaParamSpec,
   type ScultaRawContact,
   type WorkshopStandards,
@@ -1880,9 +1881,13 @@ export interface ScultaCompiledAssemblyResult {
   glbBase64: string;
   stepBase64: string | null;
   previewPngBase64: string | null;
+  svg?: string | null;
   manifest: FabricationAssemblyManifest;
   projectedViews: AssemblyProjectedViews;
   warnings: string[];
+  lintClean?: boolean;
+  lintFindings?: ScultaLintFinding[];
+  booleanApproximate?: boolean;
   /** Exact back-plane offset (mm) from GLB origin z=0 to mounting back face touching host wall. */
   wallMountBackOffsetMm?: number;
   /** Effective mounted wall face curvature radius (mm) when conformally bent to a curved wall. */

@@ -154,6 +154,7 @@ export async function compileScultaAssembly(payload = {}) {
   const strict = payload.strict === true;
   const includeStep = payload.includeStep === true;
   const includePng = payload.includePng !== false;
+  const includeSvg = payload.includeSvg === true;
   const includeFeatures = payload.includeFeatures !== false;
   const includeLint = payload.includeLint !== false;
   const pngView = VALID_VIEWS.has(payload.pngView) ? payload.pngView : 'iso';
@@ -286,6 +287,21 @@ export async function compileScultaAssembly(payload = {}) {
       }
     }
 
+    let svg = null;
+    if (includeSvg) {
+      try {
+        const rawSvg = session.exportSceneSvg();
+        if (typeof rawSvg === 'string' && rawSvg.trim().length > 0) {
+          svg = rawSvg;
+        }
+      } catch (err) {
+        obs.warnings = [
+          ...(Array.isArray(obs.warnings) ? obs.warnings : []),
+          `SVG blueprint export skipped: ${err instanceof Error ? err.message : String(err)}`,
+        ];
+      }
+    }
+
     return {
       ok: true,
       engine: 'sculta-worker',
@@ -295,6 +311,7 @@ export async function compileScultaAssembly(payload = {}) {
       glbBase64,
       stepBase64,
       previewPngBase64,
+      ...(includeSvg ? { svg } : {}),
       parts,
       contacts,
       lintClean,

@@ -21,6 +21,7 @@ import {
   type FabricationAssemblyManifest,
   type HostWallContextMm,
   type ScultaCompilePartPayload,
+  type ScultaLintFinding,
   type ScultaRawContact,
   type WorkshopStandards,
 } from 'design-build-export-services';
@@ -116,6 +117,7 @@ export interface ScultaCompileRequestPayload {
   boqRef?: string;
   includeStep?: boolean;
   includePng?: boolean;
+  includeSvg?: boolean;
   strict?: boolean;
   standards?: Partial<WorkshopStandards>;
 }
@@ -125,13 +127,16 @@ interface WorkerResponse {
   engine?: string;
   elapsedMs?: number;
   error?: string;
+  booleanApproximate?: boolean;
   glbBase64?: string | null;
   stepBase64?: string | null;
   previewPngBase64?: string | null;
+  svg?: string | null;
   parts?: ScultaCompilePartPayload[];
   contacts?: ScultaRawContact[];
   warnings?: string[];
   lintClean?: boolean;
+  lintFindings?: ScultaLintFinding[];
 }
 
 function isServerlessRuntime(): boolean {
@@ -314,6 +319,7 @@ export async function compileScultaServerRequest(
           strict: req.strict === true,
           includeStep: req.includeStep === true,
           includePng: req.includePng !== false,
+          includeSvg: req.includeSvg === true,
           includeFeatures: true,
           includeLint: true,
           pngView: 'iso',
@@ -324,6 +330,9 @@ export async function compileScultaServerRequest(
 
       const data = (await upstream.json()) as WorkerResponse;
       if (upstream.ok && data.ok && data.glbBase64 && Array.isArray(data.parts) && data.parts.length > 0) {
+        const lintFindings = Array.isArray(data.lintFindings) ? data.lintFindings : [];
+        const booleanApproximate = Boolean(data.booleanApproximate);
+        const lintClean = typeof data.lintClean === 'boolean' ? data.lintClean : lintFindings.length === 0;
         const manifest = extractFabricationManifestFromSculta({
           assemblyId,
           name: displayName,
@@ -336,6 +345,9 @@ export async function compileScultaServerRequest(
           parts: data.parts,
           contacts: data.contacts ?? [],
           warnings: data.warnings ?? [],
+          lintClean,
+          lintFindings,
+          booleanApproximate,
           standards: req.standards,
         });
         const adapted = applyHostWallSurfaceConformance(
@@ -362,9 +374,13 @@ export async function compileScultaServerRequest(
           glbBase64: adapted.glbBase64,
           stepBase64: data.stepBase64 ?? null,
           previewPngBase64: data.previewPngBase64 ?? null,
+          ...(req.includeSvg ? { svg: data.svg ?? null } : {}),
           manifest,
           projectedViews,
-          warnings: data.warnings ?? [],
+          warnings: manifest.warnings,
+          lintClean,
+          lintFindings,
+          booleanApproximate,
           wallMountBackOffsetMm: adapted.wallMountBackOffsetMm,
           curvedWallRadiusMm: adapted.curvedWallRadiusMm,
           referenceCropUV: adapted.referenceCropUV,
