@@ -15,6 +15,8 @@ import { uid } from '@/harness/ai-scene-install/helpers';
 import { providerRequestHeaders } from '../providers/browser-provider-store';
 import { getActiveArchitecturalFeatures } from '../furniture/architectural-features';
 import { registerManagedGlbBlob } from '../furniture/plan-furniture';
+import { structureCad, type StructureDesign } from './structure-cad';
+import { previewStructureMount, type StructureAddon } from './structure-mount';
 import { photoWallSchema } from './photo-wall-fit';
 import { photoWallCad } from './photo-wall-cad';
 import { base64ToUint8 } from './glb-box-builder';
@@ -515,6 +517,158 @@ export async function installScultaFloorAssembly(opts: {
   return { nodeId, compiled };
 }
 
+function structureMetadata(node?: Record<string, unknown>): StructureAddon | undefined {
+  const meta = node?.metadata as { structureAddon?: StructureAddon; scultaAssembly?: unknown } | undefined;
+  const addon = meta?.structureAddon;
+  if (node?.type !== 'item' || !meta?.scultaAssembly || !addon?.mount || typeof addon.hostId !== 'string'
+    || !addon.design?.params || !['canopy', 'shell'].includes(addon.design.kind)) return;
+  return addon;
+}
+
+export function getStructureAddon(itemId: string) {
+  const addon = structureMetadata(getScene().nodes[itemId]);
+  return addon ? sanitizeJsonMetadata(addon) : undefined;
+}
+
+async function compileStructure(
+  design: StructureDesign,
+  assemblyId: string,
+  preview: boolean,
+  preferred = 12,
+  signal?: AbortSignal,
+): Promise<ScultaCompiledAssemblyResult & { trimSegments: number }> {
+  if (design.kind !== 'canopy' && design.kind !== 'shell') throw new Error('Unknown structure type.');
+  // Change only the edge tessellation if a shell hits a CAD tolerance issue.
+  // Retry the previously successful resolution first on reload.
+  const resolutions = design.kind === 'shell' ? [12, 11, 9, 13] : [12];
+  if (resolutions.includes(preferred)) resolutions.unshift(preferred);
+  for (const trimSegments of new Set(resolutions)) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Structure compilation aborted.', 'AbortError');
+    }
+    const { script, params, paramSchema } = structureCad(design, trimSegments);
+    const response = await fetch('/api/models/sculta', {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assemblyId,
+        script,
+        name: design.kind === 'shell' ? 'Sculpted shell' : 'Slatted canopy',
+        includeStep: !preview,
+        includePng: !preview,
+      }),
+    });
+    const result = await response.json().catch(() => null);
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Structure compilation aborted.', 'AbortError');
+    }
+    // Never accept the generic parametric fallback for a custom script.
+    if (
+      response.ok &&
+      result?.ok &&
+      result.glbBase64 &&
+      result.manifest &&
+      ['sculta-worker', 'sculta-cli'].includes(result.engine)
+    ) {
+      return { ...result, script, params, paramSchema, trimSegments };
+    }
+    const reason = String(result?.workerError || result?.error || '');
+    if (design.kind === 'shell' && /WT\s*=\s*(?:BAD|OPEN)|(?:not|non)[ -]?watertight/i.test(reason)) continue;
+    throw new Error(
+      'The Sculta compiler could not build this structure. Check the CAD worker and retry.' +
+        (reason ? ' ' + reason.slice(0, 240) : ''),
+    );
+  }
+  throw new Error('The shell could not be made watertight. Adjust the profile or thickness and try again.');
+}
+
+export function compileStructurePreview(design: StructureDesign, options?: { signal?: AbortSignal }) {
+  return compileStructure(design, 'structure-preview', true, 12, options?.signal);
+}
+
+type StructureSave = StructureAddon & {
+  itemId?: string;
+  signal?: AbortSignal;
+  onInvalidate?: () => void;
+  isCurrent?: () => boolean;
+};
+
+async function writeStructure(opts: StructureSave) {
+  const { hostId, itemId } = opts;
+  const scene = getScene();
+  const { nodes } = scene;
+  const host = nodes[hostId];
+  const nodeId = itemId ?? uid('item');
+  const existing = nodes[nodeId];
+  if (!host || nodeId === hostId || (itemId ? structureMetadata(existing)?.hostId !== hostId : !!existing))
+    throw new Error('Select the original host and its structure again.');
+  const mount = { ...opts.mount };
+  const design = { kind: opts.design.kind, params: structureCad(opts.design).params };
+  const placement = previewStructureMount(nodes, hostId, design, mount, itemId);
+  if (placement.errors.length) throw new Error(placement.errors[0]);
+  const wall = host.type === 'wall';
+  const wallSide: 'front' | 'back' = mount.face === 'back' ? 'back' : 'front';
+  const parentId = wall ? String(host.parentId) : hostId;
+  if (existing && existing.parentId !== parentId) throw new Error('The attachment moved. Reopen its editor.');
+  if (opts.isCurrent && !opts.isCurrent()) return null;
+  const initialWallRevision = wall ? JSON.stringify(extractHostWallContext(hostId, nodes, wallSide)) : '';
+  const preferred = (existing?.metadata as { structureSegments?: number } | undefined)?.structureSegments;
+  const compiled = await compileStructure(design, nodeId, false, preferred, opts.signal);
+  const latest = getScene().nodes;
+  if (opts.isCurrent && !opts.isCurrent()) return null;
+  const latestWall = wall ? extractHostWallContext(hostId, latest, wallSide) : null;
+  if (
+    latest[nodeId] !== existing ||
+    latest[hostId] !== host ||
+    (wall && (!latestWall || initialWallRevision !== JSON.stringify(latestWall)))
+  )
+    throw new Error('The structure or host changed. Check the placement and try again.');
+  const src = registerManagedGlbBlob(base64ToUint8(compiled.glbBase64));
+  const name = existing?.name ?? compiled.manifest.name ?? 'Structure';
+  const rawWallT = latestWall
+    ? 0.5 + ((wallSide === 'back' ? -1 : 1) * mount.offsetXmm) / latestWall.context.wallLengthMm
+    : 0.5;
+  const wallT = Math.max(0, Math.min(1, rawWallT));
+  const attachment = wall ? { wallId: hostId, side: wallSide, wallT } : {};
+  const patch = {
+    ...attachment,
+    position: placement.position,
+    rotation: placement.rotation,
+    asset: {
+      ...(existing?.asset as object),
+      id: 'sculta-' + design.kind,
+      category: 'decor',
+      name,
+      thumbnail: '',
+      src,
+      dimensions: dimensionsMFromManifest(compiled),
+      ...(wall ? { attachTo: 'wall-side' } : {}),
+    },
+    metadata: {
+      ...(existing?.metadata as object),
+      source: 'sculta-parametric',
+      pieceId: nodeId,
+      kind: 'joinery',
+      subtype: design.kind,
+      customModel: true,
+      structureSegments: compiled.trimSegments,
+      structureAddon: { hostId, mount, design: { kind: design.kind, params: compiled.params } },
+      scultaAssembly: buildAssemblyMetadata(compiled),
+    },
+  };
+  if (existing) scene.updateNode(nodeId, patch);
+  else scene.createNodes([{ node: ItemNode.parse({ id: nodeId, parentId, name, ...patch }), parentId }]);
+  opts.onInvalidate?.();
+  return { nodeId, compiled };
+}
+
+export async function saveStructureAddon(opts: StructureSave) {
+  const saved = await writeStructure(opts);
+  if (!saved) throw new Error('Structure save cancelled.');
+  return { nodeId: saved.nodeId };
+}
+
 function currentHost(node: Record<string, unknown>, prev: ScultaAssemblyMetadata, nodes: SceneLike['nodes']) {
   const wallId = typeof node.wallId === 'string' ? node.wallId : prev.hostWallContext?.wallId;
   const side = node.side === 'back' || prev.hostWallContext?.side === 'exterior' ? 'back' : 'front';
@@ -571,6 +725,15 @@ export async function recompileScultaItemNode(
   const prev = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
   if (!prev) return null;
 
+  const structure = structureMetadata(node);
+  if (structure) {
+    if (updates.script || updates.photoWall || updates.prompt || updates.referenceImageDataUrl || updates.applyReferenceSkin !== undefined)
+      throw new Error('Edit this attachment using the structure controls.');
+    if (updates.expectedNode && updates.expectedNode !== node) throw new Error('The structure changed. Reopen the editor.');
+    const design = { kind: structure.design.kind, params: { ...structure.design.params, ...updates.params } };
+    const saved = await writeStructure({ ...structure, design, itemId: nodeId, isCurrent: updates.isCurrent, onInvalidate: updates.onInvalidate });
+    return saved?.compiled ?? null;
+  }
   const { wallId, side, freshWall } = currentHost(node, prev, nodes);
   const revision = JSON.stringify(freshWall);
   if ((updates.expectedNode && updates.expectedNode !== node) ||
@@ -700,6 +863,12 @@ export async function rehydrateScultaItemNode(
   const meta = (node.metadata ?? {}) as Record<string, unknown>;
   const sculta = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
   if (!sculta) return false;
+  const structure = structureMetadata(node);
+  if (structure) {
+    const current = getScene().nodes[nodeId];
+    if (JSON.stringify(structureMetadata(current)) !== JSON.stringify(structure)) return false;
+    return !!(await writeStructure({ ...structure, itemId: nodeId }));
+  }
   const isCyl = !sculta.hostWallContext && /revolve\(|sculpted_core|tulip/i.test(sculta.sourceScript ?? '');
   const refSkin: ReferenceSkinOptions | null =
     sculta.referenceImageDataUrl && sculta.referenceSkinEnabled === true

@@ -1,0 +1,251 @@
+import type { PhotoSamples } from './photo-wall-fit';
+import type { StructureKind } from './structure-cad';
+
+const clamp = (n: number, a = 0, b = 1) => Math.max(a, Math.min(b, n));
+const quantile = (a: number[], q: number) => a.sort((x, y) => x - y)[Math.round(q * (a.length - 1))] ?? 0;
+
+function validatePhotoSamples(img: PhotoSamples) {
+  const { width: w, height: h, rgb, depth } = img ?? ({} as PhotoSamples);
+  const rgbUnknown: unknown = rgb;
+  const depthUnknown: unknown = depth;
+  if (
+    !Number.isInteger(w) ||
+    !Number.isInteger(h) ||
+    Math.min(w, h) < 64 ||
+    Math.max(w, h) > 2048 ||
+    !(rgbUnknown instanceof Uint8Array || rgbUnknown instanceof Uint8ClampedArray) ||
+    rgb.length !== 3 * w * h ||
+    !(depthUnknown instanceof Float32Array) ||
+    depth.length !== w * h
+  ) {
+    throw new Error('Invalid photo buffer or dimensions. Use a larger, tightly cropped photo.');
+  }
+}
+
+// Follow a continuous upper edge, preferring edges corroborated by relative
+// depth when available. Perspective, occlusion and glare make isolated vertical
+// samples unsafe.
+export function traceStructureCrown(img: PhotoSamples, gray: Float32Array) {
+  const { width: w, height: h, depth } = img;
+  const start = Math.max(4, Math.round(h * 0.034));
+  const stop = Math.floor(h * 0.57);
+  const stride = Math.max(2, Math.round(h * 0.009)) * w;
+
+  let depthMin = Infinity;
+  let depthMax = -Infinity;
+  for (let i = 0; i < depth.length; i++) {
+    const d = depth[i];
+    if (Number.isFinite(d)) {
+      if (d < depthMin) depthMin = d;
+      if (d > depthMax) depthMax = d;
+    }
+  }
+  const hasDepth = depthMax - depthMin > 1e-4;
+
+  const prev = new Int8Array(w * stop);
+  const confidence = new Float32Array(w * stop);
+  let cost = new Float32Array(stop);
+  let next = new Float32Array(stop);
+
+  for (let x = 0; x < w; x++) {
+    for (let y = start; y < stop; y++) {
+      const i = y * w + x;
+      const edge = gray[i + stride] - gray[i - stride];
+      let power: number;
+      if (hasDepth) {
+        const jump = depth[i + stride] - depth[i - stride];
+        power =
+          clamp(Math.abs(edge) / 95) * 0.36 +
+          clamp(edge / 120) * 0.36 +
+          clamp(Math.abs(jump) * 5) * 0.32 +
+          clamp(jump * 6) * 0.28;
+      } else {
+        // Without a depth channel, allow both bright-on-dark and dark-on-bright silhouettes.
+        power = clamp(Math.abs(edge) / 75) * 0.68 + clamp(edge / 120) * 0.22;
+      }
+      const index = x * stop + y;
+      confidence[index] = power;
+      let best = cost[y];
+      let which = 0;
+      for (let dy = -3; dy <= 3; dy++) {
+        if (y + dy < start || y + dy >= stop) continue;
+        const score = cost[y + dy] - 0.035 * Math.abs(dy) - 0.016 * dy * dy;
+        if (score > best) {
+          best = score;
+          which = dy;
+        }
+      }
+      prev[index] = which;
+      next[y] = best + power - (0.21 * y) / stop;
+    }
+    [next, cost] = [cost, next];
+  }
+
+  // Restrict argmax strictly to [start, stop) so untouched rows [0..start-1] never win.
+  let bestY = start;
+  let bestCost = cost[start];
+  for (let row = start + 1; row < stop; row++) {
+    if (cost[row] > bestCost) {
+      bestCost = cost[row];
+      bestY = row;
+    }
+  }
+
+  let y = bestY;
+  const path = new Array<number>(w);
+  const support: number[] = [];
+  for (let x = w - 1; x >= 0; x--) {
+    path[x] = y;
+    const i = x * stop + y;
+    if (confidence[i] > 0.43) support.push(x);
+    y += prev[i];
+  }
+
+  const left = quantile(support, 0.018);
+  const right = quantile(support, 0.982);
+  const span = Math.max(1, right - left);
+  const band = Math.max(2, Math.floor(span / 35));
+  const profile = Array.from({ length: 25 }, (_, i) => {
+    const x = left + Math.round((span * i) / 24);
+    return [x / w, quantile(path.slice(Math.max(0, x - band), x + band + 1), 0.5) / h] as [number, number];
+  });
+  const ys = profile.map((p) => p[1]);
+  const peak = ys.indexOf(Math.min(...ys));
+  const base = quantile(ys.slice(), 0.86);
+
+  return {
+    start,
+    stop,
+    path,
+    profile,
+    peak: peak / 24,
+    amplitude: base - Math.min(...ys),
+    support: support.length / w,
+    span: span / w,
+  };
+}
+
+// Examine many cross-sections for progressively foreshortened lines.
+// Count each run only once per scan. Repeated short spans confined to a
+// wordmark or a specular highlight have little spatial support.
+function ridges(gray: Float32Array, w: number, h: number, vertical: boolean) {
+  const n = vertical ? h : w;
+  const step = vertical ? w : 1;
+  const reach = Math.max(2, Math.round(n * 0.01));
+  const counts: number[] = [];
+  const bright: number[] = [];
+  const centres: number[] = [];
+
+  for (let i = 5; i < 76; i++) {
+    const offset = Math.floor((i * (vertical ? w : h)) / 80) * (vertical ? 1 : w);
+    const peaks: number[] = [];
+    for (let j = Math.max(reach, Math.round(n * (vertical ? 0.14 : 0.02))); j < n * (vertical ? 0.57 : 0.96); j++) {
+      const k = offset + j * step;
+      const v = gray[k];
+      if (v < gray[k - step] || v <= gray[k + step]) continue;
+      const higher = Math.max(gray[k - reach * step], gray[k + reach * step]);
+      if (v - higher < Math.max(17, (255 - v) * 0.22) || j - (peaks.at(-1) ?? 0) < reach * 0.8) continue;
+      peaks.push(j);
+    }
+    let run = 0;
+    let light = 0;
+    let at = 0;
+    for (let a = 0; a + 3 < peaks.length; a++) {
+      let b = a + 1;
+      let pitch = peaks[b] - peaks[a];
+      if (pitch > n * 0.14) continue;
+      while (b + 1 < peaks.length) {
+        const gap = peaks[b + 1] - peaks[b];
+        if (Math.abs(gap - pitch) > pitch * 0.36 + 1) break;
+        pitch = 0.58 * pitch + 0.42 * gap;
+        b++;
+      }
+      if (b - a + 1 > run && peaks[b] - peaks[a] > n * 0.094) {
+        run = b - a + 1;
+        at = (peaks[a] + peaks[b]) / (2 * n);
+        light = peaks.slice(a, b + 1).filter((x) => gray[offset + x * step] > 211).length / run;
+      }
+    }
+    if (run >= 4) {
+      counts.push(run);
+      bright.push(light);
+      centres.push(at);
+    }
+  }
+
+  return {
+    count: quantile(counts, 0.88),
+    votes: counts.length,
+    light: quantile(bright, 0.5),
+    midpoint: quantile(centres, 0.5),
+  };
+}
+
+export function fitStructure(
+  img: PhotoSamples,
+  preferred: 'auto' | StructureKind,
+  scale: { width: number; height: number; depth: number },
+) {
+  validatePhotoSamples(img);
+  if (![scale.width, scale.height, scale.depth].every((n) => Number.isFinite(n) && n > 0)) {
+    throw new Error('Invalid host dimensions for structure estimation.');
+  }
+
+  const { width: w, height: h, rgb, depth } = img;
+  const gray = new Float32Array(depth.length);
+  let brightPixels = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const g = rgb[3 * i] * 0.299 + rgb[3 * i + 1] * 0.587 + rgb[3 * i + 2] * 0.114;
+    gray[i] = g;
+    if (g > 228) brightPixels++;
+  }
+
+  const roof = traceStructureCrown(img, gray);
+  const across = ridges(gray, w, h, false);
+  const down = ridges(gray, w, h, true);
+  const evidence = across.votes + down.votes;
+  const bands = Math.max(across.votes >= 3 ? across.count : 0, down.votes >= 3 ? down.count : 0);
+  const detected: StructureKind = evidence >= 10 && bands >= 5 ? 'canopy' : 'shell';
+  const kind = preferred === 'auto' ? detected : preferred;
+
+  if (roof.support < 0.16 || roof.span < 0.35) {
+    throw new Error('No continuous top edge found. Crop closer or start with dimensions.');
+  }
+
+  const H = Math.round(scale.height);
+  const W = Math.round(scale.width);
+  const wave = clamp(roof.amplitude * 1.1, 0.02, 0.3);
+  const rise = Math.round(H * wave);
+
+  // Projection cannot be measured from a single view. Keep the host-based
+  // estimate and let the designer set physical projection in the side view.
+  const params: Record<string, number> = {
+    W,
+    H,
+    D: Math.round(scale.depth),
+    WAVE: rise,
+    PEAK: Math.round(100 * clamp(roof.peak, 0.1, 0.9)),
+    RADIUS: Math.round(Math.min(W, H) * (0.1 + wave * 0.35)),
+    LED: Number(Math.max(down.light, across.light) > 0.25 || brightPixels > gray.length * 0.006),
+  };
+
+  if (kind === 'canopy') {
+    params.RIBS = bands || Math.max(4, Math.round(W / 450));
+    params.T = Math.round(clamp((W / params.RIBS) * 0.15, 22, 120));
+    params.SUPPORT = across.votes >= 6 && Math.abs(across.midpoint - 0.5) > 0.14 ? Number(across.midpoint > 0.5) : 2;
+  } else {
+    params.T = Math.round(clamp(Math.min(W, H) * (0.06 + 0.11 * wave), 60, 500));
+  }
+
+  return {
+    kind,
+    params,
+    detected,
+    profile: roof.profile,
+    coverage: Math.round(roof.support * 100),
+    bands,
+    evidence,
+  };
+}
+
+export type StructureFit = ReturnType<typeof fitStructure>;

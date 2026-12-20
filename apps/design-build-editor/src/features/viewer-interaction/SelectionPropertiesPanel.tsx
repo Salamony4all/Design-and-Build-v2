@@ -31,6 +31,7 @@ import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { useWallDone, wallEditRequests, type WallDoneRef } from '../sculta/wall-edit-session';
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
+import { StructureAddonStudio } from '../sculta/StructureAddonStudio';
 import { WALL_IMAGE_ACCEPT } from '../sculta/wall-image';
 import { PhotoWallCrop } from '../sculta/PhotoWallCrop';
 import {
@@ -38,6 +39,7 @@ import {
   type ScultaTemplateId,
 } from '../sculta/sculta-templates';
 import {
+  getStructureAddon,
   installScultaFloorAssembly,
   recompileScultaItemNode,
   resizeReferenceImageFile,
@@ -186,13 +188,14 @@ function WallCladdingDecorSection({
     <label>Edit
       <select value={section} onChange={e=>setSection(e.target.value)}>
         {wallIds.length === 1 && <option value="feature">Feature wall</option>}
+        {wallIds.length === 1 && <option value="structure">Canopy &amp; shell add-on</option>}
         <option value="dimensions">Dimensions</option>
         <option value="surface">Surface &amp; glass</option>
         <option value="trim">Trim &amp; lighting</option>
         <option value="art">Artwork</option>
       </select>
     </label>
-    {section!=='feature' && (wallIds.length===1
+    {section!=='feature' && section!=='structure' && (wallIds.length===1
       ? <button type="button" className="db-btn-quiet" onClick={()=>{setSection('feature');setShortcut(v=>v+1)}}><Upload size={14}/> Build from photo</button>
       : <small>Select one wall to build from a photo.</small>)}
   </div>;
@@ -319,9 +322,21 @@ function WallCladdingDecorSection({
         </div>
       </div>
 
-      {section!=='feature' && edit}
+      {section!=='feature' && section!=='structure' && edit}
       {section==='feature' && wallIds.length===1 && <FeatureWallStudio done={done} wallPaint={current.paintHex} wallId={wallIds[0]} nodes={nodes as unknown as Record<string, Record<string,unknown>>}
         initialSide={mountedSide} onInvalidate={onInvalidate} edit={edit} active={section==='feature'} shortcut={shortcut}/>}
+      {section==='structure' && wallIds.length===1 && (
+        <StructureAddonStudio
+          hostId={wallIds[0]}
+          initialFace={mountedSide}
+          nodes={nodes as unknown as Record<string, Record<string, unknown> | undefined>}
+          done={done}
+          headerSlot={edit}
+          onInvalidate={onInvalidate}
+          onSaved={(nodeId) => selectNodes([nodeId])}
+          onCancel={() => setSection('feature')}
+        />
+      )}
       {section==='surface' && <>
       {activeClickedFace && (
         <div className="db-wall-face-pill">
@@ -874,9 +889,11 @@ function ScultaItemStudioSection({
   const node = nodes[itemId];
   const meta = (node?.metadata ?? {}) as Record<string, unknown>;
   const sculta = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
+  const structureAddon = node ? getStructureAddon(itemId) : undefined;
 
   const [draftParams, setDraftParams] = useState<Record<string, number>>(() => ({ ...(sculta?.params ?? {}) }));
   const [showSliders, setShowSliders] = useState(false);
+  const [addStructure, setAddStructure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [refImage, setRefImage] = useState<{ dataUrl: string; title: string; file?: File } | null>(() =>
@@ -894,6 +911,7 @@ function ScultaItemStudioSection({
   const scultaKey = sculta?.sourceScript ? `${sculta.sourceScript.length}:${JSON.stringify(sculta.params)}` : '';
   useEffect(() => {
     setShowSliders(false);
+    setAddStructure(false);
     setCanvasItem(null);
   }, [itemId]);
   function discard() {
@@ -914,7 +932,7 @@ function ScultaItemStudioSection({
   }
   React.useLayoutEffect(resetDraft, [itemId, scultaKey, sculta?.referenceImageDataUrl, sculta?.photoWall]);
 
-  useWallDone(done, !canvasItem && sculta && (pending || busy) ? async (close) => {
+  useWallDone(done, !structureAddon && !addStructure && !canvasItem && sculta && (pending || busy) ? async (close) => {
     if (busy || !pending) return;
     await commit(pending, close);
   } : undefined);
@@ -983,6 +1001,41 @@ function ScultaItemStudioSection({
     }
   }
 
+  if (structureAddon) {
+    return (
+      <section className="db-wall-studio" aria-label="Parametric Structure Add-on">
+        <StructureAddonStudio
+          key={`${itemId}:${structureAddon.hostId}`}
+          itemId={itemId}
+          hostId={structureAddon.hostId}
+          initialAddon={structureAddon}
+          nodes={nodes}
+          done={done}
+          onInvalidate={onInvalidate}
+          savedManifest={sculta?.manifest}
+        />
+      </section>
+    );
+  }
+
+  if (addStructure) {
+    return (
+      <section className="db-wall-studio" aria-label="Attach Parametric Structure Add-on">
+        <StructureAddonStudio
+          hostId={itemId}
+          nodes={nodes}
+          done={done}
+          onInvalidate={onInvalidate}
+          onCancel={() => setAddStructure(false)}
+          onSaved={(nodeId) => {
+            setAddStructure(false);
+            selectNodes([nodeId]);
+          }}
+        />
+      </section>
+    );
+  }
+
   if (canvasItem === itemId && sculta?.photoWall) {
     const hostId = typeof node.wallId === 'string' ? node.wallId : sculta.hostWallContext?.wallId;
     return <SavedPhotoWallEditor done={done} wallPaint={hostId ? getManualWallTreatment(hostId).paintHex : undefined} itemId={itemId} onInvalidate={onInvalidate} onClose={() => setCanvasItem(null)} />;
@@ -1015,11 +1068,16 @@ function ScultaItemStudioSection({
           <strong>{Math.round(wMm)} × {Math.round(dMm)} × {Math.round(hMm)} mm</strong> · {m.parts.length} cut rows ({totalPieces} pcs)
           {sculta.curvedWallRadiusMm ? ` · Curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''}
         </div>
-        {sculta.photoWall && (
-          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setCanvasItem(itemId); }}>
-            Edit on canvas
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+          {sculta.photoWall && (
+            <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setCanvasItem(itemId); }}>
+              Edit on canvas
+            </button>
+          )}
+          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
+            <Layers size={11} /> Attach Canopy / Shell
           </button>
-        )}
+        </div>
         {sculta.aiNote && (
           <div
             style={{
@@ -1205,6 +1263,17 @@ function ScultaItemStudioSection({
     <section className="db-wall-studio" aria-label="Upgrade to Parametric Joinery">
       <div className="db-wall-studio__head">
         <span><Box size={13} /> Standalone Booth / Kiosk / Joinery</span>
+      </div>
+      <div style={{ marginBottom: 6 }}>
+        <button
+          type="button"
+          className="db-wall-chip"
+          disabled={busy}
+          title="Attach a parametric ribbed canopy or biomorphic monolithic shell non-destructively to this item"
+          onClick={() => setAddStructure(true)}
+        >
+          <Layers size={11} /> Attach Canopy / Shell Add-on
+        </button>
       </div>
       {itemAssetDims && itemAssetDims.length >= 3 && (
         <div
@@ -1517,14 +1586,22 @@ function ItemSwapModelSection({
 
 function ScultaCompactSummary({ itemId }: { itemId: string }) {
   const nodes = useScene((s) => s.nodes) as unknown as Record<string, Record<string, unknown> | undefined>;
-  const meta = (nodes[itemId]?.metadata ?? {}) as Record<string, unknown>;
+  const node = nodes[itemId];
+  const meta = (node?.metadata ?? {}) as Record<string, unknown>;
   const sculta = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
+  const addon = node ? getStructureAddon(itemId) : undefined;
   const m = sculta?.manifest;
   if (!m) return null;
   const [wMm, dMm, hMm] = m.overallMm;
   const pcs = m.parts.reduce((s, p) => s + p.qty, 0);
   return (
     <>
+      {addon && (
+        <Row
+          k="Structure"
+          v={`${addon.design.kind === 'canopy' ? 'Ribbed Canopy' : 'Monolithic Shell'} (${addon.mount.face})`}
+        />
+      )}
       <Row k="Dimensions" v={`${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm`} />
       <Row k="Cut List" v={`${m.parts.length} rows (${pcs} pcs) · ${m.verified ? 'Clash-Free' : `${m.clashCount} Clash`}`} />
     </>
@@ -1866,7 +1943,7 @@ export function SelectionPropertiesPanel({
       {studioExpanded && doorIds.length === 1 && <DoorStudioSection doorId={doorIds[0]} onInvalidate={onInvalidate} />}
       {(canEditFinishes || onZoomTo) && (
         <div className="db-props__actions">
-          {itemIds.length === 1 && (
+          {itemIds.length === 1 && !getStructureAddon(itemIds[0]) && (
             <button
               type="button"
               className={`db-btn-quiet db-btn-edit ${swapExpanded ? 'on' : ''}`}
