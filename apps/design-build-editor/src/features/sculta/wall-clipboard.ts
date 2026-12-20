@@ -1,13 +1,13 @@
 import type { HostWallContextMm } from 'design-build-export-services';
 import { partOutline } from './edit-outline';
 import { photoWallCad } from './photo-wall-cad';
-import type { PhotoWall, WallShape } from './photo-wall-fit';
+import { MAX_WALL_SHAPES, type PhotoWall, type WallShape } from './photo-wall-fit';
 import { validShape } from './wall-shape';
 import type { CanvasCad, Part, WallDraft } from './wall-transform';
 
 type Panel = PhotoWall['panels'][number];
 export type CopiedElement = { width: number; height: number } & (
-  { kind: 'panel'; panel: Panel } | { kind: 'shape'; shape: WallShape }
+  { kind: 'panel'; panel: Panel } | { kind: 'shape'; shape: WallShape } | { kind:'group'; shapes:WallShape[] }
 );
 
 export function copyElement(
@@ -19,6 +19,7 @@ export function copyElement(
   // Continuous relief has a heightmap with no independent outline.
   if (part.id === 'relief') return;
   const size = { width: host.wallLengthMm, height: host.wallHeightMm };
+  if(part.members && draft.photo.shapes)return {...size,kind:'group',shapes:structuredClone(part.members.map(i=>draft.photo.shapes![i]))};
   if (part.panelIndex !== undefined) {
     const panel = draft.photo.panels[part.panelIndex];
     if (!panel) return;
@@ -72,14 +73,19 @@ export function pasteElement(
     photo.panelOrder = [...(photo.panelOrder ?? draft.photo.panels.map((_, i) => i)), index];
     return { draft: { photo, params }, id: 'panel-' + index };
   }
-  if (clipboard.kind !== 'shape') throw new Error('Only panels and outlined elements can be pasted.');
   const shapes = photo.shapes ?? [];
-  if (shapes.length >= 36) throw new Error('A wall can have at most 36 custom shapes.');
-  const shape = structuredClone(clipboard.shape);
-  const x = xAxis(shape.points.map(([u]) => u));
-  const y = yAxis(shape.points.map(([, v]) => v));
-  shape.points = shape.points.map(([u, v]) => [x(u), y(v)]);
-  if (!validShape(shape)) throw new Error('The copied outline cannot fit on this wall.');
-  photo.shapes = [...shapes, shape];
-  return { draft: { photo, params }, id: 'shape-' + shapes.length };
+  const copies = structuredClone(clipboard.kind==='group'? clipboard.shapes:[clipboard.shape]);
+  if(shapes.length+copies.length>MAX_WALL_SHAPES) throw new Error('This copy would exceed the wall detail limit.');
+  if (copies.some(s=>!s.kind) && shapes.filter(s=>!s.kind).length >= 36) throw new Error('A wall can have at most 36 custom shapes.');
+  const x = xAxis(copies.flatMap(s=>s.points.map(([u]) => u)));
+  const y = yAxis(copies.flatMap(s=>s.points.map(([,v]) => v)));
+  let group=0;
+  while(shapes.some(s=>s.motif===group))group++;
+  for(const shape of copies){
+    shape.points = shape.points.map(([u, v]) => [x(u), y(v)]);
+    if(clipboard.kind==='group')shape.motif=group;
+    if (!validShape(shape)) throw new Error('The copied outline cannot fit on this wall.');
+  }
+  photo.shapes = [...shapes, ...copies];
+  return { draft: { photo, params }, id: clipboard.kind==='group'?'motif-'+group:'shape-' + shapes.length };
 }

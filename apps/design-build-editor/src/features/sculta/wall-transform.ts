@@ -6,7 +6,7 @@ export type WallDraft = { photo: PhotoWall; params: Record<string, number> };
 export type CanvasCad = ReturnType<typeof photoWallCad>;
 export type Box = { x: number; y: number; w: number; h: number };
 export type Handle = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'se' | 'nw' | 'sw';
-export type Part = { id: string; label: string; box: Box; panelIndex?: number; slats?: string };
+export type Part = { id: string; label: string; box: Box; panelIndex?: number; slats?: string; members?:number[]; kind?:'branch'|'leaf' };
 type Wall = Pick<HostWallContextMm, 'wallLengthMm' | 'wallHeightMm'>;
 const limit = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const mm = (n: number) => Math.round(n * 10) / 10;
@@ -49,6 +49,8 @@ export function wallParts(photo: PhotoWall, wall: Wall, cad: CanvasCad) {
       label: 'Carved relief',
       box: photo.reliefBox ? fromBox(photo.reliefBox) : { x: 0, y: 0, w: W, h: H },
     });
+  const groups=new Map<number,number[]>();
+  let branch=0,leaf=0;
   photo.shapes?.forEach((s, i) => {
     const xs = s.points.map(([x]) => x * W),
       ys = s.points.map(([, y]) => y * H);
@@ -56,10 +58,22 @@ export function wallParts(photo: PhotoWall, wall: Wall, cad: CanvasCad) {
       y = Math.min(...ys);
     parts.push({
       id: 'shape-' + i,
-      label: (s.slats ? 'Fluted shape ' : s.smooth?.some(Boolean) ? 'Curved shape ' : 'Shape ') + (i + 1),
+      kind:s.kind,
+      label: s.kind==='branch' ? 'Branch '+ ++branch : s.kind==='leaf' ? 'Leaf '+ ++leaf :
+        (s.slats ? 'Fluted shape ' : s.smooth?.some(Boolean) ? 'Curved shape ' : 'Shape ') + (i + 1),
       box: { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y },
     });
+    if(s.kind && s.motif!==undefined){
+      const group=groups.get(s.motif)??[];
+      group.push(i);
+      groups.set(s.motif,group);
+    }
   });
+  for(const [id,members] of groups){
+    const bounds=members.map(i=>parts.find(p=>p.id==='shape-'+i)!.box);
+    const x=Math.min(...bounds.map(b=>b.x)),y=Math.min(...bounds.map(b=>b.y));
+    parts.push({id:'motif-'+id,label:'Organic group '+(id+1)+' ('+members.length+')',members,box:{x,y,w:Math.max(...bounds.map(b=>b.x+b.w))-x,h:Math.max(...bounds.map(b=>b.y+b.h))-y}});
+  }
   if (photo.circle) {
     const disc = cad.elevation.discCandidate;
     const r =
@@ -136,7 +150,7 @@ export function transformBox(
     return finish({ x: limit(mm(x + dx), pad, W - w - pad), y: limit(mm(y + dy), pad, H - h - pad), w, h });
   }
   // The mesh sculptor needs at least 75 mm to tessellate a relief.
-  const min = disc ? 100 : part.id === 'relief' ? 80 : 60;
+  const min = disc ? 100 : part.id === 'relief' ? 80 : part.kind ? 3 : 60;
   const maxW = west ? x + w - pad : W - x - pad,
     maxH = north ? y + h - pad : H - y - pad;
   const rawW = w + (west ? -dx : east ? dx : 0),
@@ -173,11 +187,11 @@ export function editPart(draft: WallDraft, wall: Wall, cad: CanvasCad, part: Par
     bottom: limit((box.y + box.h) / H, 0, 1),
   };
   const { photo, params } = draft;
-  if (part.id.startsWith('shape-') && photo.shapes) {
+  if ((part.members||part.id.startsWith('shape-')) && photo.shapes) {
     const index = Number(part.id.slice(6));
     const b = part.box;
     const shapes = photo.shapes.map((s, i) =>
-      i !== index
+      !(part.members ? part.members.includes(i) : i === index)
         ? s
         : {
             ...s,

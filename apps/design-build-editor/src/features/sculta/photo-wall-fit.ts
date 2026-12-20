@@ -5,8 +5,11 @@ import type { Rgb01 } from './spec-to-sculta';
 // Image coordinates throughout this file are normalized, measured from the top left.
 const unit = z.number().min(0).max(1);
 const color = z.tuple([unit, unit, unit]);
+export const MAX_WALL_SHAPES = 144;
 export const shapeSchema = z
   .object({
+    kind: z.enum(['branch','leaf']).optional(),
+    motif: z.number().int().min(0).max(1024).optional(),
     points: z
       .array(z.tuple([unit, unit]))
       .min(3)
@@ -40,7 +43,7 @@ export const photoWallSchema = z.object({
   preservePaint: z.boolean().optional(),
   backing: color,
   panels: z.array(region).max(36),
-  shapes: z.array(shapeSchema).max(36).optional(),
+  shapes: z.array(shapeSchema).max(MAX_WALL_SHAPES).optional(),
   referenceBox: photoBox.optional(),
   sourceCrop: photoBox.optional(),
   panelOrder: z.array(z.number().int().min(0).max(35)).max(36).optional(),

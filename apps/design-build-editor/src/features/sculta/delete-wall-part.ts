@@ -3,7 +3,9 @@ import type { Part, WallDraft } from './wall-transform';
 export function deletePart(draft: WallDraft, part: Part): WallDraft {
   const photo = { ...draft.photo };
   const params = { ...draft.params };
-  if (part.id === 'disc' && photo.circle) {
+  if(part.members && photo.shapes){
+    photo.shapes=photo.shapes.filter((_,i)=>!part.members!.includes(i));
+  }else if (part.id === 'disc' && photo.circle) {
     delete photo.circle;
     delete params.diameter;
     delete params.discDepth;

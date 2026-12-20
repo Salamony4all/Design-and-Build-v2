@@ -20,6 +20,27 @@ const light = 'LED_WARM_2700K';
 const warm: Rgb01 = [1, 0.89, 0.64];
 type Point = [number, number];
 
+// Drop sub-millimetre samples along nearly straight runs. Keep the source
+// knots in the editable recipe, independently of the CAD tessellation.
+function detailOutline(shape:NonNullable<PhotoWall['shapes']>[number],W:number,H:number){
+  const points=sampleShape(shape).map(([x,y]):Point=>[mm((x-.5)*W),mm((1-y)*H)]);
+  for(let j=0;j<3;j++){
+    const threshold=[.22,.45,.85][j];
+    for(let i=points.length-1;i>=0&&points.length>3;i--){
+      const [x,y]=points[i],a=points[(i+points.length-1)%points.length],b=points[(i+1)%points.length];
+      const dx=b[0]-a[0],dy=b[1]-a[1];
+      const t=clamp(((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy||1),0,1);
+      if(Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy)<threshold)points.splice(i,1);
+    }
+    if(points.length<19)break;
+  }
+  if(!validShape({points:points.map(([x,z])=>[clamp(x/W+.5,0,1),clamp(z/H,0,1)])}))
+    throw new Error('A fine shape is too small to build here. Enlarge it or remove the detail.');
+  const area=points.reduce((sum,[x,z],i)=>{const [u,v]=points[(i+1)%points.length];return sum+x*v-z*u},0);
+  if(area<0)points.reverse();
+  return points;
+}
+
 // Piecewise cubic Bézier with shared tangents at every knot. Clamp handles
 // to their local interval to suppress overshoot at a crest or inflection.
 export function smoothBoundary(values: number[]) {
@@ -60,6 +81,7 @@ export function photoWallCad(
   // The elevation consumes the exact opening cuts, lattice and curve used for the CAD script.
   const rectangles: (RectXZMm & { color: Rgb01; panelIndex?: number })[] = [];
   const profiles: { points: Point[]; color: Rgb01; shapeIndex?: number }[] = [];
+  const details: typeof profiles = [];
   const pitches: Record<string, number> = {};
   let discCandidate: { cx: number; cz: number; r: number } | undefined;
   let disc: { cx: number; cz: number; r: number; color: Rgb01 } | undefined;
@@ -303,6 +325,7 @@ export function photoWallCad(
     const base = Math.max(front, relief ? backingDepth + 32 + relief.reliefDepthMm : backingDepth);
     const layers: (RectXZMm & { front: number })[] = [];
     for (const [shapeIndex, shape] of photo.shapes.entries()) {
+      if(shape.kind)continue;
       if (!validShape(shape)) throw new Error('Invalid shape. Check for crossing edges or duplicate points.');
       const outline = sampleShape(shape).map(([x, y]): Point => [mm((x - 0.5) * W), mm((1 - y) * H)]);
       const area = outline.reduce((sum, [x, y], i) => {
@@ -370,7 +393,7 @@ export function photoWallCad(
       layers.push({ x0, x1, z0, z1, front: face });
       front = Math.max(front, face);
     }
-    notes.push(`${layers.length} custom shapes`);
+    if(layers.length)notes.push(`${layers.length} custom shapes`);
   }
   if (photo.circle) {
     const { x, y, rx, ry, color, depth } = photo.circle;
@@ -394,9 +417,34 @@ export function photoWallCad(
           `cyl(${r}, ${d}, axis="y") | move(${cx}, 0, ${cz}) | align(y, max, ${-mm(front)})`,
         );
         disc = { cx, cz, r, color };
+        front+=d;
         notes.push('Circular medallion');
       }
     } else notes.push('Disc omitted at wall edge');
+  }
+  // Organic appliqués sit in front of the disk. Work in millimetres, and
+  // stagger intersecting projections so each contour remains a distinct part.
+  const botanical = photo.shapes?.flatMap((shape,i)=>shape.kind?[{shape,i}]:[])??[];
+  if(botanical.length){
+    const depth=knob('motifDepth','Organic detail depth',5,1,15);
+    const layers:(RectXZMm & {front:number})[]=[];
+    for(const {shape,i} of botanical){
+      if(!validShape(shape))throw new Error('A detail outline crosses itself.');
+      const outline=detailOutline(shape,W,H);
+      const xs=outline.map(p=>p[0]),zs=outline.map(p=>p[1]);
+      const x0=Math.min(...xs),x1=Math.max(...xs),z0=Math.min(...zs),z1=Math.max(...zs);
+      const intersects=(r: RectXZMm)=>r.x0<x1&&r.x1>x0&&r.z0<z1&&r.z1>z0;
+      if(holes.some(r=>r.x0<=x0&&r.x1>=x1&&r.z0<=z0&&r.z1>=z1))continue;
+      const back=Math.max(front,...layers.filter(intersects).map(r=>r.front));
+      const thickness=Math.max(1,Math.round(depth*(.6+.4*shape.depth)));
+      if(back+thickness>400)throw new Error('Reduce the depth or overlap of the organic details.');
+      const mask=holes.map((r,j)=>intersects(r)?' | cut(_void_'+j+')':'').join('');
+      const coords=outline.map(([x,z])=>'('+x+','+z+')').join(',');
+      part(shape.kind!, 'decor', 'ALU_BRONZE_PVD',shape.color,`extrude2d([${coords}],0,${thickness}) | rot(90,0,0) | move(0,${-mm(back)},0)${mask}`);
+      layers.push({x0,x1,z0,z1,front:back+thickness});
+      details.push({points:outline,color:shape.color,shapeIndex:i});
+    }
+    notes.push(`${details.length} organic details`);
   }
   const empty = seq === backingCount;
   if (empty && !allowEmptyPreview)
@@ -408,6 +456,6 @@ export function photoWallCad(
     relief,
     notes,
     empty,
-    elevation: { rectangles, profiles, holes, disc, discCandidate, sweepEnds, pitches },
+    elevation: { rectangles, profiles, details, holes, disc, discCandidate, sweepEnds, pitches },
   };
 }

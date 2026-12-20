@@ -1,4 +1,5 @@
 import { deletePart } from './delete-wall-part';
+import {MAX_WALL_SHAPES} from './photo-wall-fit';
 import type { CanvasCad, Part, WallDraft } from './wall-transform';
 import type { WallShape } from './photo-wall-fit';
 import { validShape, type Vertex } from './wall-shape';
@@ -54,7 +55,7 @@ export function setOutline(draft: WallDraft, part: Part, cad: CanvasCad, shape: 
   const base = custom ? draft : deletePart(draft, part);
   const shapes = [...(base.photo.shapes ?? [])];
   const i = custom ? Number(part.id.slice(6)) : shapes.length;
-  if (i >= 36) return;
+  if (i >= MAX_WALL_SHAPES) return;
   shapes[i] = shape;
   const photo = { ...base.photo, shapes };
   if (part.panelIndex !== undefined && photo.sweep) photo.sweepEnds = cad.elevation.sweepEnds;
