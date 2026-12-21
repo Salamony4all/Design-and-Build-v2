@@ -124,8 +124,9 @@ export async function buildBoothFromSpecInScene(
   },
 ): Promise<BuildBoothResult> {
   opts.signal?.throwIfAborted();
-  const { spec, extraction, wallRoleToId } = compileBoothSpecToPascalExtraction(rawSpec);
-  const warnings: string[] = [];
+  const { spec, extraction, wallRoleToId, furnitureElevationsM, normalizationNotes } =
+    compileBoothSpecToPascalExtraction(rawSpec);
+  const warnings: string[] = [...normalizationNotes];
 
   opts.onProgress?.(`Building Pascal booth (${(spec.footprintMm.width / 1000).toFixed(1)}×${(spec.footprintMm.depth / 1000).toFixed(1)} m, ${extraction.walls.length} walls)…`);
   const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'exhibition-booth';
@@ -134,6 +135,25 @@ export async function buildBoothFromSpecInScene(
 
   // Let Pascal commit its WallNodes so Sculta wall anchors resolve exact live IDs
   const liveNodes = await waitForSceneWalls(Math.max(1, extraction.walls.length));
+
+  // Apply Policy (A) deck-aware vertical elevation to Pascal furniture sitting inside a raised Sculta deck
+  const sceneStore = getPascalStores().useScene.getState() as unknown as {
+    nodes?: Record<string, Record<string, unknown>>;
+    updateNode?: (id: string, patch: Record<string, unknown>) => void;
+  };
+  if (sceneStore.updateNode) {
+    for (const [nodeId, nd] of Object.entries(liveNodes)) {
+      if (nd?.type !== 'item') continue;
+      const meta = (nd.metadata ?? {}) as Record<string, unknown>;
+      const srcId = typeof meta.sourceRecordId === 'string' ? meta.sourceRecordId : undefined;
+      const elevM = srcId ? furnitureElevationsM[srcId] : undefined;
+      if (typeof elevM === 'number' && elevM > 0 && Array.isArray(nd.position) && nd.position.length >= 3) {
+        sceneStore.updateNode(nodeId, {
+          position: [Number(nd.position[0]) || 0, elevM, Number(nd.position[2]) || 0],
+        });
+      }
+    }
+  }
 
   // Build live hostWall contexts for wall-feature compilation
   const liveWallIdByRole: Partial<Record<BoothWallRole, string>> = {};
@@ -176,10 +196,11 @@ export async function buildBoothFromSpecInScene(
         });
         scultaItemIds.push(saved.nodeId);
       } else if (task.kind === 'floor-unit') {
+        // Preserves deck-aware vertical positionM[1] (toM(platformHeightMm) when on deck, 0 when off deck)
         const res = await installScultaFloorAssembly({
           name: task.label,
           script: task.script,
-          position: task.positionM,
+          position: [task.positionM[0], task.positionM[1], task.positionM[2]],
           rotationY: task.rotationY,
           includeSvg: true,
           onInvalidate: opts.onInvalidate,

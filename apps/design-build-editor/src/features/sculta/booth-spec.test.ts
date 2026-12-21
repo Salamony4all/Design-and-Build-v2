@@ -8,6 +8,7 @@ import {
   BOOTH_PRESETS,
   compileBoothScultaPlan,
   compileBoothSpecToPascalExtraction,
+  normalizeBoothSpecWithLayout,
   parseAndNormalizeBoothSpec,
   synthesizeBoothSpecFromBrief,
 } from './booth-spec';
@@ -151,6 +152,322 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     expect(body.summary.wallCount).toBe(4); // back + left + 2 storage partitions
     expect(body.summary.doorCount).toBe(1);
     expect(body.summary.scultaCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('enforces single Sculta platform owner (Policy A), strips duplicate PLATFORM_H/baseDeck, keeps Pascal slab fixed, and handles orphan platform', () => {
+    const res = normalizeBoothSpecWithLayout({
+      version: 1,
+      title: 'Duplicate Platform Guard Booth',
+      footprintMm: { width: 8000, depth: 5000, height: 3000 },
+      boothType: 'inline-1-open',
+      platform: { heightMm: 120, toeKickLed: true },
+      pascal: { storageRoom: null, furniture: [] },
+      sculta: [
+        {
+          kind: 'structure-addon',
+          label: 'Primary Canopy',
+          hostWall: 'back',
+          side: 'front',
+          structureKind: 'canopy',
+          offsetXmm: 0,
+          params: { W: 5000, D: 2200, H: 3000, SWEEPING_RIBS: 1, PLATFORM_H: 120, PLATFORM_LED: 1 },
+        },
+        {
+          kind: 'structure-addon',
+          label: 'Secondary Shell',
+          hostWall: 'left',
+          side: 'front',
+          structureKind: 'shell',
+          offsetXmm: 0,
+          params: { W: 3600, D: 1600, H: 3000, PLATFORM_H: 120, PLATFORM_LED: 1 },
+        },
+        {
+          kind: 'floor-unit',
+          label: 'Counter With Conflicting Deck',
+          xMm: 6200,
+          yMm: 3600,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation',
+            title: 'Counter',
+            widthMm: 1600,
+            depthMm: 650,
+            heightMm: 1050,
+            baseDeck: { shape: 'rect', widthMm: 2000, depthMm: 1200, heightMm: 100, ledEdge: true },
+            modules: [{ kind: 'counter-unit', widthMm: 1600, depthMm: 650, heightMm: 1050 }],
+          },
+        },
+      ],
+    });
+
+    const primary = res.spec.sculta[0]!;
+    const secondary = res.spec.sculta[1]!;
+    const counter = res.spec.sculta[2]!;
+    expect(primary.kind === 'structure-addon' && primary.params.PLATFORM_H).toBe(120);
+    expect(primary.kind === 'structure-addon' && primary.params.PLATFORM_LED).toBe(1);
+    expect(secondary.kind === 'structure-addon' && secondary.params.PLATFORM_H).toBe(0);
+    expect(secondary.kind === 'structure-addon' && secondary.params.PLATFORM_LED).toBe(0);
+    expect(counter.kind === 'floor-unit' && counter.spec.baseDeck).toBeNull();
+    expect(res.deckRectMm).toMatchObject({ heightMm: 120, ownerKind: 'structure-addon', ownerIndex: 0 });
+    expect(res.notes.some((n) => /Zeroed duplicate PLATFORM_H/i.test(n))).toBe(true);
+    expect(res.notes.some((n) => /Stripped baseDeck/i.test(n))).toBe(true);
+
+    // Pascal slab stays fixed architectural subfloor (elevationM: 0, thicknessM: 0.2)
+    const { extraction } = compileBoothSpecToPascalExtraction(res.spec);
+    expect(extraction.slab?.elevationM).toBe(0);
+    expect(extraction.slab?.thicknessM).toBe(0.2);
+
+    // Orphan platform.heightMm > 0 with NO structure-addon and NO floor-unit baseDeck normalizes to 0 with a note
+    const orphan = normalizeBoothSpecWithLayout({
+      version: 1,
+      title: 'No Structure Booth',
+      footprintMm: { width: 5000, depth: 4000, height: 3000 },
+      boothType: 'corner-2-open',
+      platform: { heightMm: 100, toeKickLed: true },
+      pascal: { storageRoom: null, furniture: [] },
+      sculta: [
+        {
+          kind: 'floor-unit',
+          label: 'Plain Counter',
+          xMm: 2500,
+          yMm: 2500,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation',
+            title: 'Plain Counter',
+            widthMm: 1600,
+            depthMm: 650,
+            heightMm: 1050,
+            modules: [{ kind: 'counter-unit', widthMm: 1600, depthMm: 650, heightMm: 1050 }],
+          },
+        },
+      ],
+    });
+    expect(orphan.spec.platform).toEqual({ heightMm: 0, toeKickLed: false });
+    expect(orphan.deckRectMm).toBeNull();
+    expect(orphan.notes.some((n) => /Normalized platform\.heightMm/i.test(n))).toBe(true);
+  });
+
+  it('automatically clamps back-wall and left-wall structure-addons and wall-features clear of back-left and back-right storage rooms', () => {
+    // 1. Back-left storage room [0..1600, 0..1400] on 6000x4000 corner booth
+    const backLeft = normalizeBoothSpecWithLayout({
+      version: 1,
+      title: 'Back-Left Storage Clamp',
+      footprintMm: { width: 6000, depth: 4000, height: 3000 },
+      boothType: 'corner-2-open',
+      platform: { heightMm: 0, toeKickLed: false },
+      pascal: {
+        storageRoom: { corner: 'back-left', widthMm: 1600, depthMm: 1400, doorSide: 'east' },
+        furniture: [],
+      },
+      sculta: [
+        {
+          kind: 'structure-addon',
+          label: 'Back Canopy',
+          hostWall: 'back',
+          side: 'front',
+          structureKind: 'canopy',
+          offsetXmm: 0, // intentionally centered -> would hit [0..1600] storage without clamping
+          params: { W: 5400, D: 2000, H: 3000, SWEEPING_RIBS: 1 },
+        },
+        {
+          kind: 'wall-feature',
+          label: 'Left Wall Feature',
+          hostWall: 'left',
+          side: 'front',
+          spec: {
+            kind: 'wall-elevation',
+            title: 'Left Feature',
+            elements: [
+              { kind: 'fluted-niche', u0: 0.05, u1: 0.95, v0: 0.1, v1: 0.9, slatCount: 12 },
+            ],
+          },
+        },
+      ],
+    });
+
+    const backCanopy = backLeft.spec.sculta[0]!;
+    expect(backCanopy.kind).toBe('structure-addon');
+    if (backCanopy.kind === 'structure-addon') {
+      // Back wall spans X=0..6000, storage blocks X<=1750 -> canopy left edge must stay >= 1750
+      const centerX = 3000 + backCanopy.offsetXmm;
+      const leftEdge = centerX - backCanopy.params.W / 2;
+      const rightEdge = centerX + backCanopy.params.W / 2;
+      expect(leftEdge).toBeGreaterThanOrEqual(1748);
+      expect(rightEdge).toBeLessThanOrEqual(5852);
+    }
+
+    const leftFeature = backLeft.spec.sculta[1]!;
+    expect(leftFeature.kind).toBe('wall-feature');
+    if (leftFeature.kind === 'wall-feature') {
+      // Left wall runs [0,4000]->[0,0]; back-left storage [0..1400] blocks u in [2450..4000] (u > 0.6125)
+      const el = leftFeature.spec.elements[0]!;
+      expect(el.kind).toBe('fluted-niche');
+      if (el.kind === 'fluted-niche') {
+        expect(el.u1).toBeLessThanOrEqual(2460 / 4000 + 0.005);
+      }
+    }
+
+    // 2. Back-right storage room [4400..6000, 0..1400] on inline booth
+    const backRight = normalizeBoothSpecWithLayout({
+      version: 1,
+      title: 'Back-Right Storage Clamp',
+      footprintMm: { width: 6000, depth: 4000, height: 3000 },
+      boothType: 'inline-1-open',
+      platform: { heightMm: 0, toeKickLed: false },
+      pascal: {
+        storageRoom: { corner: 'back-right', widthMm: 1600, depthMm: 1400, doorSide: 'west' },
+        furniture: [],
+      },
+      sculta: [
+        {
+          kind: 'structure-addon',
+          label: 'Back Shell',
+          hostWall: 'back',
+          side: 'front',
+          structureKind: 'shell',
+          offsetXmm: 0,
+          params: { W: 5400, D: 2000, H: 3000 },
+        },
+        {
+          kind: 'structure-addon',
+          label: 'Right Canopy',
+          hostWall: 'right',
+          side: 'front',
+          structureKind: 'canopy',
+          offsetXmm: 0,
+          params: { W: 3600, D: 1600, H: 3000 },
+        },
+      ],
+    });
+
+    const brShell = backRight.spec.sculta[0]!;
+    if (brShell.kind === 'structure-addon') {
+      const centerX = 3000 + brShell.offsetXmm;
+      expect(centerX + brShell.params.W / 2).toBeLessThanOrEqual(4252); // >= 150 mm clear of storage west wall (4400)
+      expect(centerX - brShell.params.W / 2).toBeGreaterThanOrEqual(148);
+    }
+    const rightCanopy = backRight.spec.sculta[1]!;
+    if (rightCanopy.kind === 'structure-addon') {
+      // Right wall runs [6000,0]->[6000,4000]; storage [0..1400] blocks u in [0..1550]
+      const centerU = 2000 + rightCanopy.offsetXmm;
+      expect(centerU - rightCanopy.params.W / 2).toBeGreaterThanOrEqual(1548);
+      expect(centerU + rightCanopy.params.W / 2).toBeLessThanOrEqual(3852);
+    }
+  });
+
+  it('applies Policy A deck-aware elevation and anti-straddle rule to both Sculta floor-units and Pascal furniture', () => {
+    // 8000x5000 corner booth; canopy on back wall W=4400, D=2400, offsetX=0, PLATFORM_H=100
+    // -> raised deck covers X=[1800..6200], Y=[100..2500], height=100 mm
+    const raw = {
+      version: 1 as const,
+      title: 'Deck Elevation & Anti-Straddle Test',
+      footprintMm: { width: 8000, depth: 5000, height: 3000 },
+      boothType: 'corner-2-open' as const,
+      platform: { heightMm: 100, toeKickLed: true },
+      pascal: {
+        storageRoom: null,
+        furniture: [
+          // 1. Fully inside deck [1800..6200, 100..2500]
+          { kind: 'coffee-table' as const, label: 'On-Deck Table', xMm: 4000, yMm: 1300, rotationDeg: 0 },
+          // 2. Clearly outside deck
+          { kind: 'lounge-chair' as const, label: 'Off-Deck Chair', xMm: 4000, yMm: 4000, rotationDeg: 0 },
+          // 3. Straddling the south deck edge (y=2500, table depth=600 -> y=2200..2800)
+          { kind: 'coffee-table' as const, label: 'Straddling Table', xMm: 3000, yMm: 2500, rotationDeg: 0 },
+        ],
+      },
+      sculta: [
+        {
+          kind: 'structure-addon' as const,
+          label: 'Deck Canopy',
+          hostWall: 'back' as const,
+          side: 'front' as const,
+          structureKind: 'canopy' as const,
+          offsetXmm: 0,
+          params: { W: 4400, D: 2400, H: 3000, SWEEPING_RIBS: 1, PLATFORM_H: 100, PLATFORM_LED: 1 },
+        },
+        {
+          // A. Floor counter fully inside deck [1800..6200, 100..2500] -> y = 0.10 m
+          kind: 'floor-unit' as const,
+          label: 'On-Deck Counter',
+          xMm: 4000,
+          yMm: 1800,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation' as const,
+            title: 'On-Deck Counter',
+            widthMm: 1600,
+            depthMm: 650,
+            heightMm: 1050,
+            modules: [{ kind: 'counter-unit' as const, widthMm: 1600, depthMm: 650, heightMm: 1050 }],
+          },
+        },
+        {
+          // B. Floor counter cleanly outside deck -> y = 0 m
+          kind: 'floor-unit' as const,
+          label: 'Off-Deck Counter',
+          xMm: 6600,
+          yMm: 3900,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation' as const,
+            title: 'Off-Deck Counter',
+            widthMm: 1600,
+            depthMm: 650,
+            heightMm: 1050,
+            modules: [{ kind: 'counter-unit' as const, widthMm: 1600, depthMm: 650, heightMm: 1050 }],
+          },
+        },
+        {
+          // C. Floor counter straddling deck south edge (y=2500, depth=650 -> y=2175..2825) -> pushed outside deck at y = 0 m
+          kind: 'floor-unit' as const,
+          label: 'Straddling Counter',
+          xMm: 4500,
+          yMm: 2500,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation' as const,
+            title: 'Straddling Counter',
+            widthMm: 1600,
+            depthMm: 650,
+            heightMm: 1050,
+            modules: [{ kind: 'counter-unit' as const, widthMm: 1600, depthMm: 650, heightMm: 1050 }],
+          },
+        },
+      ],
+    };
+
+    const { spec, deckRectMm, furnitureElevationsM } = compileBoothSpecToPascalExtraction(raw);
+    expect(deckRectMm).toEqual({
+      x0: 1800,
+      y0: 100,
+      x1: 6200,
+      y1: 2500,
+      heightMm: 100,
+      ownerKind: 'structure-addon',
+      ownerIndex: 0,
+    });
+
+    // Pascal furniture elevations & anti-straddle push
+    expect(furnitureElevationsM['booth_furn_1']).toBeCloseTo(0.1, 4); // On-Deck Table -> y = 0.10 m
+    expect(furnitureElevationsM['booth_furn_2']).toBe(0); // Off-Deck Chair -> y = 0
+    expect(furnitureElevationsM['booth_furn_3']).toBe(0); // Straddling Table -> pushed clear at y = 0
+    const stradTable = spec.pascal.furniture[2]!;
+    expect(stradTable.yMm - (stradTable.depthMm ?? 600) / 2).toBeGreaterThanOrEqual(deckRectMm!.y1);
+
+    // Sculta floor-units elevations & anti-straddle push
+    const scultaTasks = compileBoothScultaPlan(raw);
+    const onDeckTask = scultaTasks.find((t) => t.kind === 'floor-unit' && t.label === 'On-Deck Counter');
+    const offDeckTask = scultaTasks.find((t) => t.kind === 'floor-unit' && t.label === 'Off-Deck Counter');
+    const stradTask = scultaTasks.find((t) => t.kind === 'floor-unit' && t.label === 'Straddling Counter');
+
+    expect(onDeckTask?.kind === 'floor-unit' && onDeckTask.positionM[1]).toBeCloseTo(0.1, 4);
+    expect(offDeckTask?.kind === 'floor-unit' && offDeckTask.positionM[1]).toBe(0);
+    expect(stradTask?.kind === 'floor-unit' && stradTask.positionM[1]).toBe(0);
+    if (stradTask?.kind === 'floor-unit') {
+      // Straddling counter pushed clear of deck y1 = 2500 mm (center y >= 2500 + 325 = 2825 mm -> 2.825 m)
+      expect(stradTask.positionM[2]).toBeGreaterThanOrEqual(2.825);
+    }
   });
 });
 

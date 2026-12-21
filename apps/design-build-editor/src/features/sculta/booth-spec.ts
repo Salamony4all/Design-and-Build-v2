@@ -78,6 +78,7 @@ export const BoothFurnitureItemSchema = z.object({
   label: z.string().min(1).max(60).optional(),
   xMm: z.number().finite(),
   yMm: z.number().finite(),
+  elevationMm: z.number().finite().min(0).max(400).optional(),
   rotationDeg: z.number().finite().default(0),
   widthMm: z.number().finite().min(300).max(3600).optional(),
   depthMm: z.number().finite().min(300).max(2400).optional(),
@@ -170,6 +171,7 @@ export const BoothFloorUnitItemSchema = z.object({
   label: z.string().min(1).max(80).optional(),
   xMm: z.number().finite(),
   yMm: z.number().finite(),
+  elevationMm: z.number().finite().min(0).max(400).optional(),
   rotationDeg: z.number().finite().default(0),
   spec: z.object({
     kind: z.literal('floor-installation').default('floor-installation'),
@@ -385,12 +387,200 @@ function resolveStorageBoxMm(spec: BoothSpec): { x0: number; y0: number; x1: num
   return { x0: 0, y0: 0, x1: sw, y1: sd };
 }
 
+export interface BoothRaisedDeckRectMm {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  heightMm: number;
+  ownerKind: 'structure-addon' | 'floor-unit';
+  ownerIndex: number;
+}
+
+export interface BoothNormalizationResult {
+  spec: BoothSpec;
+  deckRectMm: BoothRaisedDeckRectMm | null;
+  storageBoxMm: { x0: number; y0: number; x1: number; y1: number } | null;
+  clearWallSpansMm: Partial<Record<BoothWallRole, { uMin: number; uMax: number; blockedIntervals: [number, number][] }>>;
+  notes: string[];
+}
+
+function rotatedHalfExtentsMm(w: number, d: number, rotationDeg: number): [number, number] {
+  const rad = (rotationDeg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  return [Math.round((w * c + d * s) / 2), Math.round((w * s + d * c) / 2)];
+}
+
+function rectsOverlap(
+  a: { x0: number; y0: number; x1: number; y1: number },
+  b: { x0: number; y0: number; x1: number; y1: number },
+  tol = 1,
+): boolean {
+  return a.x0 < b.x1 - tol && a.x1 > b.x0 + tol && a.y0 < b.y1 - tol && a.y1 > b.y0 + tol;
+}
+
+function rectInside(
+  inner: { x0: number; y0: number; x1: number; y1: number },
+  outer: { x0: number; y0: number; x1: number; y1: number },
+  tol = 2,
+): boolean {
+  return (
+    inner.x0 >= outer.x0 - tol &&
+    inner.x1 <= outer.x1 + tol &&
+    inner.y0 >= outer.y0 - tol &&
+    inner.y1 <= outer.y1 + tol
+  );
+}
+
+/**
+ * Computes clear non-overlapping intervals [uMin, uMax] along a wall (measured from
+ * startMm toward endMm) outside `storageBox`, accounting for wall thickness + clearance.
+ */
+function computeWallClearSpan(
+  wall: z.infer<typeof BoothWallSchema>,
+  storageBox: { x0: number; y0: number; x1: number; y1: number } | null,
+  preferredCenterU?: number,
+): { uMin: number; uMax: number; blockedIntervals: [number, number][] } {
+  const [ax, ay] = wall.startMm;
+  const [bx, by] = wall.endMm;
+  const L = Math.hypot(bx - ax, by - ay);
+  const endMargin = Math.min(150, Math.round(L * 0.08));
+  if (!storageBox || L < 600) {
+    return { uMin: endMargin, uMax: Math.max(endMargin, roundMm(L - endMargin)), blockedIntervals: [] };
+  }
+
+  const tx = (bx - ax) / L;
+  const ty = (by - ay) / L;
+  const nx = -ty;
+  const ny = tx;
+  const storagePad = 150; // 70 mm half-partition + 80 mm mounting clearance
+  // Expand storage box by storagePad and check whether the wall runs along/through it
+  const sx0 = storageBox.x0 - storagePad;
+  const sy0 = storageBox.y0 - storagePad;
+  const sx1 = storageBox.x1 + storagePad;
+  const sy1 = storageBox.y1 + storagePad;
+
+  // Parametric clip of segment P(u) = A + u * T against expanded storageBox
+  // Also offset slightly inward by wall half-thickness so exterior perimeter walls touching the box detect it
+  const halfT = (wall.thicknessMm ?? 200) / 2;
+  const ox = ax + nx * Math.min(halfT, 120);
+  const oy = ay + ny * Math.min(halfT, 120);
+
+  let tMin = 0;
+  let tMax = L;
+  const clipAxis = (o: number, d: number, lo: number, hi: number): boolean => {
+    if (Math.abs(d) < 1e-6) return o >= lo && o <= hi;
+    let a = (lo - o) / d;
+    let b = (hi - o) / d;
+    if (a > b) [a, b] = [b, a];
+    tMin = Math.max(tMin, a);
+    tMax = Math.min(tMax, b);
+    return tMin <= tMax;
+  };
+
+  const hits = clipAxis(ox, tx, sx0, sx1) && clipAxis(oy, ty, sy0, sy1);
+  if (!hits || tMax - tMin < 20) {
+    return { uMin: endMargin, uMax: Math.max(endMargin, roundMm(L - endMargin)), blockedIntervals: [] };
+  }
+
+  const b0 = roundMm(clamp(tMin, 0, L));
+  const b1 = roundMm(clamp(tMax, 0, L));
+  const candidates: [number, number][] = [];
+  if (b0 - endMargin >= 600) candidates.push([endMargin, b0]);
+  if (L - endMargin - b1 >= 600) candidates.push([b1, roundMm(L - endMargin)]);
+
+  if (candidates.length === 0) {
+    // Wall is heavily obstructed; pick the side with more remaining length
+    const leftLen = Math.max(0, b0 - endMargin);
+    const rightLen = Math.max(0, L - endMargin - b1);
+    return rightLen >= leftLen
+      ? { uMin: b1, uMax: Math.max(b1, roundMm(L - endMargin)), blockedIntervals: [[b0, b1]] }
+      : { uMin: endMargin, uMax: Math.max(endMargin, b0), blockedIntervals: [[b0, b1]] };
+  }
+
+  // Choose the largest clear span; on tie, prefer the side closest to preferredCenterU
+  let best = candidates[0]!;
+  for (const cand of candidates.slice(1)) {
+    const bestLen = best[1] - best[0];
+    const candLen = cand[1] - cand[0];
+    if (candLen > bestLen + 50) {
+      best = cand;
+    } else if (Math.abs(candLen - bestLen) <= 50 && preferredCenterU !== undefined) {
+      const bestMid = (best[0] + best[1]) / 2;
+      const candMid = (cand[0] + cand[1]) / 2;
+      if (Math.abs(candMid - preferredCenterU) < Math.abs(bestMid - preferredCenterU)) {
+        best = cand;
+      }
+    }
+  }
+  return { uMin: best[0], uMax: best[1], blockedIntervals: [[b0, b1]] };
+}
+
+/**
+ * Computes exact 2D axis-aligned footprint of a wall-mounted Sculta structure's
+ * raised platform deck in booth coordinates (mm), matching `structure-mount.ts`.
+ */
+function computeWallStructureDeckRectMm(
+  wall: z.infer<typeof BoothWallSchema>,
+  side: 'front' | 'back',
+  offsetXmm: number,
+  widthMm: number,
+  depthMm: number,
+  heightMm: number,
+  ownerIndex: number,
+): BoothRaisedDeckRectMm {
+  const [ax, ay] = wall.startMm;
+  const [bx, by] = wall.endMm;
+  const L = Math.max(1, Math.hypot(bx - ax, by - ay));
+  const tx = (bx - ax) / L;
+  const ty = (by - ay) / L;
+  const nx = -ty;
+  const ny = tx;
+  const sign = side === 'back' ? -1 : 1;
+  const halfT = (wall.thicknessMm ?? 200) / 2;
+  const cU = L / 2 + sign * offsetXmm;
+  const uA = cU - widthMm / 2;
+  const uB = cU + widthMm / 2;
+  const dA = sign * halfT;
+  const dB = sign * (halfT + depthMm);
+
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const u of [uA, uB]) {
+    for (const d of [dA, dB]) {
+      const px = ax + tx * u + nx * d;
+      const py = ay + ty * u + ny * d;
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+  }
+  return {
+    x0: roundMm(x0),
+    y0: roundMm(y0),
+    x1: roundMm(x1),
+    y1: roundMm(y1),
+    heightMm: roundMm(heightMm),
+    ownerKind: 'structure-addon',
+    ownerIndex,
+  };
+}
+
 /**
  * Validates and deterministically normalizes any AI-produced or user-edited JSON
- * into a safe, clash-free `BoothSpec` bounded to physical booth dimensions.
+ * into a safe, clash-free `BoothSpec` bounded to physical booth dimensions,
+ * enforcing Policy (A):
+ *   1. Single Sculta platform owner (no duplicate FAB-PLT / toe-kick LED).
+ *   2. Storage-aware wall-span clamping on every wall role.
+ *   3. Deck-aware elevation + anti-straddle placement for floor-units & furniture.
  */
-export function parseAndNormalizeBoothSpec(input: unknown): BoothSpec {
+export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalizationResult {
   const parsed = BoothSpecSchema.parse(input);
+  const notes: string[] = [];
   const W = roundMm(clamp(parsed.footprintMm.width, 2500, 20000));
   const D = roundMm(clamp(parsed.footprintMm.depth, 2000, 16000));
   const H = roundMm(clamp(parsed.footprintMm.height, 2400, 5500));
@@ -439,7 +629,8 @@ export function parseAndNormalizeBoothSpec(input: unknown): BoothSpec {
   }
   normalized.pascal.walls = cleanWalls.length ? cleanWalls : buildDefaultBoothWalls(normalized);
 
-  // Map available wall roles & lengths so Sculta attachments always target an existing wall
+  // Map available wall roles -> wall definitions & lengths
+  const wallByRole = new Map<BoothWallRole, z.infer<typeof BoothWallSchema>>();
   const wallLenByRole = new Map<BoothWallRole, number>();
   for (const w of normalized.pascal.walls) {
     const role: BoothWallRole | undefined =
@@ -454,6 +645,7 @@ export function parseAndNormalizeBoothSpec(input: unknown): BoothSpec {
               ? 'spine'
               : undefined);
     if (role) {
+      wallByRole.set(role, w);
       wallLenByRole.set(role, Math.hypot(w.endMm[0] - w.startMm[0], w.endMm[1] - w.startMm[1]));
     }
   }
@@ -465,89 +657,388 @@ export function parseAndNormalizeBoothSpec(input: unknown): BoothSpec {
         : (wallLenByRole.keys().next().value ?? 'back');
 
   const storageBox = resolveStorageBoxMm(normalized);
-  const pushClearOfStorage = (x: number, y: number, pad = 450): [number, number] => {
-    let cx = clamp(roundMm(x), 450, Math.max(450, W - 450));
-    let cy = clamp(roundMm(y), 450, Math.max(450, D - 450));
-    if (
-      storageBox &&
-      cx >= storageBox.x0 - pad &&
-      cx <= storageBox.x1 + pad &&
-      cy >= storageBox.y0 - pad &&
-      cy <= storageBox.y1 + pad
-    ) {
-      // Push south into open booth floor first, or east/west if depth is tight
-      if (storageBox.y1 + pad + 350 <= D - 350) {
-        cy = storageBox.y1 + pad + 200;
-      } else if (storageBox.x1 + pad + 350 <= W - 350) {
-        cx = storageBox.x1 + pad + 200;
-      } else if (storageBox.x0 - pad - 350 >= 350) {
-        cx = storageBox.x0 - pad - 200;
-      }
+  const clearWallSpansMm: Partial<
+    Record<BoothWallRole, { uMin: number; uMax: number; blockedIntervals: [number, number][] }>
+  > = {};
+  for (const [role, wall] of wallByRole.entries()) {
+    clearWallSpansMm[role] = computeWallClearSpan(wall, storageBox);
+  }
+
+  // ---- Pass 1: Policy (A) Single Sculta Platform Owner + Storage-Aware Wall Clamping ----
+  const structureIndices = parsed.sculta
+    .map((item, idx) => (item.kind === 'structure-addon' ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  let deckOwnerKind: 'structure-addon' | 'floor-unit' | null = null;
+  let deckOwnerIdx = -1;
+  let deckHeightMm = 0;
+  let deckLed = false;
+
+  if (structureIndices.length > 0) {
+    // Choose the single owning structure-addon (first with explicit PLATFORM_H > 0, else first if platform.heightMm > 0)
+    const explicitOwnerIdx = structureIndices.find((idx) => {
+      const it = parsed.sculta[idx];
+      return it?.kind === 'structure-addon' && (it.params.PLATFORM_H ?? 0) > 0;
+    });
+    if (normalized.platform.heightMm > 0) {
+      deckOwnerKind = 'structure-addon';
+      deckOwnerIdx = explicitOwnerIdx ?? structureIndices[0]!;
+      const explicitItem = parsed.sculta[deckOwnerIdx];
+      const explicitH =
+        explicitItem?.kind === 'structure-addon' && (explicitItem.params.PLATFORM_H ?? 0) > 0
+          ? roundMm(clamp(explicitItem.params.PLATFORM_H!, 0, 250))
+          : normalized.platform.heightMm;
+      deckHeightMm = explicitH;
+      deckLed =
+        explicitItem?.kind === 'structure-addon' && explicitItem.params.PLATFORM_LED !== undefined
+          ? explicitItem.params.PLATFORM_LED > 0
+          : normalized.platform.toeKickLed;
+      normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
+    } else if (explicitOwnerIdx !== undefined) {
+      const it = parsed.sculta[explicitOwnerIdx] as BoothStructureAddonItem;
+      deckOwnerKind = 'structure-addon';
+      deckOwnerIdx = explicitOwnerIdx;
+      deckHeightMm = roundMm(clamp(it.params.PLATFORM_H ?? 0, 0, 250));
+      deckLed = (it.params.PLATFORM_LED ?? 0) > 0;
+      normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
     }
-    return [cx, cy];
-  };
+  } else {
+    // No structure-addon exists (Gap 1B): allow at most ONE floor-unit baseDeck to own the deck,
+    // otherwise normalize platform.heightMm to 0 with a clear note (never silently orphan).
+    const firstDeckUnitIdx = parsed.sculta.findIndex(
+      (it) => it.kind === 'floor-unit' && (it.spec.baseDeck?.heightMm ?? 0) > 0,
+    );
+    if (firstDeckUnitIdx >= 0) {
+      const fu = parsed.sculta[firstDeckUnitIdx] as BoothFloorUnitItem;
+      deckOwnerKind = 'floor-unit';
+      deckOwnerIdx = firstDeckUnitIdx;
+      deckHeightMm = roundMm(clamp(fu.spec.baseDeck!.heightMm, 30, 240));
+      deckLed = Boolean(fu.spec.baseDeck!.ledEdge);
+      normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
+    } else if (normalized.platform.heightMm > 0) {
+      notes.push(
+        `Normalized platform.heightMm from ${normalized.platform.heightMm} mm to 0 mm: no Sculta canopy/shell or floor-unit baseDeck exists to own a raised deck.`,
+      );
+      normalized.platform = { heightMm: 0, toeKickLed: false };
+    }
+  }
 
-  normalized.pascal.furniture = parsed.pascal.furniture.map((f) => {
-    const meta = FURNITURE_CATALOG_META[f.kind];
-    const [cx, cy] = pushClearOfStorage(f.xMm, f.yMm, 380);
-    return {
-      ...f,
-      xMm: cx,
-      yMm: cy,
-      rotationDeg: Math.round(((f.rotationDeg % 360) + 360) % 360),
-      widthMm: roundMm(f.widthMm ?? meta.widthMm),
-      depthMm: roundMm(f.depthMm ?? meta.depthMm),
-      heightMm: roundMm(f.heightMm ?? meta.heightMm),
-    };
-  });
+  let deckRectMm: BoothRaisedDeckRectMm | null = null;
 
-  // Normalize Sculta items safely within host wall / booth bounds
-  let platformAssignedToStructure = false;
-  normalized.sculta = parsed.sculta.map((item) => {
+  // Normalize structure-addon & wall-feature first so deckRectMm is known before floor placement
+  const intermediateSculta: BoothScultaItem[] = parsed.sculta.map((item, idx) => {
     if (item.kind === 'structure-addon') {
       const targetRole = wallLenByRole.has(item.hostWall) ? item.hostWall : fallbackRole;
+      const wall = wallByRole.get(targetRole);
       const wallLen = wallLenByRole.get(targetRole) ?? W;
-      const maxSpan = Math.max(1800, roundMm(wallLen - 400));
-      const maxProj = Math.max(1100, roundMm(Math.min(D - 400, 3800)));
+      const sign = item.side === 'back' ? -1 : 1;
+      const desiredCenterU = wallLen / 2 + sign * item.offsetXmm;
+      const spanInfo = wall
+        ? computeWallClearSpan(wall, storageBox, desiredCenterU)
+        : { uMin: 150, uMax: Math.max(150, roundMm(wallLen - 150)), blockedIntervals: [] };
+      clearWallSpansMm[targetRole] = spanInfo;
+
+      const clearSpan = Math.max(0, spanInfo.uMax - spanInfo.uMin);
+      const maxSpan = Math.max(1200, Math.min(roundMm(wallLen - 300), clearSpan >= 1200 ? clearSpan : roundMm(wallLen - 300)));
+      const maxProj = Math.max(1000, roundMm(Math.min(D - 400, 3800)));
+
       const p: Record<string, number> = { ...item.params };
-      p.W = roundMm(clamp(p.W ?? Math.min(maxSpan, Math.round(wallLen * 0.78)), 1600, maxSpan));
+      const rawW = p.W ?? Math.min(maxSpan, Math.round(clearSpan * 0.92));
+      p.W = roundMm(clamp(rawW, Math.min(1600, maxSpan), maxSpan));
       p.H = roundMm(clamp(p.H ?? H, 2200, H));
       p.D = roundMm(clamp(p.D ?? Math.min(maxProj, Math.round(D * 0.52)), 900, maxProj));
-      if (normalized.platform.heightMm > 0 && !platformAssignedToStructure && p.PLATFORM_H === undefined) {
-        p.PLATFORM_H = normalized.platform.heightMm;
-        p.PLATFORM_LED = normalized.platform.toeKickLed ? 1 : 0;
-        platformAssignedToStructure = true;
-      } else if ((p.PLATFORM_H ?? 0) > 0) {
-        platformAssignedToStructure = true;
+
+      // Enforce single platform owner across all structure-addons
+      if (deckOwnerKind === 'structure-addon' && idx === deckOwnerIdx && deckHeightMm > 0) {
+        p.PLATFORM_H = deckHeightMm;
+        p.PLATFORM_LED = deckLed ? 1 : 0;
+      } else {
+        if ((p.PLATFORM_H ?? 0) > 0 || (p.PLATFORM_LED ?? 0) > 0) {
+          notes.push(
+            `Zeroed duplicate PLATFORM_H/PLATFORM_LED on secondary structure "${item.label ?? item.structureKind}" to avoid double-counting FAB-PLT / toe-kick LED.`,
+          );
+        }
+        p.PLATFORM_H = 0;
+        p.PLATFORM_LED = 0;
       }
-      // Validate through structureCad so all parameters are guaranteed deterministic & clamped
+
+      // Validate via structureCad first so clamped W/D/H/PLATFORM_H are exact
       const checked = structureCad({ kind: item.structureKind, params: p });
+      const finalW = checked.params.W;
+      const finalD = checked.params.D;
+
+      // Clamp offsetXmm strictly inside [spanInfo.uMin + finalW/2, spanInfo.uMax - finalW/2]
+      const minCenterU = spanInfo.uMin + finalW / 2;
+      const maxCenterU = spanInfo.uMax - finalW / 2;
+      const clampedCenterU =
+        minCenterU <= maxCenterU
+          ? clamp(desiredCenterU, minCenterU, maxCenterU)
+          : (spanInfo.uMin + spanInfo.uMax) / 2;
+      const finalOffsetXmm = roundMm(sign * (clampedCenterU - wallLen / 2));
+
+      if (Math.abs(finalOffsetXmm - item.offsetXmm) > 2 || Math.abs(finalW - rawW) > 2) {
+        if (spanInfo.blockedIntervals.length > 0) {
+          notes.push(
+            `Clamped "${item.label ?? item.structureKind}" on wall "${targetRole}" to W=${finalW} mm, offsetX=${finalOffsetXmm} mm to stay clear of storage room.`,
+          );
+        }
+      }
+
+      if (deckOwnerKind === 'structure-addon' && idx === deckOwnerIdx && checked.platformHeightMm > 0 && wall) {
+        deckRectMm = computeWallStructureDeckRectMm(
+          wall,
+          item.side,
+          finalOffsetXmm,
+          finalW,
+          finalD,
+          checked.platformHeightMm,
+          idx,
+        );
+      }
+
       return {
         ...item,
         hostWall: targetRole,
+        offsetXmm: finalOffsetXmm,
         params: checked.params,
       };
     }
 
-    if (item.kind === 'floor-unit') {
-      const [cx, cy] = pushClearOfStorage(item.xMm, item.yMm, 450);
-      return {
-        ...item,
-        xMm: cx,
-        yMm: cy,
-        rotationDeg: Math.round(((item.rotationDeg % 360) + 360) % 360),
-      };
+    if (item.kind === 'wall-feature') {
+      const targetRole = wallLenByRole.has(item.hostWall) ? item.hostWall : fallbackRole;
+      const wall = wallByRole.get(targetRole);
+      const wallLen = wallLenByRole.get(targetRole) ?? W;
+      const spanInfo = wall ? computeWallClearSpan(wall, storageBox) : null;
+      if (spanInfo && spanInfo.blockedIntervals.length > 0 && wallLen > 0) {
+        const uLo = clamp(spanInfo.uMin / wallLen, 0.02, 0.92);
+        const uHi = clamp(spanInfo.uMax / wallLen, uLo + 0.06, 0.98);
+        const spanU = Math.max(0.06, uHi - uLo);
+        const remapU = (u: number) => Number(clamp(uLo + clamp(u, 0, 1) * spanU, uLo, uHi).toFixed(4));
+        const needsClamp = item.spec.elements.some((el) => {
+          if (el.kind === 'wall-sconce') return el.u < uLo || el.u > uHi;
+          return Math.min(el.u0, el.u1) < uLo || Math.max(el.u0, el.u1) > uHi;
+        });
+        if (needsClamp) {
+          notes.push(
+            `Remapped wall-feature "${item.label ?? item.spec.title}" on wall "${targetRole}" into clear span [${Math.round(uLo * 100)}%..${Math.round(uHi * 100)}%] away from storage room.`,
+          );
+          return {
+            ...item,
+            hostWall: targetRole,
+            spec: {
+              ...item.spec,
+              elements: item.spec.elements.map((el) =>
+                el.kind === 'wall-sconce'
+                  ? { ...el, u: remapU(el.u) }
+                  : { ...el, u0: remapU(Math.min(el.u0, el.u1)), u1: remapU(Math.max(el.u0, el.u1)) },
+              ),
+            },
+          };
+        }
+      }
+      return { ...item, hostWall: targetRole };
     }
 
-    // wall-feature
-    const targetRole = wallLenByRole.has(item.hostWall) ? item.hostWall : fallbackRole;
+    // floor-unit: strip conflicting baseDeck if another Sculta item owns the raised deck
+    const keepDeck = deckOwnerKind === 'floor-unit' && idx === deckOwnerIdx;
+    if (!keepDeck && item.spec.baseDeck) {
+      notes.push(
+        `Stripped baseDeck on floor-unit "${item.label ?? item.spec.title}" because another Sculta assembly already owns the booth platform.`,
+      );
+      return {
+        ...item,
+        spec: { ...item.spec, baseDeck: null },
+      };
+    }
+    return item;
+  });
+
+  // Helper: place any floor footprint [w x d] clear of storageBox AND either
+  // fully inside deckRectMm (elevation = deck.heightMm) or cleanly pushed outside deckRectMm (elevation = 0).
+  const pushClearOfBoxes = (
+    x: number,
+    y: number,
+    wMm: number,
+    dMm: number,
+    rotationDeg: number,
+    checkDeck: boolean,
+  ): { xMm: number; yMm: number; elevationMm: number } => {
+    const [hx, hy] = rotatedHalfExtentsMm(wMm, dMm, rotationDeg);
+    const padWall = 120;
+    const minX = Math.min(W / 2, hx + padWall);
+    const maxX = Math.max(minX, W - hx - padWall);
+    const minY = Math.min(D / 2, hy + padWall);
+    const maxY = Math.max(minY, D - hy - padWall);
+
+    let cx = roundMm(clamp(x, minX, maxX));
+    let cy = roundMm(clamp(y, minY, maxY));
+
+    const itemRect = (px: number, py: number) => ({
+      x0: px - hx,
+      y0: py - hy,
+      x1: px + hx,
+      y1: py + hy,
+    });
+    const inBounds = (px: number, py: number) => px >= minX && px <= maxX && py >= minY && py <= maxY;
+    const storageMargin = 140;
+    const expandedStorage = storageBox
+      ? {
+          x0: storageBox.x0 - storageMargin,
+          y0: storageBox.y0 - storageMargin,
+          x1: storageBox.x1 + storageMargin,
+          y1: storageBox.y1 + storageMargin,
+        }
+      : null;
+
+    // 1. Push clear of storage room if overlapping
+    if (expandedStorage && rectsOverlap(itemRect(cx, cy), expandedStorage)) {
+      const storageCandidates: [number, number][] = [
+        [cx, expandedStorage.y1 + hy + 80],
+        [expandedStorage.x1 + hx + 80, cy],
+        [expandedStorage.x0 - hx - 80, cy],
+        [cx, expandedStorage.y0 - hy - 80],
+        [expandedStorage.x1 + hx + 80, expandedStorage.y1 + hy + 80],
+        [expandedStorage.x0 - hx - 80, expandedStorage.y1 + hy + 80],
+      ];
+      let best: [number, number] | null = null;
+      let bestDist = Infinity;
+      for (const [tx, ty] of storageCandidates) {
+        const px = roundMm(clamp(tx, minX, maxX));
+        const py = roundMm(clamp(ty, minY, maxY));
+        if (!rectsOverlap(itemRect(px, py), expandedStorage)) {
+          const dist = Math.hypot(px - cx, py - cy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = [px, py];
+          }
+        }
+      }
+      if (best) {
+        [cx, cy] = best;
+      }
+    }
+
+    // 2. Deck-aware elevation + anti-straddle rule
+    if (checkDeck && deckRectMm && deckRectMm.heightMm > 0) {
+      const cur = itemRect(cx, cy);
+      if (rectInside(cur, deckRectMm)) {
+        return { xMm: cx, yMm: cy, elevationMm: deckRectMm.heightMm };
+      }
+      if (!rectsOverlap(cur, deckRectMm)) {
+        return { xMm: cx, yMm: cy, elevationMm: 0 };
+      }
+      // Partially straddling the raised-deck edge -> push cleanly outside deck at y = 0
+      const gap = 60;
+      const deckCandidates: [number, number][] = [
+        [cx, deckRectMm.y1 + hy + gap],
+        [deckRectMm.x1 + hx + gap, cy],
+        [deckRectMm.x0 - hx - gap, cy],
+        [cx, deckRectMm.y0 - hy - gap],
+        [deckRectMm.x1 + hx + gap, deckRectMm.y1 + hy + gap],
+        [deckRectMm.x0 - hx - gap, deckRectMm.y1 + hy + gap],
+      ];
+      let best: [number, number] | null = null;
+      let bestDist = Infinity;
+      for (const [tx, ty] of deckCandidates) {
+        const px = roundMm(tx);
+        const py = roundMm(ty);
+        if (!inBounds(px, py)) continue;
+        const r = itemRect(px, py);
+        if (rectsOverlap(r, deckRectMm)) continue;
+        if (expandedStorage && rectsOverlap(r, expandedStorage)) continue;
+        const dist = Math.hypot(px - cx, py - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = [px, py];
+        }
+      }
+      if (best) {
+        [cx, cy] = best;
+      } else {
+        // Fallback: clamp to the furthest edge from deck center while staying in booth
+        const fallbackY = deckRectMm.y1 + hy + gap <= maxY ? deckRectMm.y1 + hy + gap : maxY;
+        cy = roundMm(clamp(fallbackY, minY, maxY));
+      }
+      return { xMm: cx, yMm: cy, elevationMm: 0 };
+    }
+
+    return { xMm: cx, yMm: cy, elevationMm: 0 };
+  };
+
+  // Pass 2A: If a floor-unit owns the baseDeck, place it first to establish deckRectMm
+  if (deckOwnerKind === 'floor-unit' && deckOwnerIdx >= 0) {
+    const owner = intermediateSculta[deckOwnerIdx] as BoothFloorUnitItem;
+    const rot = Math.round(((owner.rotationDeg % 360) + 360) % 360);
+    const dw = owner.spec.baseDeck?.widthMm ?? owner.spec.widthMm ?? 1800;
+    const dd = owner.spec.baseDeck?.depthMm ?? owner.spec.depthMm ?? 1200;
+    const placed = pushClearOfBoxes(owner.xMm, owner.yMm, dw, dd, rot, false);
+    const [hx, hy] = rotatedHalfExtentsMm(dw, dd, rot);
+    deckRectMm = {
+      x0: placed.xMm - hx,
+      y0: placed.yMm - hy,
+      x1: placed.xMm + hx,
+      y1: placed.yMm + hy,
+      heightMm: deckHeightMm,
+      ownerKind: 'floor-unit',
+      ownerIndex: deckOwnerIdx,
+    };
+    intermediateSculta[deckOwnerIdx] = {
+      ...owner,
+      xMm: placed.xMm,
+      yMm: placed.yMm,
+      elevationMm: 0,
+      rotationDeg: rot,
+    };
+  }
+
+  // Pass 2B: Place all other floor-units with deck-aware elevation & anti-straddle rule
+  normalized.sculta = intermediateSculta.map((item, idx) => {
+    if (item.kind !== 'floor-unit') return item;
+    if (deckOwnerKind === 'floor-unit' && idx === deckOwnerIdx) return item;
+    const rot = Math.round(((item.rotationDeg % 360) + 360) % 360);
+    const firstMod = item.spec.modules[0] as { widthMm?: number; depthMm?: number; outerRadiusMm?: number } | undefined;
+    const fw = item.spec.widthMm ?? firstMod?.widthMm ?? (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 1600);
+    const fd = item.spec.depthMm ?? firstMod?.depthMm ?? (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 700);
+    const placed = pushClearOfBoxes(item.xMm, item.yMm, fw, fd, rot, true);
     return {
       ...item,
-      hostWall: targetRole,
+      xMm: placed.xMm,
+      yMm: placed.yMm,
+      elevationMm: placed.elevationMm,
+      rotationDeg: rot,
     };
   });
 
-  return normalized;
+  // Pass 2C: Place all Pascal furniture with storage clearance + deck-aware elevation + anti-straddle rule
+  normalized.pascal.furniture = parsed.pascal.furniture.map((f) => {
+    const meta = FURNITURE_CATALOG_META[f.kind];
+    const rot = Math.round(((f.rotationDeg % 360) + 360) % 360);
+    const fw = roundMm(f.widthMm ?? meta.widthMm);
+    const fd = roundMm(f.depthMm ?? meta.depthMm);
+    const placed = pushClearOfBoxes(f.xMm, f.yMm, fw, fd, rot, true);
+    return {
+      ...f,
+      xMm: placed.xMm,
+      yMm: placed.yMm,
+      elevationMm: placed.elevationMm,
+      rotationDeg: rot,
+      widthMm: fw,
+      depthMm: fd,
+      heightMm: roundMm(f.heightMm ?? meta.heightMm),
+    };
+  });
+
+  return {
+    spec: normalized,
+    deckRectMm,
+    storageBoxMm: storageBox,
+    clearWallSpansMm,
+    notes,
+  };
+}
+
+export function parseAndNormalizeBoothSpec(input: unknown): BoothSpec {
+  return normalizeBoothSpecWithLayout(input).spec;
 }
 
 /**
@@ -558,8 +1049,11 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
   spec: BoothSpec;
   extraction: ExtractionResult;
   wallRoleToId: Record<string, string>;
+  furnitureElevationsM: Record<string, number>;
+  deckRectMm: BoothRaisedDeckRectMm | null;
+  normalizationNotes: string[];
 } {
-  const spec = parseAndNormalizeBoothSpec(rawSpec);
+  const { spec, deckRectMm, notes: normalizationNotes } = normalizeBoothSpecWithLayout(rawSpec);
   const W = spec.footprintMm.width;
   const D = spec.footprintMm.depth;
   const H = spec.footprintMm.height;
@@ -653,6 +1147,7 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
   }
 
   const usedFamilies = new Map<string, FurnitureFamilyItemContract>();
+  const furnitureElevationsM: Record<string, number> = {};
   const furniture: FurnitureItemContract[] = spec.pascal.furniture.map((f, idx) => {
     const meta = FURNITURE_CATALOG_META[f.kind];
     if (!usedFamilies.has(meta.familyId)) {
@@ -665,8 +1160,10 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
         category: meta.category,
       });
     }
+    const id = `booth_furn_${idx + 1}`;
+    furnitureElevationsM[id] = toM(f.elevationMm ?? 0);
     return {
-      id: `booth_furn_${idx + 1}`,
+      id,
       kind: 'furniture',
       familyId: meta.familyId,
       positionM: { x: toM(f.xMm), y: toM(f.yMm) },
@@ -694,6 +1191,8 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
     orientation: (wM >= dM ? 'landscape' : 'portrait') as 'landscape' | 'portrait',
   };
 
+  // Pascal slab is strictly the fixed architectural subfloor (elevationM: 0, thicknessM: 0.2),
+  // completely decoupled from Sculta's raised booth platform so FAB-PLT is never double-counted.
   const extraction: ExtractionResult = {
     document: documentFrame,
     slab: {
@@ -705,7 +1204,7 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
         { x: wM, y: dM },
         { x: 0, y: dM },
       ],
-      thicknessM: spec.platform.heightMm > 0 ? toM(Math.max(100, spec.platform.heightMm)) : 0.2,
+      thicknessM: 0.2,
       elevationM: 0,
       provenance: { sourceKind: 'gemini', sourcePrimitiveIds: [], confidence: 1, extractionType: 'slab' },
     },
@@ -732,11 +1231,11 @@ export function compileBoothSpecToPascalExtraction(rawSpec: BoothSpec): {
         rejected: 0,
       },
       rejectedIds: [],
-      notes: [`booth-spec v1: ${spec.title} (${W}x${D}x${H}mm, ${spec.boothType})`],
+      notes: [`booth-spec v1: ${spec.title} (${W}x${D}x${H}mm, ${spec.boothType})`, ...normalizationNotes],
     },
   };
 
-  return { spec, extraction, wallRoleToId };
+  return { spec, extraction, wallRoleToId, furnitureElevationsM, deckRectMm, normalizationNotes };
 }
 
 export type CompiledBoothScultaTask =
@@ -774,7 +1273,7 @@ export function compileBoothScultaPlan(
   rawSpec: BoothSpec,
   hostWallByRole?: Partial<Record<BoothWallRole, HostWallContextMm>>,
 ): CompiledBoothScultaTask[] {
-  const spec = parseAndNormalizeBoothSpec(rawSpec);
+  const { spec, clearWallSpansMm } = normalizeBoothSpecWithLayout(rawSpec);
   const W = spec.footprintMm.width;
   const D = spec.footprintMm.depth;
   const H = spec.footprintMm.height;
@@ -825,15 +1324,16 @@ export function compileBoothScultaPlan(
       return {
         kind: 'floor-unit',
         label: item.label ?? floorSpec.title,
-        positionM: [toM(item.xMm), 0, toM(item.yMm)],
+        positionM: [toM(item.xMm), toM(item.elevationMm ?? 0), toM(item.yMm)],
         rotationY: (item.rotationDeg * Math.PI) / 180,
         script,
         spec: floorSpec,
       };
     }
 
-    // wall-feature
-    const hostCtx: HostWallContextMm = hostWallByRole?.[item.hostWall] ?? {
+    // wall-feature: merge storage-occupied spans into hostWall openingsMm so Sculta
+    // wall layout stays clear of any storage partition corner on the same wall.
+    const baseCtx: HostWallContextMm = hostWallByRole?.[item.hostWall] ?? {
       wallId: `wall_${item.hostWall}`,
       wallLengthMm: Math.round(wallLenByRole[item.hostWall] ?? W),
       wallHeightMm: H,
@@ -841,6 +1341,24 @@ export function compileBoothScultaPlan(
       side: item.side === 'back' ? 'exterior' : 'interior',
       openingsMm: [],
     };
+    const blocked = clearWallSpansMm[item.hostWall]?.blockedIntervals ?? [];
+    const hostCtx: HostWallContextMm =
+      blocked.length > 0
+        ? {
+            ...baseCtx,
+            openingsMm: [
+              ...(baseCtx.openingsMm ?? []),
+              ...blocked.map(([u0, u1], bi) => ({
+                id: `storage_block_${bi}`,
+                kind: 'door' as const,
+                u0,
+                u1,
+                z0: 0,
+                z1: baseCtx.wallHeightMm,
+              })),
+            ],
+          }
+        : baseCtx;
     const wallSpec: WallElevationSpec = {
       kind: 'wall-elevation',
       title: item.spec.title || item.label || `Feature Wall ${idx + 1}`,
