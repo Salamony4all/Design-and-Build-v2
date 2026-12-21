@@ -5,8 +5,13 @@ import {
   tryExtractDepthReliefHeightmap,
 } from '../../../../../features/sculta/compile-sculta-server';
 import { photoWallCad } from '../../../../../features/sculta/photo-wall-cad';
-import { photoWallSchema, type PhotoWall } from '../../../../../features/sculta/photo-wall-fit';
+import {
+  photoWallSchema,
+  type PhotoWall,
+  type TraceDetailMode,
+} from '../../../../../features/sculta/photo-wall-fit';
 import { fitTracedWall, type FitMode } from '../../../../../features/sculta/fit-traces';
+import { traceRgbaWithVtracer } from '../../../../../features/sculta/vtracer-node';
 
 export const runtime = 'nodejs';
 export const maxDuration = 90;
@@ -45,7 +50,8 @@ const requestSchema = z.object({
   params: z.record(mm).optional(),
   includeStep: z.boolean().optional(),
   previewOnly: z.boolean().optional(),
-  fitMode: z.enum(['auto', 'trace', 'panels']).optional(),
+  fitMode: z.enum(['auto', 'trace', 'panels', 'fine', 'ultra']).optional(),
+  traceDetail: z.enum(['standard', 'fine', 'ultra']).optional(),
   keepAspect: z.boolean().optional(),
   applyReferenceSkin: z.boolean().optional(),
 });
@@ -57,6 +63,7 @@ async function readPhoto(
   mode: FitMode,
   wallAspect: number,
   keepAspect: boolean,
+  traceDetail?: TraceDetailMode,
 ): Promise<PhotoWall> {
   const grid = await tryExtractDepthReliefHeightmap(dataUrl, undefined, true);
   if (!grid?.photo)
@@ -89,12 +96,18 @@ async function readPhoto(
     }
   if (bright - dark < 12)
     throw new Error('No visible wall detail. Try a clearer reference with more contrast.');
+  const detail: TraceDetailMode =
+    traceDetail ?? (mode === 'fine' || mode === 'ultra' ? mode : 'standard');
   const fit = fitTracedWall(
     { width: w, height: h, rgb, depth },
     grid.photo.traces,
     mode,
     wallAspect,
     keepAspect,
+    {
+      detail,
+      traceRgba: detail === 'fine' || detail === 'ultra' ? traceRgbaWithVtracer : undefined,
+    },
   );
   if (!fit.panels.length && !fit.circle && !fit.sweep && !fit.shapes?.length) {
     if (!grid.cncHeightmapPngBase64)
@@ -142,6 +155,7 @@ export async function POST(req: Request) {
         parsed.data.fitMode ?? 'auto',
         hostWall.wallLengthMm / hostWall.wallHeightMm,
         !!parsed.data.keepAspect,
+        parsed.data.traceDetail,
       ));
     if (
       fit.relief &&

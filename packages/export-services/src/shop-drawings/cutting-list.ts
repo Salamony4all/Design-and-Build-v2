@@ -193,6 +193,9 @@ const ROLE_ALIASES: Record<string, FabricationPartRole> = {
   rail: 'linear',
   post: 'linear',
   shell: 'decor',
+  branch: 'decor',
+  leaf: 'decor',
+  medallion: 'decor',
 };
 
 export function parseScultaAnnotations(script: string): ScultaAssemblyAnnotations {
@@ -366,6 +369,7 @@ export function humanizeMaterialCode(code: string): string {
 function inferRoleFromGroupAndMaterial(group: string, name: string, matCode: string, dims: [number, number, number]): FabricationPartRole {
   const hay = `${group} ${name} ${matCode}`.toLowerCase();
   if (/hardware|pull|handle|hinge|foot|cleat|led/.test(hay)) return 'hardware';
+  if (/wall\/(?:branch|leaf)|medallion|botanical/.test(hay)) return 'decor';
   if (/shell|solid_surface/.test(hay)) return 'decor';
   if (/post|glulam/.test(hay) || (/rail/.test(hay) && /oak|walnut|wood|timber|glulam/.test(hay))) return 'linear';
   if (/rail/.test(hay)) return 'hardware';

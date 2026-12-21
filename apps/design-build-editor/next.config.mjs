@@ -26,13 +26,15 @@ const nextConfig = {
   // collection and at request time ("a is not a function", i.e. the underlying
   // ERR_REQUIRE_ASYNC_MODULE).
   //
-  // Only 'mupdf' itself is externalized. The workspace package
+  // Only 'mupdf' and '@visioncortex/vtracer' themselves are externalized (both
+  // ship Node-targeted WASM modules that must load at Node runtime instead of
+  // being inlined by webpack). The workspace package
   // design-build-extraction-mupdf must STAY transpiled: it ships raw
   // TypeScript with extensionless relative imports, which Node cannot load
   // natively (ERR_MODULE_NOT_FOUND on ./mupdf-pure). Webpack keeps compiling
   // that package, but the `import * as mupdf from 'mupdf'` edge inside it now
   // resolves to a runtime external instead of being inlined.
-  serverExternalPackages: ['mupdf'],
+  serverExternalPackages: ['mupdf', '@visioncortex/vtracer'],
   transpilePackages: [
     '@pascal-app/core',
     '@pascal-app/viewer',

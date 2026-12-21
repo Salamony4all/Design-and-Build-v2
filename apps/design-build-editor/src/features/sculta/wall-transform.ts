@@ -6,7 +6,19 @@ export type WallDraft = { photo: PhotoWall; params: Record<string, number> };
 export type CanvasCad = ReturnType<typeof photoWallCad>;
 export type Box = { x: number; y: number; w: number; h: number };
 export type Handle = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'se' | 'nw' | 'sw';
-export type Part = { id: string; label: string; box: Box; panelIndex?: number; slats?: string; members?:number[]; kind?:'branch'|'leaf' };
+export type Part = {
+  id: string;
+  label: string;
+  box: Box;
+  panelIndex?: number;
+  slats?: string;
+  members?: number[];
+  kind?: 'branch' | 'leaf';
+  /** Doubled shoelace area in normalized [0,1]^2 coordinates for organic shrink guards. */
+  normArea2?: number;
+  /** Minimum proportional scale factor that preserves every member above validShape's 1e-6 area floor. */
+  minMemberScale?: number;
+};
 type Wall = Pick<HostWallContextMm, 'wallLengthMm' | 'wallHeightMm'>;
 const limit = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const mm = (n: number) => Math.round(n * 10) / 10;
@@ -49,30 +61,60 @@ export function wallParts(photo: PhotoWall, wall: Wall, cad: CanvasCad) {
       label: 'Carved relief',
       box: photo.reliefBox ? fromBox(photo.reliefBox) : { x: 0, y: 0, w: W, h: H },
     });
-  const groups=new Map<number,number[]>();
-  let branch=0,leaf=0;
+  const groups = new Map<number, number[]>();
+  let branch = 0;
+  let leaf = 0;
+  let custom = 0;
+  const doubledArea = (pts: readonly [number, number][]) =>
+    Math.abs(
+      pts.reduce((sum, [px, py], idx) => {
+        const [qx, qy] = pts[(idx + 1) % pts.length];
+        return sum + px * qy - py * qx;
+      }, 0),
+    );
   photo.shapes?.forEach((s, i) => {
     const xs = s.points.map(([x]) => x * W),
       ys = s.points.map(([, y]) => y * H);
     const x = Math.min(...xs),
       y = Math.min(...ys);
+    const normArea2 = doubledArea(s.points);
     parts.push({
       id: 'shape-' + i,
-      kind:s.kind,
-      label: s.kind==='branch' ? 'Branch '+ ++branch : s.kind==='leaf' ? 'Leaf '+ ++leaf :
-        (s.slats ? 'Fluted shape ' : s.smooth?.some(Boolean) ? 'Curved shape ' : 'Shape ') + (i + 1),
+      kind: s.kind,
+      normArea2,
+      label:
+        s.kind === 'branch'
+          ? 'Branch ' + ++branch
+          : s.kind === 'leaf'
+            ? 'Leaf ' + ++leaf
+            : (s.slats ? 'Fluted shape ' : s.smooth?.some(Boolean) ? 'Curved shape ' : 'Shape ') + ++custom,
       box: { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y },
     });
-    if(s.kind && s.motif!==undefined){
-      const group=groups.get(s.motif)??[];
+    if (s.kind && s.motif !== undefined) {
+      const group = groups.get(s.motif) ?? [];
       group.push(i);
-      groups.set(s.motif,group);
+      groups.set(s.motif, group);
     }
   });
-  for(const [id,members] of groups){
-    const bounds=members.map(i=>parts.find(p=>p.id==='shape-'+i)!.box);
-    const x=Math.min(...bounds.map(b=>b.x)),y=Math.min(...bounds.map(b=>b.y));
-    parts.push({id:'motif-'+id,label:'Organic group '+(id+1)+' ('+members.length+')',members,box:{x,y,w:Math.max(...bounds.map(b=>b.x+b.w))-x,h:Math.max(...bounds.map(b=>b.y+b.h))-y}});
+  // `validShape` requires doubled normalized area > 1e-6; keep a 1.6x safety floor.
+  const MIN_ORGANIC_AREA2 = 1.6e-6;
+  for (const [id, members] of groups) {
+    const memberParts = members.map((i) => parts.find((p) => p.id === 'shape-' + i)!);
+    const bounds = memberParts.map((p) => p.box);
+    const x = Math.min(...bounds.map((b) => b.x)),
+      y = Math.min(...bounds.map((b) => b.y));
+    const minMemberScale = memberParts.reduce((maxScale, m) => {
+      const a2 = m.normArea2 ?? 0;
+      const reqAreaScale = a2 > 0 ? Math.sqrt(MIN_ORGANIC_AREA2 / a2) : 0;
+      return Math.max(maxScale, reqAreaScale);
+    }, 0);
+    parts.push({
+      id: 'motif-' + id,
+      label: 'Organic group ' + (id + 1) + ' (' + members.length + ')',
+      members,
+      minMemberScale,
+      box: { x, y, w: Math.max(...bounds.map((b) => b.x + b.w)) - x, h: Math.max(...bounds.map((b) => b.y + b.h)) - y },
+    });
   }
   if (photo.circle) {
     const disc = cad.elevation.discCandidate;
@@ -122,7 +164,19 @@ export function transformBox(
     south = handle.includes('s');
   const guides: Guides = {};
   if (options.snapMm && !disc) {
-    const other = options.others?.filter((p) => p.id !== part.id).map((p) => p.box) ?? [];
+    // Exclude a motif group's own member shapes (and an organic shape's own
+    // parent motif group) from snap targets so dragging never self-snaps.
+    const memberIds = part.members ? new Set(part.members.map((idx) => 'shape-' + idx)) : undefined;
+    const selfShapeIdx = part.kind && part.id.startsWith('shape-') ? Number(part.id.slice(6)) : -1;
+    const other =
+      options.others
+        ?.filter(
+          (p) =>
+            p.id !== part.id &&
+            !memberIds?.has(p.id) &&
+            !(selfShapeIdx >= 0 && p.members?.includes(selfShapeIdx)),
+        )
+        .map((p) => p.box) ?? [];
     const sx = snapAxis(
       move ? [x + dx, x + w + dx, x + w / 2 + dx] : west ? [x + dx] : east ? [x + w + dx] : [],
       [0, W, W / 2, ...other.flatMap((b) => [b.x, b.x + b.w])],
@@ -150,26 +204,80 @@ export function transformBox(
     return finish({ x: limit(mm(x + dx), pad, W - w - pad), y: limit(mm(y + dy), pad, H - h - pad), w, h });
   }
   // The mesh sculptor needs at least 75 mm to tessellate a relief.
-  const min = disc ? 100 : part.id === 'relief' ? 80 : part.kind ? 3 : 60;
+  // Align organic branch/leaf & motif group minimum shrink bounds with
+  // `validShape`'s normalized area threshold (doubled area > 1e-6) so
+  // dragging can never shrink a valid shape into an unbuildable state.
+  const MIN_ORGANIC_AREA2 = 1.6e-6;
+  const isOrganic = !!part.kind;
+  const isGroup = !!part.members?.length;
+  let minW = disc ? 100 : part.id === 'relief' ? 80 : isOrganic ? 3 : 60;
+  let minH = minW;
+  let minAreaProduct = 0;
+  if (isOrganic) {
+    const a2 = part.normArea2;
+    if (a2 && a2 > 0 && w > 0 && h > 0) {
+      // Scaling box (w, h) -> (width, height) scales area by (width * height) / (w * h).
+      // Require a2 * (width * height) / (w * h) >= MIN_ORGANIC_AREA2.
+      minAreaProduct = (MIN_ORGANIC_AREA2 / a2) * w * h;
+    } else {
+      // Conservative fallback assuming >= 0.35 polygon fill inside its bounding box.
+      minAreaProduct = (MIN_ORGANIC_AREA2 / (2 * 0.35)) * W * H;
+    }
+    if ((west || east) && !(north || south) && h > 0) {
+      minW = Math.max(minW, Math.min(w, Math.ceil((minAreaProduct / h) * 10) / 10));
+    } else if ((north || south) && !(west || east) && w > 0) {
+      minH = Math.max(minH, Math.min(h, Math.ceil((minAreaProduct / w) * 10) / 10));
+    } else {
+      const ratio = w > 0 && h > 0 ? Math.sqrt(minAreaProduct / (w * h)) : 0;
+      minW = Math.max(minW, Math.min(w, Math.ceil(w * ratio * 10) / 10));
+      minH = Math.max(minH, Math.min(h, Math.ceil(h * ratio * 10) / 10));
+    }
+  } else if (isGroup) {
+    const reqScale = part.minMemberScale ?? 0;
+    const reqW = Math.min(w, Math.ceil(w * reqScale * 10) / 10);
+    const reqH = Math.min(h, Math.ceil(h * reqScale * 10) / 10);
+    minW = Math.max(10, reqW);
+    minH = Math.max(10, reqH);
+    if ((west || east) && !(north || south)) {
+      minW = Math.max(minW, Math.min(w, Math.ceil(w * reqScale * reqScale * 10) / 10));
+    } else if ((north || south) && !(west || east)) {
+      minH = Math.max(minH, Math.min(h, Math.ceil(h * reqScale * reqScale * 10) / 10));
+    }
+    minAreaProduct = reqScale * reqScale * w * h;
+  }
+  const min = Math.max(minW, minH);
   const maxW = west ? x + w - pad : W - x - pad,
     maxH = north ? y + h - pad : H - y - pad;
   const rawW = w + (west ? -dx : east ? dx : 0),
     rawH = h + (north ? -dy : south ? dy : 0);
-  let width = west || east ? limit(mm(rawW), min, maxW) : w;
-  let height = north || south ? limit(mm(rawH), min, maxH) : h;
+  let width = west || east ? limit(mm(rawW), Math.min(minW, maxW), maxW) : w;
+  let height = north || south ? limit(mm(rawH), Math.min(minH, maxH), maxH) : h;
+  if (minAreaProduct > 0 && width * height < minAreaProduct) {
+    if ((west || east) && (north || south)) {
+      const bump = Math.sqrt(minAreaProduct / Math.max(1e-6, width * height));
+      width = limit(Math.ceil(width * bump * 10) / 10, width, maxW);
+      height = limit(Math.ceil(height * bump * 10) / 10, height, maxH);
+    } else if (west || east) {
+      width = limit(Math.ceil((minAreaProduct / Math.max(1e-6, height)) * 10) / 10, width, maxW);
+    } else if (north || south) {
+      height = limit(Math.ceil((minAreaProduct / Math.max(1e-6, width)) * 10) / 10, height, maxH);
+    }
+  }
   if (disc || (options.proportional && (west || east) && (north || south))) {
     const relativeX = rawW / w,
       relativeY = rawH / h;
     const factor = Math.abs(relativeX - 1) > Math.abs(relativeY - 1) ? relativeX : relativeY;
     const boundW = west || east ? maxW : 2 * (Math.min(x + w / 2, W - x - w / 2) - pad);
     const boundH = north || south ? maxH : 2 * (Math.min(y + h / 2, H - y - h / 2) - pad);
-    const scale = limit(factor, Math.max(min / w, min / h), Math.min(boundW / w, boundH / h));
+    const minScale = Math.max(minW / w, minH / h, minAreaProduct > 0 ? Math.sqrt(minAreaProduct / Math.max(1e-6, w * h)) : 0);
+    const scale = limit(factor, Math.min(minScale, Math.min(boundW / w, boundH / h)), Math.min(boundW / w, boundH / h));
     width = w * scale;
     height = h * scale;
     if (disc) width = height = Math.floor(width + 1e-6);
     delete guides.x;
     delete guides.y;
   }
+  void min;
   return finish({
     x: west ? x + w - width : east ? x : x + (w - width) / 2,
     y: north ? y + h - height : south ? y : y + (h - height) / 2,

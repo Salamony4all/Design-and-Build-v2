@@ -667,3 +667,140 @@ export function buildStructureAddonBoqRows(
 
   return rows;
 }
+
+export interface FeatureWallBoqRow {
+  id: string;
+  nodeId: string;
+  hostId?: string;
+  code: 'FAB-MED' | 'FAB-BOT';
+  division: 'joinery';
+  category: string;
+  brand: string;
+  model: string;
+  description: string;
+  qty: number;
+  unit: 'Nos' | 'Set';
+  rate: number;
+  amount: number;
+  basis: string;
+  dimensionsMm: string;
+  leadTimeDays: number;
+  finishes: { role: string; code: string; name: string; hex: string }[];
+  tagKeys: string[];
+}
+
+/**
+ * Generates deterministic Division 2 BOQ takeoff rows for saved Sculta feature
+ * walls carrying circular medallions (`circle`) and/or `ALU_BRONZE_PVD` organic
+ * botanical appliqués (`branch` / `leaf`), without duplicating or altering parent
+ * wall paint/length or Track 1 Structure Add-on rows.
+ */
+export function buildBotanicalFeatureWallBoqRows(
+  rawNodes: Record<string, unknown> | undefined | null,
+): FeatureWallBoqRow[] {
+  const rows: FeatureWallBoqRow[] = [];
+  if (!rawNodes || typeof rawNodes !== 'object') return rows;
+
+  for (const [id, raw] of Object.entries(rawNodes)) {
+    const node = raw as Record<string, unknown> | undefined;
+    if (!node || node.type !== 'item' || node.visible === false) continue;
+    if (extractStructureAddonMetadata(node)) continue;
+    const meta = (node.metadata && typeof node.metadata === 'object' ? node.metadata : undefined) as
+      | { hidden?: boolean; isGuide?: boolean; scultaAssembly?: ScultaAssemblyMetadata }
+      | undefined;
+    if (meta?.hidden === true || meta?.isGuide === true) continue;
+    const sculta = meta?.scultaAssembly;
+    const nodeId = typeof node.id === 'string' && node.id ? node.id : id;
+    const photoWall = sculta?.photoWall as
+      | {
+          circle?: { rx?: number; ry?: number; depth?: number };
+          shapes?: { kind?: 'branch' | 'leaf'; motif?: number }[];
+        }
+      | undefined;
+    if (!sculta || !photoWall) continue;
+
+    const hostId =
+      typeof node.wallId === 'string'
+        ? node.wallId
+        : sculta.hostWallContext?.wallId;
+    const nodeName =
+      (typeof node.name === 'string' && node.name.trim()) ||
+      sculta.manifest?.name ||
+      'Feature Wall Appliqué';
+    const params = sculta.params ?? {};
+    const hostW = sculta.hostWallContext?.wallLengthMm ?? sculta.manifest?.overallMm?.[0] ?? 3000;
+    const hostH = sculta.hostWallContext?.wallHeightMm ?? sculta.manifest?.overallMm?.[2] ?? 2800;
+
+    if (photoWall.circle) {
+      const diameterMm = Math.round(
+        Number.isFinite(params.diameter)
+          ? params.diameter!
+          : 2 * Math.min((photoWall.circle.rx ?? 0.18) * hostW, (photoWall.circle.ry ?? 0.18) * hostH),
+      );
+      const discDepthMm = Math.round(
+        Number.isFinite(params.discDepth)
+          ? params.discDepth!
+          : 14 + 28 * (photoWall.circle.depth ?? 0.5),
+      );
+      const medRate = Math.max(240, Math.round((160 + (diameterMm / 1000) * 280) / 5) * 5);
+      rows.push({
+        id: `std_FAB-MED_${nodeId}`,
+        nodeId,
+        hostId,
+        code: 'FAB-MED',
+        division: 'joinery',
+        category: 'Feature Wall Medallion & Relief',
+        brand: 'Custom Fabrication',
+        model: `${nodeName} — Ø${diameterMm} mm Medallion Disc`,
+        description: `Architectural CNC-profiled circular gypsum medallion disc (Ø${diameterMm} × ${discDepthMm} mm depth) mounted flush on host wall.`,
+        qty: 1,
+        unit: 'Nos',
+        rate: medRate,
+        amount: medRate,
+        basis: `1 circular medallion disc Ø${diameterMm} mm × ${discDepthMm} mm`,
+        dimensionsMm: `DIA ${diameterMm}x${discDepthMm}mm`,
+        leadTimeDays: 18,
+        finishes: [
+          { role: 'Medallion Disc', code: 'GYPSUM_BOARD_15MM', name: 'Architectural Gypsum Relief (Paint Grade)', hex: '#E8E3D9' },
+        ],
+        tagKeys: [`node:${nodeId}`, `type:${nodeId}`],
+      });
+    }
+
+    const shapes = Array.isArray(photoWall.shapes) ? photoWall.shapes : [];
+    const branches = shapes.filter((s) => s.kind === 'branch');
+    const leaves = shapes.filter((s) => s.kind === 'leaf');
+    const totalOrganic = branches.length + leaves.length;
+    if (totalOrganic > 0) {
+      const motifGroups = new Set(
+        shapes.filter((s) => s.kind && s.motif !== undefined).map((s) => s.motif!),
+      );
+      const motifDepthMm = Math.round(Number.isFinite(params.motifDepth) ? params.motifDepth! : 5);
+      const botRate = Math.max(320, Math.round((220 + branches.length * 45 + leaves.length * 14) / 5) * 5);
+      rows.push({
+        id: `std_FAB-BOT_${nodeId}`,
+        nodeId,
+        hostId,
+        code: 'FAB-BOT',
+        division: 'joinery',
+        category: 'Botanical Metal Wall Appliqués',
+        brand: 'Custom Fabrication',
+        model: `${nodeName} — Brushed Bronze Botanical Appliqués`,
+        description: `CNC-cut Brushed Bronze PVD aluminium botanical wall appliqué set: ${branches.length} ${branches.length === 1 ? 'branch' : 'branches'} & ${leaves.length} ${leaves.length === 1 ? 'leaf' : 'leaves'} (${motifGroups.size || 1} motif ${motifGroups.size === 1 ? 'group' : 'groups'}), ${motifDepthMm} mm relief projection.`,
+        qty: 1,
+        unit: 'Set',
+        rate: botRate,
+        amount: botRate,
+        basis: `${totalOrganic} CNC-profiled bronze botanical appliqués (${branches.length} branches, ${leaves.length} leaves, ${motifDepthMm} mm projection)`,
+        dimensionsMm: `${totalOrganic} pcs · ${motifDepthMm}mm relief`,
+        leadTimeDays: 21,
+        finishes: [
+          { role: 'Botanical Appliqués', code: 'ALU_BRONZE_PVD', name: 'Brushed Bronze PVD Aluminium', hex: '#9A7B4F' },
+        ],
+        tagKeys: [`node:${nodeId}`],
+      });
+    }
+  }
+
+  return rows;
+}

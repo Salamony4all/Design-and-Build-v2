@@ -3,9 +3,10 @@ import type { Part, WallDraft } from './wall-transform';
 export function deletePart(draft: WallDraft, part: Part): WallDraft {
   const photo = { ...draft.photo };
   const params = { ...draft.params };
-  if(part.members && photo.shapes){
-    photo.shapes=photo.shapes.filter((_,i)=>!part.members!.includes(i));
-  }else if (part.id === 'disc' && photo.circle) {
+  if (part.members && photo.shapes) {
+    photo.shapes = photo.shapes.filter((_, i) => !part.members!.includes(i));
+    if (!photo.shapes.some((s) => s.kind)) delete params.motifDepth;
+  } else if (part.id === 'disc' && photo.circle) {
     delete photo.circle;
     delete params.diameter;
     delete params.discDepth;
@@ -28,6 +29,7 @@ export function deletePart(draft: WallDraft, part: Part): WallDraft {
     if (match[1] === 'shape') {
       if (!photo.shapes?.[index]) return draft;
       photo.shapes = photo.shapes.filter((_, i) => i !== index);
+      if (!photo.shapes.some((s) => s.kind)) delete params.motifDepth;
     } else {
       if (!photo.panels[index]) return draft;
       photo.panels = photo.panels.filter((_, i) => i !== index);

@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import {
+  extractFineOrganicShapes,
   fitPhotoWall,
+  MAX_WALL_SHAPES,
   shapeSchema,
   type PhotoSamples,
   type PhotoWall,
+  type RgbaTracer,
+  type TraceDetailMode,
   type WallShape,
 } from './photo-wall-fit';
 import { localFlutes } from './local-flutes';
@@ -59,17 +63,28 @@ function vectorShapes(img: PhotoSamples, traces: unknown) {
   return shapes.sort((a, b) => a.depth - b.depth);
 }
 
-export type FitMode = 'auto' | 'trace' | 'panels';
+export type FitMode = 'auto' | 'trace' | 'panels' | 'fine' | 'ultra';
+export interface FitTracedWallOptions {
+  detail?: TraceDetailMode;
+  traceRgba?: RgbaTracer;
+}
+
 export function fitTracedWall(
   img: PhotoSamples,
   traces: unknown,
   mode: FitMode,
   wallAspect: number,
   preserve: boolean,
+  options: FitTracedWallOptions = {},
 ) {
+  const detail: TraceDetailMode =
+    options.detail ?? (mode === 'fine' || mode === 'ultra' ? mode : 'standard');
+  const fineOrganic = detail === 'fine' || detail === 'ultra';
+  const baseMode: 'auto' | 'trace' | 'panels' =
+    mode === 'fine' || mode === 'ultra' ? 'auto' : mode;
   // Keep the original depth samples for traced pixels. Only the normalized
   // positions of fully enclosed outlines move into the detected frame.
-  let frame = mode === 'auto' ? artworkFrame(img) : undefined;
+  let frame = baseMode === 'auto' ? artworkFrame(img) : undefined;
   // The rectangular outline can itself be the subject (e.g. a single
   // plaque). Don't throw away its contour to trace an empty interior.
   if (frame) {
@@ -84,7 +99,7 @@ export function fitTracedWall(
     if (hi - lo < 12) frame = undefined;
   }
   const source = frame?.image ?? img;
-  const architecture = fitPhotoWall(source, !!frame);
+  const architecture = fitPhotoWall(source, { framed: !!frame, detail: 'standard' });
   let shapes = vectorShapes(img, traces);
   if (frame) {
     const { left, right, top, bottom } = frame.crop;
@@ -99,24 +114,46 @@ export function fitTracedWall(
     });
   }
   const rawBanks = localFlutes(source);
-  const curved = mode === 'auto' && curvedBanks(source, architecture);
-  const detail = frame
+  const curved = baseMode === 'auto' && curvedBanks(source, architecture);
+  const detailLayout = frame
     ? framedBanks(source, rawBanks, architecture.circle)
     : { panels: rawBanks, shapes: [] };
-  const banks = detail.panels;
+  const banks = detailLayout.panels;
   const fullBanks = architecture.panels.filter((p) => p.slats && p.bottom - p.top > 0.8);
   const strongPanels = fullBanks.length > 0 || (architecture.panels.length >= 2 && !shapes.length);
   const local = banks.some((p) => p.horizontal || p.bottom - p.top < 0.84);
   const useTraces =
-    mode === 'trace' ||
-    (mode === 'auto' &&
-      (local ||
-        !!frame ||
-        (!strongPanels && !!banks.length) ||
-        (!strongPanels &&
-          (shapes.length >= 2 || (shapes.length && !architecture.circle && !architecture.sweep)))));
+    !fineOrganic &&
+    (baseMode === 'trace' ||
+      (baseMode === 'auto' &&
+        (local ||
+          !!frame ||
+          (!strongPanels && !!banks.length) ||
+          (!strongPanels &&
+            (shapes.length >= 2 || (shapes.length && !architecture.circle && !architecture.sweep))))));
   let result: PhotoWall;
-  if (curved) {
+  if (fineOrganic) {
+    const panels = banks.length ? banks : architecture.panels.filter((p) => p.slats);
+    const organicShapes = extractFineOrganicShapes(source, {
+      detail,
+      circle: architecture.circle,
+      panels,
+      traceRgba: options.traceRgba,
+    });
+    const baseShapes = [
+      ...detailLayout.shapes,
+      ...(architecture.shapes ?? []),
+    ];
+    const room = Math.max(0, MAX_WALL_SHAPES - baseShapes.length);
+    result = {
+      version: 1,
+      backing: architecture.backing,
+      panels,
+      circle: architecture.circle,
+      sweep: architecture.sweep?.led && !local ? architecture.sweep : undefined,
+      shapes: [...baseShapes, ...organicShapes.slice(0, room)],
+    };
+  } else if (curved) {
     result = { version: 1, backing: architecture.backing, circle: architecture.circle, ...curved };
   } else if (useTraces) {
     // A crop may contain both fine grooves and broad closed outlines. A
@@ -147,10 +184,10 @@ export function fitTracedWall(
       panels,
       shapes: [
         ...outlines,
-        ...detail.shapes,
+        ...detailLayout.shapes,
         ...(architecture.shapes ?? []).filter((s) => {
           const b = bounds(s);
-          return ![...outlines, ...detail.shapes].some((other) => {
+          return ![...outlines, ...detailLayout.shapes].some((other) => {
             const o = bounds(other);
             return (
               Math.abs(o.left + o.right - (b.left + b.right)) < 0.4 * (b.right - b.left) &&
@@ -159,21 +196,21 @@ export function fitTracedWall(
           });
         }),
       ],
-      circle: mode === 'auto' && !matched ? disc : undefined,
+      circle: baseMode === 'auto' && !matched ? disc : undefined,
       // Already traced silhouettes can vote for the same arc. Adding a
       // sweep there would fill the negative space all the way to an edge.
       sweep:
-        mode === 'auto' && architecture.sweep?.led && !local && !outlines.length
+        baseMode === 'auto' && architecture.sweep?.led && !local && !outlines.length
           ? architecture.sweep
           : undefined,
     };
-    if (!outlines.length && !panels.length && mode === 'trace')
+    if (!outlines.length && !panels.length && baseMode === 'trace')
       throw new Error('No clear closed outlines found. Crop closer or try Auto fit.');
   } else result = architecture;
   result.preservePaint = true;
   // A grid inferred from background seams is useful in Panels mode. In
   // Auto it would cover the paint behind an isolated ornament.
-  if (mode === 'auto' && result === architecture && (result.circle || result.sweep || fullBanks.length))
+  if (baseMode === 'auto' && result === architecture && (result.circle || result.sweep || fullBanks.length))
     result.panels = result.panels.filter((p) => p.slats);
   if (!result.shapes?.length && !result.panels.length && !result.circle && !result.sweep) {
     if (frame) {

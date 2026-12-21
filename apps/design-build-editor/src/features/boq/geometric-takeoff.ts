@@ -7,12 +7,14 @@ import { isPilotCommercialExcluded } from '../window-pilot/install-pilot-windows
 import type { PlanFurniture } from '../furniture/plan-furniture';
 import {
   analyzeEnclosedFloorGeometry,
+  buildBotanicalFeatureWallBoqRows,
   buildStructureAddonBoqRows,
   type DetectedRoom,
   type EnclosedColumnInput,
   type EnclosedDoorInput,
   type EnclosedItemInput,
   type EnclosedWallInput,
+  type FeatureWallBoqRow,
   type StructureAddonBoqRow,
 } from 'design-build-export-services';
 
@@ -78,6 +80,8 @@ export interface GeometricTakeoff {
   }[];
   /** Deterministic Division 2 BOQ rows for saved Sculta Structure Add-ons (Canopy / Shell). */
   structureAddonBoq?: StructureAddonBoqRow[];
+  /** Deterministic Division 2 BOQ rows for saved Sculta Medallion / Botanical Feature Walls. */
+  featureWallAddonBoq?: FeatureWallBoqRow[];
 }
 
 export interface StandaloneBoqRow {
@@ -470,6 +474,7 @@ export function computeSceneGeometricTakeoff(
   const furnitureGroups = [...groups.values()].sort((a, b) => b.count - a.count);
   const furnitureTotalCount = furnitureGroups.reduce((s, g) => s + g.count, 0);
   const structureAddonBoq = buildStructureAddonBoqRows(rawNodes);
+  const featureWallAddonBoq = buildBotanicalFeatureWallBoqRows(rawNodes);
 
   return {
     netFloorAreaM2: r2(netFloorAreaM2),
@@ -519,6 +524,7 @@ export function computeSceneGeometricTakeoff(
     },
     furnitureGroups,
     ...(structureAddonBoq.length ? { structureAddonBoq } : {}),
+    ...(featureWallAddonBoq.length ? { featureWallAddonBoq } : {}),
   };
 }
 
@@ -869,8 +875,8 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
   }
 
   // Append deterministic Division 2 rows for saved Structure Add-ons (Canopy & Shell)
-  // without altering or duplicating their host wall or host furniture items.
-  for (const sRow of takeoff.structureAddonBoq ?? []) {
+  // and Botanical / Medallion Feature Walls without duplicating parent walls or items.
+  for (const sRow of [...(takeoff.structureAddonBoq ?? []), ...(takeoff.featureWallAddonBoq ?? [])]) {
     rows.push({
       id: sRow.id,
       sn: '',

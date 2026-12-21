@@ -350,7 +350,9 @@ export function FeatureWallStudio({
               <label>
                 Detection
                 <select value={fitMode} onChange={(e) => setFitMode(e.target.value as FitMode)}>
-                  <option value="auto">Auto fit</option>
+                  <option value="auto">Auto fit (Standard)</option>
+                  <option value="fine">Fine organic / botanical</option>
+                  <option value="ultra">Ultra fine organic / botanical</option>
                   <option value="trace">Trace artwork outlines</option>
                   <option value="panels">Wall panels and slats</option>
                 </select>

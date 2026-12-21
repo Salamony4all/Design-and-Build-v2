@@ -36,7 +36,7 @@ import { copyElement, pasteElement, type CopiedElement } from './wall-clipboard'
 import { deletePart } from './delete-wall-part';
 import { partOutline, movePoint, setOutline } from './edit-outline';
 import { shapePoint, sampleShape, validShape, type Vertex } from './wall-shape';
-import type { WallShape } from './photo-wall-fit';
+import { MAX_CUSTOM_SHAPES, MAX_WALL_SHAPES, type WallShape } from './photo-wall-fit';
 import type { HostWallContextMm } from 'design-build-export-services';
 import { photoWallCad } from './photo-wall-cad';
 import {
@@ -189,7 +189,28 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
   const box = selected?.box;
   const grip = box && moveGrip(box, W, H, scale);
   const slats = selected?.slats ? cad?.paramSchema.find((s) => s.name === selected.slats) : undefined;
-  const { rectangles = [], profiles = [], holes = [], disc, discCandidate } = cad?.elevation ?? {};
+  const { rectangles = [], profiles = [], details = [], holes = [], disc, discCandidate } = cad?.elevation ?? {};
+  const allShapes = photo.shapes ?? [];
+  const regularShapeCount = allShapes.filter((s) => !s.kind).length;
+  const canDrawRegularShape =
+    !photo.relief && regularShapeCount < MAX_CUSTOM_SHAPES && allShapes.length < MAX_WALL_SHAPES;
+  // Determine whether clicking a member of a motif group drills into the
+  // individual branch/leaf (when that group or a sibling is already selected)
+  // or selects the whole motif group first.
+  const selectedMotifId = (() => {
+    if (!selected) return undefined;
+    if (selected.id.startsWith('motif-')) return Number(selected.id.slice(6));
+    if (selected.id.startsWith('shape-')) {
+      return photo.shapes?.[Number(selected.id.slice(6))]?.motif;
+    }
+    return undefined;
+  })();
+  const detailPartId = (shapeIndex?: number) => {
+    if (shapeIndex == null) return undefined;
+    const motif = photo.shapes?.[shapeIndex]?.motif;
+    if (motif === undefined) return 'shape-' + shapeIndex;
+    return selectedMotifId === motif ? 'shape-' + shapeIndex : 'motif-' + motif;
+  };
   const reliefBox = parts.find((p) => p.id === 'relief')?.box;
   const hidden =
     selected?.panelIndex !== undefined && !rectangles.some((r) => r.panelIndex === selected.panelIndex);
@@ -284,12 +305,20 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
   }
   function finishDrawing() {
     if (!drawing || disabled) return;
+    const currentShapes = value.photo.shapes ?? [];
+    if (
+      currentShapes.length >= MAX_WALL_SHAPES ||
+      currentShapes.filter((s) => !s.kind).length >= MAX_CUSTOM_SHAPES
+    ) {
+      setNotice('A wall can have at most 36 custom shapes.');
+      return;
+    }
     const shape: WallShape = { points: drawing, depth: 0.5, color: [0.74, 0.59, 0.44] };
     if (!validShape(shape)) {
       setNotice('Place at least three points without crossing edges.');
       return;
     }
-    const shapes = [...(value.photo.shapes ?? []), shape];
+    const shapes = [...currentShapes, shape];
     select('shape-' + (shapes.length - 1));
     setPointMode(true);
     commit({ ...value, photo: { ...value.photo, shapes } });
@@ -665,7 +694,7 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
             <>
               <button
                 type="button"
-                disabled={disabled || !!photo.relief || (photo.shapes?.length ?? 0) >= 36}
+                disabled={disabled || !canDrawRegularShape}
                 onClick={() => {
                   select('');
                   setPanMode(false);
@@ -827,6 +856,24 @@ export function WallDesignCanvas({ host, value, disabled = false, onChange, refe
               fill={paint(disc.color)}
             />
           )}
+          {details.map((d, i) => {
+            const targetId = detailPartId(d.shapeIndex);
+            const isMemberSelected =
+              d.shapeIndex != null &&
+              (selected?.id === 'shape-' + d.shapeIndex || selected?.members?.includes(d.shapeIndex));
+            return (
+              <polygon
+                key={`detail-${d.shapeIndex ?? i}`}
+                data-part={targetId}
+                data-detail-shape={d.shapeIndex != null ? 'shape-' + d.shapeIndex : undefined}
+                points={d.points.join(' ')}
+                fill={paint(d.color)}
+                stroke={isMemberSelected ? '#2059e8' : '#5e4324'}
+                strokeWidth={isMemberSelected ? 1.8 : 1}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
         </g>
         {reliefBox && photo.relief && (
           <image

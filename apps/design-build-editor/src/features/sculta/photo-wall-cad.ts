@@ -1,5 +1,11 @@
 import { sampleShape, validShape } from './wall-shape';
 import { shapeSlats, swapAxes } from './wall-shape-cad';
+import {
+  cleanAndSimplifyPolygon,
+  enforceMinStemWidthMm,
+  polygonIntersectsDiscMm,
+  unionPolygonsMm,
+} from './polygon-clean';
 import type { HostWallContextMm, ScultaParamSpec } from 'design-build-export-services';
 import {
   cleanPolygonCCW,
@@ -12,33 +18,51 @@ import {
 import type { PhotoBox, PhotoWall } from './photo-wall-fit';
 
 const mm = (n: number) => Math.round(n * 10) / 10;
+const mmStr = (n: number) => {
+  const v = mm(n);
+  return Object.is(v, -0) ? '0' : String(v);
+};
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 const rgb = (color: Rgb01) => '(' + color.map((v) => v.toFixed(3)).join(', ') + ')';
+const rgbCompact = (color: Rgb01) =>
+  '(' + color.map((v) => Number(v.toFixed(2)).toString()).join(',') + ')';
 const plaster = 'GYPSUM_BOARD_15MM';
 const oak = 'SOLID_OAK_BATTEN';
 const light = 'LED_WARM_2700K';
 const warm: Rgb01 = [1, 0.89, 0.64];
 type Point = [number, number];
 
-// Drop sub-millimetre samples along nearly straight runs. Keep the source
-// knots in the editable recipe, independently of the CAD tessellation.
-function detailOutline(shape:NonNullable<PhotoWall['shapes']>[number],W:number,H:number){
-  const points=sampleShape(shape).map(([x,y]):Point=>[mm((x-.5)*W),mm((1-y)*H)]);
-  for(let j=0;j<3;j++){
-    const threshold=[.22,.45,.85][j];
-    for(let i=points.length-1;i>=0&&points.length>3;i--){
-      const [x,y]=points[i],a=points[(i+points.length-1)%points.length],b=points[(i+1)%points.length];
-      const dx=b[0]-a[0],dy=b[1]-a[1];
-      const t=clamp(((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy||1),0,1);
-      if(Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy)<threshold)points.splice(i,1);
-    }
-    if(points.length<19)break;
-  }
-  if(!validShape({points:points.map(([x,z])=>[clamp(x/W+.5,0,1),clamp(z/H,0,1)])}))
+/** Deterministic byte-budget ceiling safely below Sculta's 65,536-char script cap. */
+export const PHOTO_WALL_SCRIPT_BUDGET_CHARS = 58_000;
+const MIN_BOTANICAL_STEM_MM = 2.0;
+
+// Clean and simplify organic contours via Clipper2 so every emitted outline
+// stays strictly non-self-intersecting, CCW, <= 48 points, and 0.1 mm precise
+// without falsely rejecting valid thin curves.
+function detailOutline(
+  shape: NonNullable<PhotoWall['shapes']>[number],
+  W: number,
+  H: number,
+  maxPoints = 48,
+): Point[] {
+  const raw = sampleShape(shape).map(([x, y]): Point => [mm((x - 0.5) * W), mm((1 - y) * H)]);
+  const cleaned =
+    cleanAndSimplifyPolygon(raw, {
+      maxPoints,
+      minArea: 0.4,
+      minEdge: 0.1,
+      tolerance: 0.25,
+      decimalPlaces: 1,
+    }) ??
+    enforceMinStemWidthMm(raw, MIN_BOTANICAL_STEM_MM, maxPoints);
+  if (!cleaned || cleaned.length < 3) {
     throw new Error('A fine shape is too small to build here. Enlarge it or remove the detail.');
-  const area=points.reduce((sum,[x,z],i)=>{const [u,v]=points[(i+1)%points.length];return sum+x*v-z*u},0);
-  if(area<0)points.reverse();
-  return points;
+  }
+  if (shape.kind === 'branch') {
+    const guarded = enforceMinStemWidthMm(cleaned, MIN_BOTANICAL_STEM_MM, maxPoints);
+    if (guarded && guarded.length >= 3) return guarded;
+  }
+  return cleaned;
 }
 
 // Piecewise cubic Bézier with shared tangents at every knot. Clamp handles
@@ -78,6 +102,7 @@ export function photoWallCad(
   const params: Record<string, number> = {};
   const paramSchema: ScultaParamSpec[] = [];
   const notes: string[] = [];
+  const warnings: string[] = [];
   // The elevation consumes the exact opening cuts, lattice and curve used for the CAD script.
   const rectangles: (RectXZMm & { color: Rgb01; panelIndex?: number })[] = [];
   const profiles: { points: Point[]; color: Rgb01; shapeIndex?: number }[] = [];
@@ -395,6 +420,7 @@ export function photoWallCad(
     }
     if(layers.length)notes.push(`${layers.length} custom shapes`);
   }
+  let discFront = front;
   if (photo.circle) {
     const { x, y, rx, ry, color, depth } = photo.circle;
     const cx = mm((x - 0.5) * W),
@@ -417,33 +443,220 @@ export function photoWallCad(
           `cyl(${r}, ${d}, axis="y") | move(${cx}, 0, ${cz}) | align(y, max, ${-mm(front)})`,
         );
         disc = { cx, cz, r, color };
-        front+=d;
+        // Track the medallion's front plane separately instead of shifting `front`
+        // globally so non-overlapping organic shapes remain flush on the host wall.
+        discFront = front + d;
         notes.push('Circular medallion');
       }
     } else notes.push('Disc omitted at wall edge');
   }
-  // Organic appliqués sit in front of the disk. Work in millimetres, and
-  // stagger intersecting projections so each contour remains a distinct part.
-  const botanical = photo.shapes?.flatMap((shape,i)=>shape.kind?[{shape,i}]:[])??[];
-  if(botanical.length){
-    const depth=knob('motifDepth','Organic detail depth',5,1,15);
-    const layers:(RectXZMm & {front:number})[]=[];
-    for(const {shape,i} of botanical){
-      if(!validShape(shape))throw new Error('A detail outline crosses itself.');
-      const outline=detailOutline(shape,W,H);
-      const xs=outline.map(p=>p[0]),zs=outline.map(p=>p[1]);
-      const x0=Math.min(...xs),x1=Math.max(...xs),z0=Math.min(...zs),z1=Math.max(...zs);
-      const intersects=(r: RectXZMm)=>r.x0<x1&&r.x1>x0&&r.z0<z1&&r.z1>z0;
-      if(holes.some(r=>r.x0<=x0&&r.x1>=x1&&r.z0<=z0&&r.z1>=z1))continue;
-      const back=Math.max(front,...layers.filter(intersects).map(r=>r.front));
-      const thickness=Math.max(1,Math.round(depth*(.6+.4*shape.depth)));
-      if(back+thickness>400)throw new Error('Reduce the depth or overlap of the organic details.');
-      const mask=holes.map((r,j)=>intersects(r)?' | cut(_void_'+j+')':'').join('');
-      const coords=outline.map(([x,z])=>'('+x+','+z+')').join(',');
-      part(shape.kind!, 'decor', 'ALU_BRONZE_PVD',shape.color,`extrude2d([${coords}],0,${thickness}) | rot(90,0,0) | move(0,${-mm(back)},0)${mask}`);
-      layers.push({x0,x1,z0,z1,front:back+thickness});
-      details.push({points:outline,color:shape.color,shapeIndex:i});
+  // Organic appliqués mount onto the medallion disc ONLY when they actually
+  // intersect it (via Clipper2 `intersect`); non-overlapping shapes stay flush
+  // on the host wall. Overlapping projections stagger in depth to prevent clashes.
+  const botanical = photo.shapes?.flatMap((shape, i) => (shape.kind ? [{ shape, i }] : [])) ?? [];
+  if (botanical.length) {
+    const depth = knob('motifDepth', 'Organic detail depth', 5, 1, 15);
+    interface BotanicalItem {
+      kind: 'branch' | 'leaf';
+      motif?: number;
+      shapeIndex: number;
+      outline: Point[];
+      color: Rgb01;
+      hostBack: number;
+      thickness: number;
+      bbox: RectXZMm;
+      onDisc: boolean;
     }
+
+    const items: BotanicalItem[] = [];
+    for (const { shape, i } of botanical) {
+      if (!validShape(shape)) throw new Error('A detail outline crosses itself.');
+      const outline = detailOutline(shape, W, H);
+      const xs = outline.map((p) => p[0]);
+      const zs = outline.map((p) => p[1]);
+      const x0 = Math.min(...xs);
+      const x1 = Math.max(...xs);
+      const z0 = Math.min(...zs);
+      const z1 = Math.max(...zs);
+      if (holes.some((r) => r.x0 <= x0 && r.x1 >= x1 && r.z0 <= z0 && r.z1 >= z1)) continue;
+      const onDisc = !!disc && polygonIntersectsDiscMm(outline, disc);
+      const hostBack = onDisc ? discFront : front;
+      const thickness = Math.max(1, Math.round(depth * (0.6 + 0.4 * shape.depth)));
+      items.push({
+        kind: shape.kind!,
+        motif: shape.motif,
+        shapeIndex: i,
+        outline,
+        color: shape.color,
+        hostBack,
+        thickness,
+        bbox: { x0, x1, z0, z1 },
+        onDisc,
+      });
+      // Always preserve individual branches and leaves in UI elevation state.
+      details.push({ points: outline, color: shape.color, shapeIndex: i });
+    }
+
+    const formatBotanicalLines = (
+      entries: {
+        kind: 'branch' | 'leaf';
+        outline: Point[];
+        color: Rgb01;
+        hostBack: number;
+        thickness: number;
+      }[],
+      startSeq: number,
+    ) => {
+      const lines: string[] = [];
+      const layers: (RectXZMm & { front: number })[] = [];
+      let localSeq = startSeq;
+      for (const entry of entries) {
+        const xs = entry.outline.map((p) => p[0]);
+        const zs = entry.outline.map((p) => p[1]);
+        const x0 = Math.min(...xs);
+        const x1 = Math.max(...xs);
+        const z0 = Math.min(...zs);
+        const z1 = Math.max(...zs);
+        const intersects = (r: RectXZMm) => r.x0 < x1 && r.x1 > x0 && r.z0 < z1 && r.z1 > z0;
+        const back = Math.max(entry.hostBack, ...layers.filter(intersects).map((r) => r.front));
+        if (back + entry.thickness > 400) {
+          throw new Error('Reduce the depth or overlap of the organic details.');
+        }
+        const mask = holes.map((r, j) => (intersects(r) ? `|cut(_void_${j})` : '')).join('');
+        const coords = entry.outline.map(([x, z]) => `(${mmStr(x)},${mmStr(z)})`).join(',');
+        const name = `${entry.kind}_${++localSeq}`;
+        lines.push(
+          `# @part ${name} | role=decor | grain=N | edge=NONE | material=ALU_BRONZE_PVD`,
+          `${name}=extrude2d([${coords}],0,${entry.thickness})|rot(90,0,0)|move(0,${mmStr(-back)},0)${mask}|mat("ALU_BRONZE_PVD",color=${rgbCompact(entry.color)})|group("wall/${entry.kind}")`,
+        );
+        layers.push({ x0, x1, z0, z1, front: back + entry.thickness });
+      }
+      return { lines, endSeq: localSeq };
+    };
+
+    const baseLen = script.join('\n').length + 1;
+    const measureEntries = (entries: Parameters<typeof formatBotanicalLines>[0]) => {
+      const built = formatBotanicalLines(entries, seq);
+      return {
+        ...built,
+        totalChars: baseLen + built.lines.join('\n').length,
+      };
+    };
+
+    let cadEntries = items.map(({ kind, outline, color, hostBack, thickness }) => ({
+      kind,
+      outline,
+      color,
+      hostBack,
+      thickness,
+    }));
+    let rendered = measureEntries(cadEntries);
+
+    // Guard against Sculta's 65,536-char script cap (target <= 58,000 chars):
+    // Pass 1: Union overlapping same-depth trunk/branch polygons via Clipper2
+    // during CAD compilation (keeping individual leaves selectable in UI state).
+    if (rendered.totalChars > PHOTO_WALL_SCRIPT_BUDGET_CHARS) {
+      const branchBuckets = new Map<string, BotanicalItem[]>();
+      const leafEntries: typeof cadEntries = [];
+      for (const item of items) {
+        if (item.kind === 'branch') {
+          const key = `${item.motif ?? 'u'}|${item.hostBack}|${item.thickness}`;
+          const list = branchBuckets.get(key) ?? [];
+          list.push(item);
+          branchBuckets.set(key, list);
+        } else {
+          leafEntries.push({
+            kind: item.kind,
+            outline: item.outline,
+            color: item.color,
+            hostBack: item.hostBack,
+            thickness: item.thickness,
+          });
+        }
+      }
+      const mergedBranches: typeof cadEntries = [];
+      for (const bucket of branchBuckets.values()) {
+        if (bucket.length === 1) {
+          const b = bucket[0];
+          mergedBranches.push({
+            kind: 'branch',
+            outline: b.outline,
+            color: b.color,
+            hostBack: b.hostBack,
+            thickness: b.thickness,
+          });
+        } else {
+          const merged = unionPolygonsMm(
+            bucket.map((b) => b.outline),
+            { maxPoints: 44, minAreaMm2: 0.4, decimalPlaces: 1, toleranceMm: 0.35 },
+          );
+          const rep = bucket[0];
+          for (const poly of merged) {
+            mergedBranches.push({
+              kind: 'branch',
+              outline: poly,
+              color: rep.color,
+              hostBack: rep.hostBack,
+              thickness: rep.thickness,
+            });
+          }
+        }
+      }
+      cadEntries = [...mergedBranches, ...leafEntries];
+      rendered = measureEntries(cadEntries);
+    }
+
+    // Pass 2: Progressively tighten CAD vertex counts while keeping simple CCW contours.
+    for (const maxPts of [24, 16, 12]) {
+      if (rendered.totalChars <= PHOTO_WALL_SCRIPT_BUDGET_CHARS) break;
+      cadEntries = cadEntries.map((entry) => {
+        if (entry.outline.length <= maxPts) return entry;
+        const simplified = cleanAndSimplifyPolygon(entry.outline, {
+          maxPoints: maxPts,
+          minArea: 0.4,
+          minEdge: 0.1,
+          tolerance: 0.45,
+          decimalPlaces: 1,
+        });
+        return simplified ? { ...entry, outline: simplified } : entry;
+      });
+      rendered = measureEntries(cadEntries);
+    }
+
+    // Pass 3: Hard budget guard — if still above 58 KB, keep branches + largest leaves
+    // that fit safely under the budget and emit an explicit warning.
+    if (rendered.totalChars > PHOTO_WALL_SCRIPT_BUDGET_CHARS) {
+      const polyArea = (pts: Point[]) =>
+        Math.abs(
+          pts.reduce((sum, [x, z], idx) => {
+            const [u, v] = pts[(idx + 1) % pts.length];
+            return sum + x * v - z * u;
+          }, 0) * 0.5,
+        );
+      const prioritized = cadEntries.slice().sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'branch' ? -1 : 1;
+        return polyArea(b.outline) - polyArea(a.outline);
+      });
+      const kept: typeof cadEntries = [];
+      let runningChars = baseLen;
+      for (const entry of prioritized) {
+        const probe = formatBotanicalLines([entry], seq + kept.length);
+        const addLen = probe.lines.join('\n').length + 1;
+        if (runningChars + addLen > PHOTO_WALL_SCRIPT_BUDGET_CHARS) continue;
+        kept.push(entry);
+        runningChars += addLen;
+      }
+      const omitted = prioritized.length - kept.length;
+      if (omitted > 0) {
+        const msg = `Organic motif compacted to stay within 64 KB CAD budget (${omitted} minor details omitted).`;
+        warnings.push(msg);
+        notes.push(msg);
+      }
+      rendered = measureEntries(kept);
+    }
+
+    script.push(...rendered.lines);
+    seq = rendered.endSeq;
     notes.push(`${details.length} organic details`);
   }
   const empty = seq === backingCount;
@@ -455,6 +668,7 @@ export function photoWallCad(
     params,
     relief,
     notes,
+    warnings,
     empty,
     elevation: { rectangles, profiles, details, holes, disc, discCandidate, sweepEnds, pitches },
   };

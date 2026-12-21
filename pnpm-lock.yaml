@@ -64,9 +64,15 @@ importers:
       '@supabase/supabase-js':
         specifier: ^2.103.3
         version: 2.119.2
+      '@visioncortex/vtracer':
+        specifier: ^1.0.0
+        version: 1.0.0
       assimpjs:
         specifier: 0.0.10
         version: 0.0.10
+      clipper2-ts:
+        specifier: ^3.0.1
+        version: 3.0.1
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
@@ -2424,6 +2430,10 @@ packages:
     peerDependencies:
       react: '>= 16.8.0'
 
+  '@visioncortex/vtracer@1.0.0':
+    resolution: {integrity: sha512-KA3IvAGpKeMFCLo3BxsQRlBrHKjlBUnn497uWS/sUwbrOyHEtbqROPdoPq15v3lkACt3WK7zLMp6pmHUbEebIg==}
+    engines: {node: '>=16'}
+
   '@visual-json/core@0.4.0':
     resolution: {integrity: sha512-T/HvRIp7r6SehxVnO+akV72NLv2OMBEoQdYTFbpwMi6uU2TaXQOpIOHBG4r9XBz7OqC2e8aedOwal/NtqtzyCg==}
 
@@ -2673,6 +2683,10 @@ packages:
 
   client-only@0.0.1:
     resolution: {integrity: sha512-IV3Ou0jSMzZrd3pZ48nLkT9DA7Ag1pnPzaiQhpW7c3RbcqqzvzzVu+L8gfqMp/8IM2MQtSiqaCxrrcfu8I8rMA==}
+
+  clipper2-ts@3.0.1:
+    resolution: {integrity: sha512-rNtb8/Qa9UXYM2PYaVrWSvpdwyVC30b0/cDjHv5/TbXtV/gf9L7NAuPELjMjqRgtfTErJGqYCZS1m95qyPh5ew==}
+    engines: {node: '>=14.0.0'}
 
   clsx@2.1.1:
     resolution: {integrity: sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==}
@@ -6125,6 +6139,8 @@ snapshots:
       '@use-gesture/core': 10.3.1
       react: 19.2.8
 
+  '@visioncortex/vtracer@1.0.0': {}
+
   '@visual-json/core@0.4.0': {}
 
   '@visual-json/react@0.4.0(react@19.2.8)':
@@ -6434,6 +6450,8 @@ snapshots:
       clsx: 2.1.1
 
   client-only@0.0.1: {}
+
+  clipper2-ts@3.0.1: {}
 
   clsx@2.1.1: {}
 

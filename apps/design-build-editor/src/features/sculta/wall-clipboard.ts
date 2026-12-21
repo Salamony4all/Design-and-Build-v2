@@ -1,7 +1,7 @@
 import type { HostWallContextMm } from 'design-build-export-services';
 import { partOutline } from './edit-outline';
 import { photoWallCad } from './photo-wall-cad';
-import { MAX_WALL_SHAPES, type PhotoWall, type WallShape } from './photo-wall-fit';
+import { MAX_CUSTOM_SHAPES, MAX_WALL_SHAPES, type PhotoWall, type WallShape } from './photo-wall-fit';
 import { validShape } from './wall-shape';
 import type { CanvasCad, Part, WallDraft } from './wall-transform';
 
@@ -74,18 +74,30 @@ export function pasteElement(
     return { draft: { photo, params }, id: 'panel-' + index };
   }
   const shapes = photo.shapes ?? [];
-  const copies = structuredClone(clipboard.kind==='group'? clipboard.shapes:[clipboard.shape]);
-  if(shapes.length+copies.length>MAX_WALL_SHAPES) throw new Error('This copy would exceed the wall detail limit.');
-  if (copies.some(s=>!s.kind) && shapes.filter(s=>!s.kind).length >= 36) throw new Error('A wall can have at most 36 custom shapes.');
-  const x = xAxis(copies.flatMap(s=>s.points.map(([u]) => u)));
-  const y = yAxis(copies.flatMap(s=>s.points.map(([,v]) => v)));
-  let group=0;
-  while(shapes.some(s=>s.motif===group))group++;
-  for(const shape of copies){
+  const copies = structuredClone(clipboard.kind === 'group' ? clipboard.shapes : [clipboard.shape]);
+  if (shapes.length + copies.length > MAX_WALL_SHAPES)
+    throw new Error('This copy would exceed the wall detail limit.');
+  const addedRegular = copies.filter((s) => !s.kind).length;
+  if (addedRegular > 0 && shapes.filter((s) => !s.kind).length + addedRegular > MAX_CUSTOM_SHAPES)
+    throw new Error('A wall can have at most 36 custom shapes.');
+  const x = xAxis(copies.flatMap((s) => s.points.map(([u]) => u)));
+  const y = yAxis(copies.flatMap((s) => s.points.map(([, v]) => v)));
+  let group = 0;
+  while (shapes.some((s) => s.motif === group)) group++;
+  for (const shape of copies) {
     shape.points = shape.points.map(([u, v]) => [x(u), y(v)]);
-    if(clipboard.kind==='group')shape.motif=group;
+    if (clipboard.kind === 'group') {
+      shape.motif = group;
+    } else if (shape.motif !== undefined) {
+      // Isolate single pasted branch/leaf copies so they never silently attach
+      // to an existing or unrelated motif group.
+      delete shape.motif;
+    }
     if (!validShape(shape)) throw new Error('The copied outline cannot fit on this wall.');
   }
   photo.shapes = [...shapes, ...copies];
-  return { draft: { photo, params }, id: clipboard.kind==='group'?'motif-'+group:'shape-' + shapes.length };
+  return {
+    draft: { photo, params },
+    id: clipboard.kind === 'group' ? 'motif-' + group : 'shape-' + shapes.length,
+  };
 }

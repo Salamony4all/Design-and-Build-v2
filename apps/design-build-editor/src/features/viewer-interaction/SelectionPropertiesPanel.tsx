@@ -1069,14 +1069,15 @@ function ScultaItemStudioSection({
           {sculta.curvedWallRadiusMm ? ` · Curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''}
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-          {sculta.photoWall && (
+          {sculta.photoWall ? (
             <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setCanvasItem(itemId); }}>
               Edit on canvas
             </button>
+          ) : (
+            <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
+              <Layers size={11} /> Attach Canopy / Shell
+            </button>
           )}
-          <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
-            <Layers size={11} /> Attach Canopy / Shell
-          </button>
         </div>
         {sculta.aiNote && (
           <div
