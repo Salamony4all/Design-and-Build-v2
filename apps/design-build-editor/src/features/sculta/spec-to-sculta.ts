@@ -120,6 +120,8 @@ export interface WallFocalFeatureSpec {
   colorRgb?: Rgb01;
   frameColorRgb?: Rgb01;
   ledHalo?: boolean;
+  /** Optional illuminated radial spokes inside a circular focal medallion (4..16). */
+  radialSpokes?: number;
 }
 
 export interface WallSconceSpec {
@@ -244,6 +246,7 @@ export interface FloorCounterUnitSpec {
   widthMm: number;
   depthMm: number;
   heightMm: number;
+  style?: 'rect' | 'fluted' | 'sculpted' | 'curved';
   fluted?: boolean;
   glassShowcase?: boolean;
   bodyColorRgb?: Rgb01;
@@ -265,12 +268,86 @@ export interface FloorBackdropTowerSpec {
   accentColorRgb?: Rgb01;
 }
 
+export interface FloorSculptedPavilionSpec {
+  kind: 'sculpted-pavilion';
+  label?: string;
+  widthMm?: number;
+  depthMm?: number;
+  heightMm?: number;
+  cornerRadiusMm?: number;
+  roofThicknessMm?: number;
+  pierWidthMm?: number;
+  pierLayout?: 'left-portal-and-back' | 'four-corners' | 'three-piers' | 'back-wall-and-flank';
+  oculusDiameterMm?: number;
+  /** Normalized horizontal offset of oculus [-0.36..+0.36] (- left, + right). */
+  oculusOffsetXFrac?: number;
+  /** Normalized forward offset of oculus [-0.36..+0.36] (+ front aisle, - back). */
+  oculusOffsetFrontFrac?: number;
+  oculusRingLed?: boolean;
+  organicLobe?: boolean;
+  plinthHeightMm?: number;
+  plinthLed?: boolean;
+  fasciaLedBand?: boolean;
+  shellColorRgb?: Rgb01;
+  plinthColorRgb?: Rgb01;
+}
+
+export interface FloorArchPortalSpec {
+  kind: 'arch-portal';
+  label?: string;
+  xMm?: number;
+  yMm?: number;
+  rotationDeg?: number;
+  widthMm?: number;
+  depthMm?: number;
+  heightMm?: number;
+  frameThicknessMm?: number;
+  ledPerimeter?: boolean;
+  colorRgb?: Rgb01;
+}
+
+export interface FloorSlatScreenSpec {
+  kind: 'slat-screen';
+  label?: string;
+  xMm?: number;
+  yMm?: number;
+  rotationDeg?: number;
+  widthMm?: number;
+  heightMm?: number;
+  slatCount?: number;
+  slatWidthMm?: number;
+  slatDepthMm?: number;
+  slatShape?: 'round' | 'rect';
+  includeRails?: boolean;
+  colorRgb?: Rgb01;
+}
+
+export interface FloorSteppedPlinthSpec {
+  kind: 'stepped-plinth';
+  label?: string;
+  xMm?: number;
+  yMm?: number;
+  shape?: 'circle' | 'rounded-rect';
+  outerDiameterMm?: number;
+  tiers?: number;
+  totalHeightMm?: number;
+  tierColorRgb?: Rgb01;
+  topColorRgb?: Rgb01;
+  ledRings?: boolean;
+  featureTop?: 'none' | 'planter-tree' | 'pedestal' | 'sculpture';
+  featureHeightMm?: number;
+}
+
 export type FloorInstallationModuleSpec =
   | FloorSculptedColumnSpec
   | FloorArchPavilionSpec
   | FloorCanopyRingSpec
   | FloorCounterUnitSpec
-  | FloorBackdropTowerSpec;
+  | FloorBackdropTowerSpec
+  | FloorSculptedPavilionSpec
+  | FloorArchPortalSpec
+  | FloorSlatScreenSpec
+  | FloorSteppedPlinthSpec;
 
 export interface FloorInstallationSpec {
   kind: 'floor-installation';
@@ -1428,6 +1505,39 @@ export function compileWallElevationSpecToSculta(
           lines.push(
             `${vfP} = cyl(${num(rad)}, 26, axis="y") | move(${num(cx)}, 0, ${num(cz)}) | align(y, max, ${num(Y2)}) | mat("${sMat}", color=${sCol}) | group("wall/focal")`,
           );
+          if (typeof el.radialSpokes === 'number' && el.radialSpokes >= 4 && rad >= 140) {
+            const spokes = clamp(Math.round(el.radialSpokes), 4, 16);
+            const frontFaceY = Y2 - 26;
+            const rimOuter = rad - 6;
+            const rimInner = Math.max(40, rad - 22);
+            const hubOuter = clamp(rad * 0.22, 34, 90);
+            const hubInner = Math.max(16, hubOuter - 16);
+            const vOuterRing = nextVar('focal_wheel_rim');
+            lines.push(`# @part ${vOuterRing} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+            lines.push(
+              `${vOuterRing} = pipe(${num(rimOuter)}, ${num(rimInner)}, 14) | rot(90, 0, 0) | move(${num(cx)}, 0, ${num(cz)}) | align(y, max, ${num(frontFaceY)}) | mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3) | group("wall/lighting")`,
+            );
+            const vHub = nextVar('focal_wheel_hub');
+            lines.push(`# @part ${vHub} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+            lines.push(
+              `${vHub} = pipe(${num(hubOuter)}, ${num(hubInner)}, 14) | rot(90, 0, 0) | move(${num(cx)}, 0, ${num(cz)}) | align(y, max, ${num(frontFaceY)}) | mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3) | group("wall/lighting")`,
+            );
+            const spokeLen = rimInner - hubOuter - 4;
+            if (spokeLen >= 30) {
+              const spokeR = hubOuter + 2 + spokeLen / 2;
+              for (let s = 0; s < spokes; s++) {
+                const angDeg = (360 * s) / spokes;
+                const angRad = (angDeg * Math.PI) / 180;
+                const sx = cx + Math.cos(angRad) * spokeR;
+                const sz = cz + Math.sin(angRad) * spokeR;
+                const vSpoke = nextVar('focal_spoke');
+                lines.push(`# @part ${vSpoke} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+                lines.push(
+                  `${vSpoke} = box(${num(spokeLen)}, 14, 14) | rot(0, ${num(-angDeg)}, 0) | move(${num(sx)}, ${num(frontFaceY - 7)}, ${num(sz)}) | mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3) | group("wall/lighting")`,
+                );
+              }
+            }
+          }
         } else {
           // True 4-piece architectural perimeter moulding surround + recessed backlit marble/focal slab!
           const frameW = clamp(bw * 0.048, 28, 56);
@@ -1936,9 +2046,9 @@ export function compileFloorInstallationSpecToSculta(
   const forceFullH = Boolean(spec.fullCeilingHeight || sceneContext?.selectedItem?.spansCeilingHeight);
   const H = forceFullH
     ? ceilH
-    : clamp(Math.round(spec.heightMm ?? sceneContext?.selectedItem?.dimensionsMm?.[2] ?? 2600), 900, ceilH);
-  const W = clamp(Math.round(spec.widthMm ?? sceneContext?.selectedItem?.dimensionsMm?.[0] ?? 1800), 500, 7500);
-  const D = clamp(Math.round(spec.depthMm ?? sceneContext?.selectedItem?.dimensionsMm?.[1] ?? 1600), 500, 7500);
+    : clamp(Math.round(spec.heightMm ?? sceneContext?.selectedItem?.dimensionsMm?.[2] ?? 2600), 400, ceilH);
+  const W = clamp(Math.round(spec.widthMm ?? sceneContext?.selectedItem?.dimensionsMm?.[0] ?? 1800), 40, 10000);
+  const D = clamp(Math.round(spec.depthMm ?? sceneContext?.selectedItem?.dimensionsMm?.[1] ?? 1600), 40, 10000);
 
   const lines: string[] = [
     `# @assembly type=installation | division=06-Architectural-Joinery`,
@@ -2100,35 +2210,606 @@ export function compileFloorInstallationSpecToSculta(
     } else if (mod.kind === 'counter-unit') {
       const cw = clamp(mod.widthMm, 600, 4800);
       const cd = clamp(mod.depthMm, 420, 1200);
-      const ch = clamp(mod.heightMm, 750, 1200);
+      const ch = clamp(mod.heightMm, 750, 1250);
       const cx = mod.xMm ?? 0;
       const cy = mod.yMm ?? 0;
-      const kickH = 80;
-      const topH = 30;
-      const bodyH = Math.max(500, ch - kickH - topH);
-      const bCol = rgb(mod.bodyColorRgb, [0.55, 0.39, 0.24]);
-      const tCol = rgb(mod.topColorRgb, [0.92, 0.90, 0.86]);
+      const style = mod.style ?? (mod.fluted ? 'fluted' : 'rect');
+      const kickH = 84;
+      const topH = 34;
+      const bodyH = Math.max(480, ch - kickH - topH);
+      const bCol = rgb(mod.bodyColorRgb, style === 'sculpted' ? [0.89, 0.85, 0.78] : [0.55, 0.39, 0.24]);
+      const tCol = rgb(mod.topColorRgb, [0.93, 0.90, 0.85]);
+      const ledMat = `mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3)`;
 
-      const vk = nextVar('counter_plinth');
-      lines.push(`# @part ${vk} | role=plinth | grain=N | edge=ALL | material=STEEL_BLK_RAL9005`);
-      lines.push(
-        `${vk} = box(${num(cw - 60)}, ${num(cd - 60)}, ${num(kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ)}) | mat("STEEL_BLK_RAL9005", color=(0.140, 0.140, 0.150)) | group("unit/counter")`,
-      );
-      const vb = nextVar('counter_body');
-      lines.push(`# @part ${vb} | role=carcass | grain=L | edge=ALL | material=MDF_OAK_VEN_18MM`);
-      lines.push(
-        `${vb} = box(${num(cw)}, ${num(cd)}, ${num(bodyH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ + kickH)}) | mat("MDF_OAK_VEN_18MM", color=${bCol}) | group("unit/counter")`,
-      );
-      const vt = nextVar('counter_top');
-      lines.push(`# @part ${vt} | role=worktop | grain=N | edge=ALL | material=QTZ_CALACATTA_20MM`);
-      lines.push(
-        `${vt} = box(${num(cw + 20)}, ${num(cd + 20)}, ${num(topH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ + kickH + bodyH)}) | mat("QTZ_CALACATTA_20MM", color=${tCol}) | group("unit/counter")`,
-      );
-      if (mod.ledToeKick) {
-        const vl = nextVar('counter_led');
-        lines.push(`# @part ${vl} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+      const roundedRectPts = (w: number, d: number, rad: number, segsPerCorner = 6): [number, number][] => {
+        const hw = w / 2;
+        const hd = d / 2;
+        const r = Math.min(rad, hw * 0.48, hd * 0.48);
+        const corners: [number, number, number, number][] = [
+          [hw - r, -hd + r, -Math.PI / 2, 0],
+          [hw - r, hd - r, 0, Math.PI / 2],
+          [-hw + r, hd - r, Math.PI / 2, Math.PI],
+          [-hw + r, -hd + r, Math.PI, (3 * Math.PI) / 2],
+        ];
+        const pts: [number, number][] = [];
+        for (const [ccx, ccy, a0, a1] of corners) {
+          for (let i = 0; i <= segsPerCorner; i++) {
+            const a = a0 + ((a1 - a0) * i) / segsPerCorner;
+            pts.push([ccx + r * Math.cos(a), ccy + r * Math.sin(a)]);
+          }
+        }
+        return cleanPolygonCCW(pts);
+      };
+
+      if (style === 'sculpted') {
+        // Biomorphic cantilevered reception monolith: tapered stone/plaster lower pedestal,
+        // organic scalloped mid-body, broad sculpted overhanging counter top, & warm base accent.
+        const lowH = Math.round(bodyH * 0.44);
+        const upH = bodyH - lowH;
+        const plinthPoly = roundedRectPts(Math.max(420, cw - 220), Math.max(300, cd - 180), 90, 5);
+        const lowerPoly = roundedRectPts(Math.max(460, cw - 150), Math.max(340, cd - 110), 110, 5);
+        const upperPoly = roundedRectPts(cw, cd, Math.min(180, cd * 0.34), 6);
+        const topPoly = roundedRectPts(cw + 48, cd + 44, Math.min(190, cd * 0.36), 6);
+
+        const vk = nextVar('counter_plinth');
+        lines.push(`# @part ${vk} | role=plinth | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
         lines.push(
-          `${vl} = box(${num(cw - 120)}, 14, 14) | move(${num(cx)}, ${num(cy - cd / 2 + 12)}, 0) | align(z, min, ${num(deckTopZ + kickH - 14)}) | mat("LED_WARM_2700K", color=${ledCol}) | group("unit/lighting")`,
+          `${vk} = extrude2d(${fmtPoly(plinthPoly)}, ${num(deckTopZ)}, ${num(deckTopZ + kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("SOLID_SURFACE_IVORY", color=(0.360, 0.250, 0.160)) | group("unit/counter")`,
+        );
+        const vLow = nextVar('counter_sculpt_base');
+        lines.push(`# @part ${vLow} | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+        lines.push(
+          `${vLow} = extrude2d(${fmtPoly(lowerPoly)}, ${num(deckTopZ + kickH)}, ${num(deckTopZ + kickH + lowH)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("SOLID_SURFACE_IVORY", color=${bCol}) | group("unit/counter")`,
+        );
+        const vUp = nextVar('counter_sculpt_body');
+        lines.push(`# @part ${vUp} | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+        lines.push(
+          `${vUp} = extrude2d(${fmtPoly(upperPoly)}, ${num(deckTopZ + kickH + lowH)}, ${num(deckTopZ + kickH + bodyH)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("SOLID_SURFACE_IVORY", color=${bCol}) | group("unit/counter")`,
+        );
+        const vt = nextVar('counter_top');
+        lines.push(`# @part ${vt} | role=worktop | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+        lines.push(
+          `${vt} = extrude2d(${fmtPoly(topPoly)}, ${num(deckTopZ + kickH + bodyH)}, ${num(deckTopZ + ch)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("SOLID_SURFACE_IVORY", color=${tCol}) | group("unit/counter")`,
+        );
+        if (mod.ledToeKick !== false) {
+          const vl = nextVar('counter_led');
+          lines.push(`# @part ${vl} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+          lines.push(
+            `${vl} = box(${num(Math.max(300, cw - 280))}, 14, 14) | move(${num(cx)}, ${num(cy - (cd - 180) / 2 - 7)}, 0) | align(z, min, ${num(deckTopZ + kickH - 14)}) | ${ledMat} | group("unit/lighting")`,
+          );
+        }
+      } else if (style === 'curved') {
+        const rad = Math.min(cd / 2 - 4, cw * 0.32);
+        const plinthPoly = roundedRectPts(Math.max(400, cw - 70), Math.max(300, cd - 70), Math.max(40, rad - 30), 7);
+        const bodyPoly = roundedRectPts(cw, cd, rad, 8);
+        const topPoly = roundedRectPts(cw + 24, cd + 24, rad + 10, 8);
+        const vk = nextVar('counter_plinth');
+        lines.push(`# @part ${vk} | role=plinth | grain=N | edge=ALL | material=STEEL_BLK_RAL9005`);
+        lines.push(
+          `${vk} = extrude2d(${fmtPoly(plinthPoly)}, ${num(deckTopZ)}, ${num(deckTopZ + kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("STEEL_BLK_RAL9005", color=(0.140, 0.140, 0.150)) | group("unit/counter")`,
+        );
+        const vb = nextVar('counter_body');
+        lines.push(`# @part ${vb} | role=carcass | grain=L | edge=ALL | material=MDF_OAK_VEN_18MM`);
+        lines.push(
+          `${vb} = extrude2d(${fmtPoly(bodyPoly)}, ${num(deckTopZ + kickH)}, ${num(deckTopZ + kickH + bodyH)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("MDF_OAK_VEN_18MM", color=${bCol}) | group("unit/counter")`,
+        );
+        const vt = nextVar('counter_top');
+        lines.push(`# @part ${vt} | role=worktop | grain=N | edge=ALL | material=QTZ_CALACATTA_20MM`);
+        lines.push(
+          `${vt} = extrude2d(${fmtPoly(topPoly)}, ${num(deckTopZ + kickH + bodyH)}, ${num(deckTopZ + ch)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("QTZ_CALACATTA_20MM", color=${tCol}) | group("unit/counter")`,
+        );
+        if (mod.ledToeKick) {
+          const vl = nextVar('counter_led');
+          lines.push(`# @part ${vl} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+          lines.push(
+            `${vl} = box(${num(Math.max(240, cw - 2 * rad))}, 14, 14) | move(${num(cx)}, ${num(cy - (cd - 70) / 2 - 7)}, 0) | align(z, min, ${num(deckTopZ + kickH - 14)}) | ${ledMat} | group("unit/lighting")`,
+          );
+        }
+      } else {
+        const vk = nextVar('counter_plinth');
+        lines.push(`# @part ${vk} | role=plinth | grain=N | edge=ALL | material=STEEL_BLK_RAL9005`);
+        lines.push(
+          `${vk} = box(${num(cw - 60)}, ${num(cd - 60)}, ${num(kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ)}) | mat("STEEL_BLK_RAL9005", color=(0.140, 0.140, 0.150)) | group("unit/counter")`,
+        );
+        const vb = nextVar('counter_body');
+        lines.push(`# @part ${vb} | role=carcass | grain=L | edge=ALL | material=MDF_OAK_VEN_18MM`);
+        lines.push(
+          `${vb} = box(${num(cw)}, ${num(cd)}, ${num(bodyH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ + kickH)}) | mat("MDF_OAK_VEN_18MM", color=${bCol}) | group("unit/counter")`,
+        );
+        if (style === 'fluted') {
+          const fluteCount = clamp(Math.floor((cw - 60) / 48), 8, 44);
+          const pitch = (cw - 60) / Math.max(1, fluteCount - 1);
+          const fProto = `_cnt_flute_${partSeq++}`;
+          lines.push(`# @part counter_flute | role=battens | grain=L | edge=ALL | material=MDF_OAK_VEN_18MM`);
+          lines.push(
+            `${fProto} = box(22, 16, ${num(bodyH - 16)}) | align(z, min, ${num(deckTopZ + kickH + 8)}) | mat("MDF_OAK_VEN_18MM", color=${bCol})`,
+          );
+          lines.push(
+            `inst(${fProto}, at=[(${num(cx - (cw - 60) / 2)} + i * ${num(pitch)}, ${num(cy - cd / 2 - 8)}, 0) for i in range(${fluteCount})], group="unit/counter", name="counter_flute")`,
+          );
+        }
+        const vt = nextVar('counter_top');
+        lines.push(`# @part ${vt} | role=worktop | grain=N | edge=ALL | material=QTZ_CALACATTA_20MM`);
+        lines.push(
+          `${vt} = box(${num(cw + 24)}, ${num(cd + 24)}, ${num(topH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ + kickH + bodyH)}) | mat("QTZ_CALACATTA_20MM", color=${tCol}) | group("unit/counter")`,
+        );
+        if (mod.ledToeKick) {
+          const vl = nextVar('counter_led');
+          lines.push(`# @part ${vl} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+          lines.push(
+            `${vl} = box(${num(cw - 120)}, 14, 14) | move(${num(cx)}, ${num(cy - (cd - 60) / 2 - 7)}, 0) | align(z, min, ${num(deckTopZ + kickH - 14)}) | ${ledMat} | group("unit/lighting")`,
+          );
+        }
+      }
+    } else if (mod.kind === 'sculpted-pavilion') {
+      // Biomorphic cantilevered monolithic pavilion: organic rounded floor plinth,
+      // smooth rounded corner piers, cantilevered curved roof with arbitrary-offset
+      // illuminated oculus skylight, and optional backlit fascia band. Zero clashes.
+      const pw = clamp(mod.widthMm ?? W, 2400, 10000);
+      const pd = clamp(mod.depthMm ?? D, 2000, 8000);
+      const ph = clamp(mod.heightMm ?? H, 2400, 4500);
+      const cornerR = clamp(mod.cornerRadiusMm ?? 520, 180, Math.min(pw, pd) * 0.28);
+      const roofT = clamp(mod.roofThicknessMm ?? 280, 160, 420);
+      const pierW = clamp(mod.pierWidthMm ?? 320, 180, 520);
+      const plinthH = mod.plinthHeightMm && mod.plinthHeightMm >= 40 ? clamp(mod.plinthHeightMm, 40, 220) : 0;
+      const baseZ = Math.max(deckTopZ, plinthH);
+      const roofBotZ = Math.max(baseZ + 2050, ph - roofT);
+      const shellCol = rgb(mod.shellColorRgb, [0.91, 0.87, 0.80]);
+      const plinthCol = rgb(mod.plinthColorRgb ?? mod.shellColorRgb, [0.89, 0.85, 0.78]);
+      const ledMat = `mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3)`;
+
+      const rawOcD = mod.oculusDiameterMm ?? 0;
+      const hasOculus = rawOcD >= 360;
+      const ocR = hasOculus ? clamp(rawOcD / 2, 180, Math.min(pw, pd) * 0.26) : 0;
+      const ocX = hasOculus ? clamp((mod.oculusOffsetXFrac ?? 0) * pw, -(pw / 2 - ocR - 220), pw / 2 - ocR - 220) : 0;
+      // Positive oculusOffsetFrontFrac = forward toward front visitor aisle (-Y in Sculta)
+      const ocY = hasOculus ? clamp(-(mod.oculusOffsetFrontFrac ?? 0) * pd, -(pd / 2 - ocR - 220), pd / 2 - ocR - 220) : 0;
+
+      const buildOrganicOutline = (w: number, d: number, rad: number, withLobe: boolean): [number, number][] => {
+        const hw = w / 2;
+        const hd = d / 2;
+        const r = Math.min(rad, hw * 0.44, hd * 0.44);
+        const corners: [number, number, number, number][] = [
+          [hw - r, -hd + r, -Math.PI / 2, 0],
+          [hw - r, hd - r, 0, Math.PI / 2],
+          [-hw + r, hd - r, Math.PI / 2, Math.PI],
+          [-hw + r, -hd + r, Math.PI, (3 * Math.PI) / 2],
+        ];
+        const dense: [number, number][] = [];
+        for (let ci = 0; ci < 4; ci++) {
+          const [ccx, ccy, a0, a1] = corners[ci]!;
+          for (let s = 0; s <= 6; s++) {
+            const a = a0 + ((a1 - a0) * s) / 6;
+            dense.push([ccx + r * Math.cos(a), ccy + r * Math.sin(a)]);
+          }
+          // Subdivide straight edges so any cantilevered organic lobe curves smoothly
+          const [ncx, ncy, na0] = corners[(ci + 1) % 4]!;
+          const pA = dense[dense.length - 1]!;
+          const pB: [number, number] = [ncx + r * Math.cos(na0), ncy + r * Math.sin(na0)];
+          for (let s = 1; s < 5; s++) {
+            const t = s / 5;
+            dense.push([pA[0] + (pB[0] - pA[0]) * t, pA[1] + (pB[1] - pA[1]) * t]);
+          }
+        }
+        if (withLobe && hasOculus && mod.organicLobe !== false) {
+          const sigma = Math.max(550, ocR * 1.45);
+          const amp = Math.min(340, ocR * 0.42);
+          return cleanPolygonCCW(
+            dense.map(([px, py]): [number, number] => {
+              const dist = Math.hypot(px - ocX, py - ocY);
+              const wLobe = Math.exp(-(dist * dist) / (2 * sigma * sigma));
+              const dirLen = Math.hypot(px, py) || 1;
+              return [px + (px / dirLen) * amp * wLobe, py + (py / dirLen) * amp * wLobe];
+            }),
+          );
+        }
+        return cleanPolygonCCW(dense);
+      };
+
+      // 1. Optional integrated organic raised floor plinth
+      if (plinthH > 0 && deckTopZ === 0) {
+        const plinthOuter = buildOrganicOutline(pw, pd, cornerR, true);
+        if (mod.plinthLed) {
+          const deckT = Math.min(38, Math.max(24, Math.round(plinthH * 0.4)));
+          const coreH = plinthH - deckT;
+          const inset = 54;
+          const corePoly = buildOrganicOutline(pw - inset * 2, pd - inset * 2, Math.max(120, cornerR - inset), true);
+          const vCore = nextVar('pavilion_plinth_core');
+          lines.push(`# @part ${vCore} | role=plinth | grain=N | edge=ALL | material=BOOTH_PLINTH_RECESS`);
+          lines.push(
+            `${vCore} = extrude2d(${fmtPoly(corePoly)}, 0, ${num(coreH)}) | mat("BOOTH_PLINTH_RECESS", color=(0.200, 0.210, 0.230)) | group("pavilion/plinth")`,
+          );
+          // Helper: exact extremal Y (minY on front edge) or X along polygon edges crossing [lo..hi]
+          const polyMinYInX = (poly: [number, number][], xLo: number, xHi: number, fallback: number): number => {
+            let best = fallback;
+            for (let i = 0; i < poly.length; i++) {
+              const [x1, y1] = poly[i]!;
+              const [x2, y2] = poly[(i + 1) % poly.length]!;
+              if (Math.max(x1, x2) < xLo || Math.min(x1, x2) > xHi) continue;
+              if (y1 > 0 && y2 > 0) continue;
+              for (const xq of [xLo, xHi, x1, x2]) {
+                if (xq < Math.min(x1, x2) - 0.1 || xq > Math.max(x1, x2) + 0.1) continue;
+                if (xq < xLo - 0.1 || xq > xHi + 0.1) continue;
+                const t = Math.abs(x2 - x1) < 1e-4 ? 0 : clamp((xq - x1) / (x2 - x1), 0, 1);
+                const yq = y1 + (y2 - y1) * t;
+                if (yq < best) best = yq;
+              }
+            }
+            return best;
+          };
+          const polyExtXInY = (poly: [number, number][], yLo: number, yHi: number, sign: -1 | 1, fallback: number): number => {
+            let best = fallback;
+            for (let i = 0; i < poly.length; i++) {
+              const [x1, y1] = poly[i]!;
+              const [x2, y2] = poly[(i + 1) % poly.length]!;
+              if (Math.max(y1, y2) < yLo || Math.min(y1, y2) > yHi) continue;
+              if (sign < 0 && x1 > 0 && x2 > 0) continue;
+              if (sign > 0 && x1 < 0 && x2 < 0) continue;
+              for (const yq of [yLo, yHi, y1, y2]) {
+                if (yq < Math.min(y1, y2) - 0.1 || yq > Math.max(y1, y2) + 0.1) continue;
+                if (yq < yLo - 0.1 || yq > yHi + 0.1) continue;
+                const t = Math.abs(y2 - y1) < 1e-4 ? 0 : clamp((yq - y1) / (y2 - y1), 0, 1);
+                const xq = x1 + (x2 - x1) * t;
+                if (sign < 0 ? xq < best : xq > best) best = xq;
+              }
+            }
+            return best;
+          };
+
+          // Compact modular recessed toe-kick LED bars (aspect <= 38:1, >= 8mm clear of core, flush under deck)
+          const ledH = Math.min(28, Math.max(24, coreH - 10));
+          const ledD = 24;
+          const coreClear = 10;
+          const frontSpan = Math.max(600, pw - cornerR * 2 - 160);
+          const sideSpan = Math.max(600, pd - cornerR * 2 - 160);
+          const splitSegments = (span: number) => {
+            const count = Math.max(2, Math.ceil(span / 880));
+            const segLen = (span - (count - 1) * 16) / count;
+            return Array.from({ length: count }, (_, i) => ({
+              center: -span / 2 + segLen / 2 + i * (segLen + 16),
+              len: segLen,
+            }));
+          };
+          for (const seg of splitSegments(frontSpan)) {
+            const yEdge = polyMinYInX(corePoly, seg.center - seg.len / 2, seg.center + seg.len / 2, -(pd / 2 - inset));
+            const vLed = nextVar('pavilion_plinth_led');
+            lines.push(`# @part ${vLed} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+            lines.push(
+              `${vLed} = box(${num(seg.len)}, ${num(ledD)}, ${num(ledH)}) | move(${num(seg.center)}, ${num(yEdge - coreClear - ledD / 2)}, 0) | align(z, max, ${num(coreH)}) | ${ledMat} | group("pavilion/lighting")`,
+            );
+          }
+          for (const sideSign of [-1, 1] as const) {
+            for (const seg of splitSegments(sideSpan)) {
+              const xEdge = polyExtXInY(corePoly, seg.center - seg.len / 2, seg.center + seg.len / 2, sideSign, sideSign * (pw / 2 - inset));
+              const vLed = nextVar('pavilion_plinth_led');
+              lines.push(`# @part ${vLed} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+              lines.push(
+                `${vLed} = box(${num(ledD)}, ${num(seg.len)}, ${num(ledH)}) | move(${num(xEdge + sideSign * (coreClear + ledD / 2))}, ${num(seg.center)}, 0) | align(z, max, ${num(coreH)}) | ${ledMat} | group("pavilion/lighting")`,
+              );
+            }
+          }
+          const vDeck = nextVar('pavilion_plinth_deck');
+          lines.push(`# @part ${vDeck} | role=plinth | grain=N | edge=ALL | material=BOOTH_PLATFORM_DECK`);
+          lines.push(
+            `${vDeck} = extrude2d(${fmtPoly(plinthOuter)}, ${num(coreH)}, ${num(plinthH)}) | mat("BOOTH_PLATFORM_DECK", color=${plinthCol}) | group("pavilion/plinth")`,
+          );
+        } else {
+          const vDeck = nextVar('pavilion_plinth_deck');
+          lines.push(`# @part ${vDeck} | role=plinth | grain=N | edge=ALL | material=BOOTH_PLATFORM_DECK`);
+          lines.push(
+            `${vDeck} = extrude2d(${fmtPoly(plinthOuter)}, 0, ${num(plinthH)}) | mat("BOOTH_PLATFORM_DECK", color=${plinthCol}) | group("pavilion/plinth")`,
+          );
+        }
+      }
+
+      // 2. Sculpted monolithic piers connecting plinth flush to roof soffit
+      const layout = mod.pierLayout ?? 'left-portal-and-back';
+      const insetX = pw / 2 - pierW / 2 - Math.min(260, cornerR * 0.45);
+      const insetY = pd / 2 - pierW / 2 - Math.min(260, cornerR * 0.45);
+      const pillPoly = (w: number, d: number): [number, number][] => {
+        const hw = w / 2;
+        const hd = d / 2;
+        const r = Math.min(hw * 0.48, hd * 0.48, 120);
+        const cs: [number, number, number, number][] = [
+          [hw - r, -hd + r, -Math.PI / 2, 0],
+          [hw - r, hd - r, 0, Math.PI / 2],
+          [-hw + r, hd - r, Math.PI / 2, Math.PI],
+          [-hw + r, -hd + r, Math.PI, (3 * Math.PI) / 2],
+        ];
+        const pts: [number, number][] = [];
+        for (const [ccx, ccy, a0, a1] of cs) {
+          for (let i = 0; i <= 5; i++) {
+            const a = a0 + ((a1 - a0) * i) / 5;
+            pts.push([ccx + r * Math.cos(a), ccy + r * Math.sin(a)]);
+          }
+        }
+        return cleanPolygonCCW(pts);
+      };
+
+      const pierSpecs: { x: number; y: number; w: number; d: number }[] =
+        layout === 'four-corners'
+          ? [
+              { x: -insetX, y: -insetY, w: pierW, d: pierW },
+              { x: insetX, y: -insetY, w: pierW, d: pierW },
+              { x: -insetX, y: insetY, w: pierW, d: pierW },
+              { x: insetX, y: insetY, w: pierW, d: pierW },
+            ]
+          : layout === 'back-wall-and-flank'
+            ? [
+                { x: 0, y: insetY, w: Math.max(pierW, pw * 0.62), d: pierW },
+                { x: -insetX, y: -insetY * 0.15, w: pierW, d: Math.max(pierW, pd * 0.45) },
+              ]
+            : layout === 'three-piers'
+              ? [
+                  { x: -insetX, y: -insetY, w: pierW, d: pierW * 1.4 },
+                  { x: -insetX, y: insetY, w: pierW * 1.2, d: pierW },
+                  { x: insetX, y: insetY, w: pierW * 1.2, d: pierW },
+                ]
+              : // 'left-portal-and-back': dramatic sculpted left portal pier + back piers, open front-right under oculus
+                [
+                  { x: -insetX, y: -insetY * 0.72, w: pierW, d: Math.min(720, pd * 0.18) },
+                  { x: -insetX * 0.65, y: insetY, w: Math.min(900, pw * 0.2), d: pierW },
+                  { x: insetX * 0.78, y: insetY, w: Math.min(900, pw * 0.2), d: pierW },
+                ];
+
+      for (const ps of pierSpecs) {
+        // Guard: never place a pier inside the oculus footprint
+        if (hasOculus && Math.hypot(ps.x - ocX, ps.y - ocY) < ocR + Math.max(ps.w, ps.d) * 0.55) {
+          continue;
+        }
+        const vp = nextVar('pavilion_pier');
+        lines.push(`# @part ${vp} | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+        lines.push(
+          `${vp} = extrude2d(${fmtPoly(pillPoly(ps.w, ps.d))}, ${num(baseZ)}, ${num(roofBotZ)}) | move(${num(ps.x)}, ${num(ps.y)}, 0) | mat("SOLID_SURFACE_IVORY", color=${shellCol}) | group("pavilion/structure")`,
+        );
+      }
+
+      // 3. Organic cantilevered roof slab with optional off-center illuminated oculus
+      const roofPoly = buildOrganicOutline(pw, pd, cornerR, true);
+      const vRoof = nextVar('pavilion_roof');
+      lines.push(`# @part ${vRoof} | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+      if (hasOculus) {
+        const ocCut = `_pav_oculus_cut_${partSeq++}`;
+        lines.push(`${ocCut} = cyl(${num(ocR)}, ${num(roofT + 60)}) | move(${num(ocX)}, ${num(ocY)}, ${num(roofBotZ + roofT / 2)})`);
+        lines.push(
+          `${vRoof} = extrude2d(${fmtPoly(roofPoly)}, ${num(roofBotZ)}, ${num(ph)}) | cut(${ocCut}) | mat("SOLID_SURFACE_IVORY", color=${shellCol}) | group("pavilion/roof")`,
+        );
+        if (mod.oculusRingLed !== false) {
+          const vRing = nextVar('pavilion_oculus_led');
+          lines.push(`# @part ${vRing} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+          lines.push(
+            `${vRing} = pipe(${num(ocR)}, ${num(Math.max(80, ocR - 20))}, 24) | move(${num(ocX)}, ${num(ocY)}, 0) | align(z, min, ${num(roofBotZ + 18)}) | ${ledMat} | group("pavilion/lighting")`,
+          );
+        }
+      } else {
+        lines.push(
+          `${vRoof} = extrude2d(${fmtPoly(roofPoly)}, ${num(roofBotZ)}, ${num(ph)}) | mat("SOLID_SURFACE_IVORY", color=${shellCol}) | group("pavilion/roof")`,
+        );
+      }
+
+      if (mod.fasciaLedBand) {
+        const bandW = Math.min(1150, pw * 0.25);
+        const bandX = -pw * 0.24;
+        const xLo = bandX - bandW / 2;
+        const xHi = bandX + bandW / 2;
+        let frontEdgeY = -pd / 2;
+        for (let i = 0; i < roofPoly.length; i++) {
+          const [x1, y1] = roofPoly[i]!;
+          const [x2, y2] = roofPoly[(i + 1) % roofPoly.length]!;
+          if (Math.max(x1, x2) < xLo || Math.min(x1, x2) > xHi) continue;
+          if (y1 > 0 && y2 > 0) continue;
+          for (const xq of [xLo, xHi, x1, x2]) {
+            if (xq < Math.min(x1, x2) - 0.1 || xq > Math.max(x1, x2) + 0.1) continue;
+            if (xq < xLo - 0.1 || xq > xHi + 0.1) continue;
+            const t = Math.abs(x2 - x1) < 1e-4 ? 0 : clamp((xq - x1) / (x2 - x1), 0, 1);
+            const yq = y1 + (y2 - y1) * t;
+            if (yq < frontEdgeY) frontEdgeY = yq;
+          }
+        }
+        const bandD = 26;
+        const vFascia = nextVar('pavilion_fascia_led');
+        lines.push(`# @part ${vFascia} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+        lines.push(
+          `${vFascia} = box(${num(bandW)}, ${num(bandD)}, ${num(Math.min(120, roofT * 0.42))}) | move(${num(bandX)}, ${num(frontEdgeY - bandD / 2)}, 0) | align(z, center, ${num(roofBotZ + roofT / 2)}) | ${ledMat} | group("pavilion/lighting")`,
+        );
+      }
+    } else if (mod.kind === 'arch-portal') {
+      // Freestanding or flanking rounded-top architectural portal arch with continuous
+      // flush glowing warm perimeter LED strip on its front face.
+      const aw = clamp(mod.widthMm ?? 1500, 800, 3600);
+      const ad = clamp(mod.depthMm ?? 240, 140, 600);
+      const ah = clamp(mod.heightMm ?? Math.min(2750, H - deckTopZ), 1900, Math.max(1900, H - deckTopZ));
+      const ft = clamp(mod.frameThicknessMm ?? 150, 80, Math.min(260, aw * 0.25));
+      const cx = mod.xMm ?? 0;
+      const cy = mod.yMm ?? 0;
+      const rotDeg = mod.rotationDeg ?? 0;
+      const aCol = rgb(mod.colorRgb, [0.91, 0.87, 0.80]);
+      const ledMat = `mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3)`;
+
+      const buildArchPoly = (halfW: number, totalH: number, baseY: number): [number, number][] => {
+        const r = Math.min(halfW, totalH * 0.48);
+        const spring = baseY + totalH - r;
+        const pts: [number, number][] = [
+          [-halfW, baseY],
+          [halfW, baseY],
+          [halfW, spring],
+        ];
+        const segs = 16;
+        for (let s = 1; s < segs; s++) {
+          const ang = (Math.PI * s) / segs;
+          pts.push([halfW * Math.cos(ang), spring + r * Math.sin(ang)]);
+        }
+        pts.push([-halfW, spring]);
+        return cleanPolygonCCW(pts);
+      };
+
+      const outerArch = buildArchPoly(aw / 2, ah, deckTopZ);
+      const innerArch = buildArchPoly(Math.max(160, aw / 2 - ft), Math.max(1200, ah - ft), deckTopZ - 20);
+      const vCut = `_arch_cut_${partSeq++}`;
+      lines.push(
+        `${vCut} = extrude2d(${fmtPoly(innerArch)}, ${num(-ad / 2 - 20)}, ${num(ad / 2 + 20)}) | rot(90, 0, 0)`,
+      );
+      const vArch = nextVar('arch_portal');
+      lines.push(`# @part ${vArch} | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+      lines.push(
+        `${vArch} = extrude2d(${fmtPoly(outerArch)}, ${num(-ad / 2)}, ${num(ad / 2)}) | rot(90, 0, 0) | cut(${vCut}) | rot(0, 0, ${num(rotDeg)}) | move(${num(cx)}, ${num(cy)}, 0) | mat("SOLID_SURFACE_IVORY", color=${aCol}) | group("unit/portal")`,
+      );
+
+      if (mod.ledPerimeter !== false) {
+        const ledOutHalf = aw / 2 - ft * 0.5 + 11;
+        const ledInHalf = Math.max(120, aw / 2 - ft * 0.5 - 11);
+        const ledOutArch = buildArchPoly(ledOutHalf, ah - ft * 0.5 + 11, deckTopZ);
+        const ledInArch = buildArchPoly(ledInHalf, Math.max(1100, ah - ft * 0.5 - 11), deckTopZ - 20);
+        const vLedCut = `_arch_led_cut_${partSeq++}`;
+        lines.push(
+          `${vLedCut} = extrude2d(${fmtPoly(ledInArch)}, ${num(ad / 2 - 4)}, ${num(ad / 2 + 18)}) | rot(90, 0, 0)`,
+        );
+        const vLed = nextVar('arch_portal_led');
+        lines.push(`# @part ${vLed} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+        lines.push(
+          `${vLed} = extrude2d(${fmtPoly(ledOutArch)}, ${num(ad / 2)}, ${num(ad / 2 + 12)}) | rot(90, 0, 0) | cut(${vLedCut}) | rot(0, 0, ${num(rotDeg)}) | move(${num(cx)}, ${num(cy)}, 0) | ${ledMat} | group("unit/lighting")`,
+        );
+      }
+    } else if (mod.kind === 'slat-screen') {
+      // Architectural vertical timber/metal louver privacy screen (round poles or rectangular fins)
+      const sw = clamp(mod.widthMm ?? 1800, 450, 5000);
+      const sh = clamp(mod.heightMm ?? Math.min(2650, H - deckTopZ), 1200, Math.max(1200, H - deckTopZ));
+      const slatW = clamp(mod.slatWidthMm ?? 72, 24, 150);
+      const slatD = clamp(mod.slatDepthMm ?? 72, 24, 150);
+      const maxCount = Math.max(3, Math.floor(sw / (slatW + 24)));
+      const count = clamp(Math.round(mod.slatCount ?? 9), 3, Math.min(28, maxCount));
+      const cx = mod.xMm ?? 0;
+      const cy = mod.yMm ?? 0;
+      const rotDeg = mod.rotationDeg ?? 0;
+      const rotRad = (rotDeg * Math.PI) / 180;
+      const cosR = Math.cos(rotRad);
+      const sinR = Math.sin(rotRad);
+      const sCol = rgb(mod.colorRgb, [0.34, 0.21, 0.13]);
+      const rails = mod.includeRails !== false;
+      const railH = rails ? 28 : 0;
+      const slatH = Math.max(400, sh - 2 * railH);
+
+      if (rails) {
+        const vBot = nextVar('slat_rail_bot');
+        lines.push(`# @part ${vBot} | role=carcass | grain=L | edge=ALL | material=MDF_WALNUT_VEN_18MM`);
+        lines.push(
+          `${vBot} = box(${num(sw)}, ${num(slatD)}, ${num(railH)}) | rot(0, 0, ${num(rotDeg)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ)}) | mat("MDF_WALNUT_VEN_18MM", color=${sCol}) | group("unit/screen")`,
+        );
+        const vTop = nextVar('slat_rail_top');
+        lines.push(`# @part ${vTop} | role=carcass | grain=L | edge=ALL | material=MDF_WALNUT_VEN_18MM`);
+        lines.push(
+          `${vTop} = box(${num(sw)}, ${num(slatD)}, ${num(railH)}) | rot(0, 0, ${num(rotDeg)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(deckTopZ + sh - railH)}) | mat("MDF_WALNUT_VEN_18MM", color=${sCol}) | group("unit/screen")`,
+        );
+      }
+
+      const proto = `_slat_pole_${partSeq++}`;
+      const shapeGeom =
+        mod.slatShape === 'rect'
+          ? `box(${num(slatW)}, ${num(slatD)}, ${num(slatH)})`
+          : `cyl(${num(slatW / 2)}, ${num(slatH)})`;
+      lines.push(`# @part vertical_slat | role=battens | grain=L | edge=ALL | material=MDF_WALNUT_VEN_18MM`);
+      lines.push(
+        `${proto} = ${shapeGeom} | align(z, min, ${num(deckTopZ + railH)}) | mat("MDF_WALNUT_VEN_18MM", color=${sCol})`,
+      );
+      const span = sw - slatW;
+      const ptsAt = Array.from({ length: count }, (_, i) => {
+        const lx = count === 1 ? 0 : -span / 2 + (span * i) / (count - 1);
+        return `(${num(cx + lx * cosR)}, ${num(cy + lx * sinR)}, 0)`;
+      }).join(', ');
+      const rots = Array.from({ length: count }, () => `(0, 0, ${num(rotDeg)})`).join(', ');
+      lines.push(`inst(${proto}, at=[${ptsAt}], rot=[${rots}], group="unit/screen", name="vertical_slat")`);
+    } else if (mod.kind === 'stepped-plinth') {
+      // Multi-tiered circular or rounded-rect backlit display plinth / feature planter
+      const diam = clamp(mod.outerDiameterMm ?? 1650, 700, 3400);
+      const tiers = clamp(Math.round(mod.tiers ?? 2), 1, 3);
+      const totalH = clamp(mod.totalHeightMm ?? 420, 140, 950);
+      const cx = mod.xMm ?? 0;
+      const cy = mod.yMm ?? 0;
+      const tierCol = rgb(mod.tierColorRgb, [0.36, 0.22, 0.13]);
+      const topCol = rgb(mod.topColorRgb, [0.22, 0.21, 0.20]);
+      const ledMat = `mat("LED_WARM_2700K", color=${ledCol}, emissive=(1,0.74,0.38), emissive_strength=3)`;
+      const tierH = Math.round(totalH / tiers);
+      const stepInset = Math.min(200, Math.round((diam * 0.22) / Math.max(1, tiers)));
+
+      let curZ = deckTopZ;
+      let curR = diam / 2;
+      for (let t = 0; t < tiers; t++) {
+        const hThis = t === tiers - 1 ? Math.max(80, deckTopZ + totalH - curZ) : tierH;
+        const isBottom = t === 0;
+        if (mod.ledRings !== false && isBottom && hThis >= 100) {
+          const kickH = 24;
+          const vKick = nextVar('plinth_base_kick');
+          lines.push(`# @part ${vKick} | role=plinth | grain=N | edge=ALL | material=STEEL_BLK_RAL9005`);
+          lines.push(
+            `${vKick} = cyl(${num(curR - 32)}, ${num(kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ)}) | mat("STEEL_BLK_RAL9005", color=(0.140, 0.140, 0.150)) | group("unit/plinth")`,
+          );
+          const vLed = nextVar('plinth_base_led');
+          lines.push(`# @part ${vLed} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+          lines.push(
+            `${vLed} = pipe(${num(curR - 14)}, ${num(curR - 32)}, 18) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ + kickH - 18)}) | ${ledMat} | group("unit/lighting")`,
+          );
+          const vTier = nextVar('stepped_tier');
+          lines.push(`# @part ${vTier} | role=plinth | grain=N | edge=ALL | material=MDF_WALNUT_VEN_18MM`);
+          lines.push(
+            `${vTier} = cyl(${num(curR)}, ${num(hThis - kickH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ + kickH)}) | mat("MDF_WALNUT_VEN_18MM", color=${tierCol}) | group("unit/plinth")`,
+          );
+        } else {
+          if (mod.ledRings !== false && t > 0) {
+            const vStepLed = nextVar('plinth_step_led');
+            lines.push(`# @part ${vStepLed} | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K`);
+            lines.push(
+              `${vStepLed} = pipe(${num(curR + 20)}, ${num(curR)}, 16) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ)}) | ${ledMat} | group("unit/lighting")`,
+            );
+          }
+          const vTier = nextVar('stepped_tier');
+          const matName = t === tiers - 1 ? 'SOLID_SURFACE_DARK' : 'MDF_WALNUT_VEN_18MM';
+          const colUse = t === tiers - 1 ? topCol : tierCol;
+          lines.push(`# @part ${vTier} | role=plinth | grain=N | edge=ALL | material=${matName}`);
+          lines.push(
+            `${vTier} = cyl(${num(curR)}, ${num(hThis)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ)}) | mat("${matName}", color=${colUse}) | group("unit/plinth")`,
+          );
+        }
+        curZ += hThis;
+        curR = Math.max(220, curR - stepInset);
+      }
+
+      if (mod.featureTop === 'planter-tree') {
+        const featH = clamp(mod.featureHeightMm ?? Math.max(1600, H - curZ - 100), 1200, Math.max(1200, H - curZ + 350));
+        const trunkH = Math.round(featH * 0.46);
+        const crownH = Math.max(500, featH - trunkH);
+        const trunkPts: [number, number][] = [
+          [Math.min(200, curR * 0.48), curZ],
+          [Math.min(130, curR * 0.3), curZ + trunkH * 0.25],
+          [Math.min(105, curR * 0.24), curZ + trunkH * 0.65],
+          [Math.min(145, curR * 0.34), curZ + trunkH],
+        ];
+        const vTrunk = nextVar('feature_tree_trunk');
+        lines.push(`# @part ${vTrunk} | role=decor | grain=N | edge=NONE | material=MDF_WALNUT_VEN_18MM`);
+        lines.push(
+          `${vTrunk} = revolve(${fmtPoly(trunkPts)}, segs=18) | move(${num(cx)}, ${num(cy)}, 0) | mat("MDF_WALNUT_VEN_18MM", color=(0.360, 0.270, 0.180)) | group("unit/feature")`,
+        );
+        const cr = Math.min(620, Math.max(360, curR * 1.15));
+        const crownZ0 = curZ + trunkH;
+        const crownPts: [number, number][] = [
+          [Math.min(135, curR * 0.32), crownZ0],
+          [cr * 0.78, crownZ0 + crownH * 0.18],
+          [cr * 0.92, crownZ0 + crownH * 0.38],
+          [cr * 0.56, crownZ0 + crownH * 0.55],
+          [cr * 0.88, crownZ0 + crownH * 0.76],
+          [cr * 0.52, crownZ0 + crownH * 0.92],
+          [90, crownZ0 + crownH],
+        ];
+        const vCrown = nextVar('feature_tree_crown');
+        lines.push(`# @part ${vCrown} | role=decor | grain=N | edge=NONE | material=DECOR_FOLIAGE`);
+        lines.push(
+          `${vCrown} = revolve(${fmtPoly(crownPts)}, segs=22) | move(${num(cx)}, ${num(cy)}, 0) | mat("DECOR_FOLIAGE", color=(0.330, 0.370, 0.250)) | group("unit/feature")`,
+        );
+      } else if (mod.featureTop === 'pedestal') {
+        const pedH = clamp(mod.featureHeightMm ?? 850, 400, 1400);
+        const vPed = nextVar('plinth_pedestal');
+        lines.push(`# @part ${vPed} | role=decor | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY`);
+        lines.push(
+          `${vPed} = cyl(${num(Math.max(180, curR * 0.65))}, ${num(pedH)}) | move(${num(cx)}, ${num(cy)}, 0) | align(z, min, ${num(curZ)}) | mat("SOLID_SURFACE_IVORY", color=(0.930, 0.910, 0.880)) | group("unit/feature")`,
         );
       }
     } else if (mod.kind === 'backdrop-tower') {

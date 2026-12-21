@@ -42,10 +42,13 @@ import {
   saveStructureAddon,
 } from './compile-sculta-client';
 
+import type { PickedPlacementPoint } from '../viewer-interaction/placement-pick-store';
+
 export interface SceneAnchorContext {
-  mode: 'selected-wall' | 'open-floor';
+  mode: 'picked-point' | 'selected-wall' | 'open-floor';
   label: string;
   selectedWallId?: string;
+  selectedWallSide?: 'front' | 'back';
   selectedWallLengthMm?: number;
   selectedWallHeightMm?: number;
   ceilingHeightMm: number;
@@ -57,7 +60,7 @@ export interface SceneAnchorContext {
 
 export interface BoothGenerateResponse {
   ok: true;
-  engine: 'ai-json' | 'deterministic-brief';
+  engine: 'ai-json';
   modelUsed: string | null;
   spec: BoothSpec;
   summary: {
@@ -74,7 +77,7 @@ export interface BoothGenerateResponse {
 export interface BuildBoothInSceneResult {
   boothGroupId: string;
   spec: BoothSpec;
-  anchorMode: 'selected-wall' | 'open-floor';
+  anchorMode: 'picked-point' | 'selected-wall' | 'open-floor';
   addedWallCount: number;
   addedDoorCount: number;
   addedFurnitureCount: number;
@@ -151,7 +154,9 @@ function resolveAiHeaders(): Record<string, string> {
  * Inspects the currently open Pascal 3D model so the booth anchors cleanly
  * inside it (either flush to the selected wall or centered on the open floor).
  */
-export function inspectBoothPlacementContext(): SceneAnchorContext {
+export function inspectBoothPlacementContext(
+  pickedPoint?: PickedPlacementPoint | null,
+): SceneAnchorContext {
   const nodes = getSceneStore().nodes ?? {};
   const selectedIds = getSelectedNodeIds();
 
@@ -195,14 +200,46 @@ export function inspectBoothPlacementContext(): SceneAnchorContext {
   }
 
   heights.sort((a, b) => a - b);
-  const ceilingHeightMm = heights.length ? Math.round(heights[Math.floor(heights.length / 2)]!) : 3000;
+  const ceilingHeightMm = heights.length ? Math.round(heights[Math.floor(heights.length / 2)]!) : 3200;
   const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX && maxZ > minZ;
   const centerM: [number, number] = hasBounds ? [(minX + maxX) / 2, (minZ + maxZ) / 2] : [0, 0];
   const availableFloorMm: [number, number] = hasBounds
     ? [Math.max(3000, Math.round((maxX - minX) * 1000)), Math.max(3000, Math.round((maxZ - minZ) * 1000))]
     : [10000, 8000];
 
-  // If the user has a wall selected, anchor directly against that existing wall!
+  // 1. User explicitly clicked a 3D placement point or wall on the canvas
+  if (pickedPoint) {
+    if (pickedPoint.wallId && nodes[pickedPoint.wallId]?.type === 'wall') {
+      const side = pickedPoint.wallSide ?? 'front';
+      const geom = extractHostWallContext(pickedPoint.wallId, nodes, side);
+      if (geom) {
+        return {
+          mode: 'selected-wall',
+          label: pickedPoint.label,
+          selectedWallId: pickedPoint.wallId,
+          selectedWallSide: side,
+          selectedWallLengthMm: geom.context.wallLengthMm,
+          selectedWallHeightMm: geom.context.wallHeightMm,
+          ceilingHeightMm: geom.context.wallHeightMm,
+          availableFloorMm,
+          centerM: [geom.midX, geom.midZ],
+          existingWallCount: wallCount,
+          hasSlab,
+        };
+      }
+    }
+    return {
+      mode: 'picked-point',
+      label: pickedPoint.label,
+      ceilingHeightMm,
+      availableFloorMm,
+      centerM: [pickedPoint.xM, pickedPoint.zM],
+      existingWallCount: wallCount,
+      hasSlab,
+    };
+  }
+
+  // 2. If the user already has a single wall selected in the 3D scene, anchor against it
   if (selectedIds.length === 1) {
     const selId = selectedIds[0]!;
     const selNode = nodes[selId];
@@ -213,8 +250,9 @@ export function inspectBoothPlacementContext(): SceneAnchorContext {
         const hM = (geom.context.wallHeightMm / 1000).toFixed(2);
         return {
           mode: 'selected-wall',
-          label: `Anchoring inside current model · Selected wall (${lenM} × ${hM} m)`,
+          label: `Selected wall (${lenM} × ${hM} m)`,
           selectedWallId: selId,
+          selectedWallSide: 'front',
           selectedWallLengthMm: geom.context.wallLengthMm,
           selectedWallHeightMm: geom.context.wallHeightMm,
           ceilingHeightMm: geom.context.wallHeightMm,
@@ -231,8 +269,8 @@ export function inspectBoothPlacementContext(): SceneAnchorContext {
     mode: 'open-floor',
     label:
       wallCount > 0
-        ? `Placing inside current model (${wallCount} walls · ${(ceilingHeightMm / 1000).toFixed(2)} m ceiling)`
-        : 'Placing in current workspace (select any wall first to anchor against it)',
+        ? `Pick a placement point in 3D (${wallCount} existing walls)`
+        : 'Pick a placement point on the floor to build',
     ceilingHeightMm,
     availableFloorMm,
     centerM,
@@ -406,14 +444,16 @@ export async function buildBoothInCurrentScene(
   let reusedBackWallId: string | null = null;
 
   if (anchor.mode === 'selected-wall' && anchor.selectedWallId) {
-    const wallGeom = extractHostWallContext(anchor.selectedWallId, getSceneStore().nodes, 'front');
+    const side = anchor.selectedWallSide ?? 'front';
+    const wallGeom = extractHostWallContext(anchor.selectedWallId, getSceneStore().nodes, side);
     if (wallGeom) {
-      wallAngleRad = wallGeom.angle;
+      const sgn = side === 'back' ? -1 : 1;
+      wallAngleRad = side === 'back' ? wallGeom.angle + Math.PI : wallGeom.angle;
       cosA = Math.cos(wallAngleRad);
       sinA = Math.sin(wallAngleRad);
-      nx = wallGeom.nx;
-      nz = wallGeom.nz;
-      // Flush against the selected wall's front face, centered along its span
+      nx = wallGeom.nx * sgn;
+      nz = wallGeom.nz * sgn;
+      // Flush against the selected wall's face, centered along its span
       originX = wallGeom.midX - (W_m / 2) * cosA + nx * wallGeom.halfThicknessM;
       originZ = wallGeom.midZ - (W_m / 2) * sinA + nz * wallGeom.halfThicknessM;
       reusedBackWallId = anchor.selectedWallId;
@@ -635,7 +675,7 @@ export async function buildBoothInCurrentScene(
   return {
     boothGroupId,
     spec,
-    anchorMode: reusedBackWallId ? 'selected-wall' : 'open-floor',
+    anchorMode: reusedBackWallId ? 'selected-wall' : anchor.mode,
     addedWallCount: wallInstall.installed,
     addedDoorCount,
     addedFurnitureCount,

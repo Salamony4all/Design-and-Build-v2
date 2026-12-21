@@ -13,6 +13,7 @@ import { convertModel, families, modelTypes, suggestModel } from '../furniture/m
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import { selectNodes } from './selection-context';
+import { usePlacementPickStore } from './placement-pick-store';
 import { BoothJsonStudio } from '../sculta/BoothJsonStudio';
 import { authConfigured, currentUser, openSignIn } from '../auth/auth-session';
 import {
@@ -28,7 +29,6 @@ import { useWorkspaceCatalogue } from '../furniture/use-workspace-catalogue';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
   getWorkspaceLibraryThumbnail,
-  installWorkspaceLibraryModel,
   preloadImportantCommercialGlbs,
   type WorkspaceLibraryCategory,
 } from '../furniture/workspace-library';
@@ -127,8 +127,17 @@ export function ViewerToolbar({
   const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'ai-booth'>('workspace');
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
-  const [addBusy, setAddBusy] = useState(false);
   const [addStatus, setAddStatus] = useState<string | null>(null);
+  const boothPickVersion = usePlacementPickStore((s) => s.boothPickVersion);
+  const prevBoothPickVersion = useRef(boothPickVersion);
+
+  useEffect(() => {
+    if (boothPickVersion !== prevBoothPickVersion.current) {
+      prevBoothPickVersion.current = boothPickVersion;
+      setAddTab('ai-booth');
+      setAddOpen(true);
+    }
+  }, [boothPickVersion]);
 
   // Enriched Supabase GLB catalog + "Import 3D" form state
   const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
@@ -423,25 +432,11 @@ export function ViewerToolbar({
                           key={item.id}
                           type="button"
                           className="db-model-popover__card"
-                          disabled={addBusy}
-                          title={item.summary}
-                          onClick={async () => {
-                            setAddBusy(true);
-                            setAddStatus(`Placing ${item.shortLabel}...`);
-                            try {
-                              const res = await installWorkspaceLibraryModel(item);
-                              if (res) {
-                                selectNodes([res.nodeId]);
-                                setAddStatus(null);
-                                setAddOpen(false);
-                              } else {
-                                setAddStatus('Open or upload a floor plan first to place models.');
-                              }
-                            } catch (err) {
-                              setAddStatus(err instanceof Error ? err.message : 'Placement failed');
-                            } finally {
-                              setAddBusy(false);
-                            }
+                          title={`${item.summary} — Click to choose placement point in 3D`}
+                          onClick={() => {
+                            setAddStatus(null);
+                            setAddOpen(false);
+                            usePlacementPickStore.getState().startPick({ kind: 'library-item', item });
                           }}
                         >
                           <img
@@ -721,11 +716,8 @@ export function ViewerToolbar({
                             setWsCategory(res.item.category);
                             setWsQuery('');
                             if (placeAfterSave || !res.persisted) {
-                              try {
-                                const placed = await installWorkspaceLibraryModel(res.item);
-                                if (placed) selectNodes([placed.nodeId]);
-                                else setAddStatus(status + ' Open a plan to place it.');
-                              } catch { setAddStatus(status + ' Placement failed. Retry from the library.'); }
+                              setAddOpen(false);
+                              usePlacementPickStore.getState().startPick({ kind: 'library-item', item: res.item });
                             }
                             setGlbFile(null);
                             setGlbInspect(null);
@@ -770,6 +762,10 @@ export function ViewerToolbar({
                 ) : (
                   <BoothJsonStudio
                     onInvalidate={onInvalidate}
+                    onRequestPickPoint={(autoBuild) => {
+                      setAddOpen(false);
+                      usePlacementPickStore.getState().startPick({ kind: 'booth-anchor', autoBuildAfterPick: autoBuild });
+                    }}
                     onBuilt={(res) => {
                       if (res.scultaItemIds.length > 0) selectNodes([res.scultaItemIds[0]!]);
                     }}

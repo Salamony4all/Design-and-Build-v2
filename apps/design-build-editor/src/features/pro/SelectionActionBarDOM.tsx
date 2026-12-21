@@ -38,6 +38,7 @@ import { useSelectionActionStore } from './selection-action-store';
 import { getSemanticActionsForNode } from './action-matrix';
 import { closeWallGapsAndExtend, syncManualWallTreatmentsToScene } from '../furniture/architectural-features';
 import { notifySceneMutated } from '../viewer-interaction/scene-history';
+import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
 interface DependencyConfirmationState {
   title: string;
@@ -116,10 +117,14 @@ export function SelectionActionBarDOM() {
     (e: React.MouseEvent) => {
       e.stopPropagation();
       if (!selectedId || !node || node.type !== 'item') return;
-      const setMovingNode = (useEditor.getState() as any).setMovingNode;
-      if (typeof setMovingNode === 'function') {
-        setMovingNode(node);
-      }
+      const item = node as ItemNode;
+      const dims = Array.isArray(item.asset?.dimensions) ? item.asset.dimensions : undefined;
+      usePlacementPickStore.getState().startPick({
+        kind: 'move-node',
+        nodeId: selectedId,
+        label: item.name || 'Item',
+        footprintM: dims ? [Number(dims[0]) || 1, Number(dims[2]) || 1] : undefined,
+      });
     },
     [selectedId, node],
   );

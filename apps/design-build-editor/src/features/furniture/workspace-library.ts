@@ -247,6 +247,7 @@ function findPlacementPoint(nodes: Record<string, Record<string, unknown>>): { l
 export async function installWorkspaceLibraryModel(
   modelIdOrItem: string | WorkspaceLibraryItem,
   positionOverride?: [number, number],
+  rotationY = 0,
 ): Promise<{ nodeId: string; item: WorkspaceLibraryItem } | null> {
   const item =
     typeof modelIdOrItem === 'string'
@@ -271,7 +272,7 @@ export async function installWorkspaceLibraryModel(
     name: item.name,
     parentId: spot.levelId,
     position: [px, 0, pz],
-    rotation: [0, 0, 0],
+    rotation: [0, rotationY, 0],
     asset,
     metadata: {
       source: PLAN_FURNITURE_SOURCE,

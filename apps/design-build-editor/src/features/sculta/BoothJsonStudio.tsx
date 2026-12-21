@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Crosshair,
   Image as ImageIcon,
   Loader2,
   MapPin,
@@ -21,39 +22,76 @@ import {
   type BuildBoothInSceneResult,
 } from './booth-builder-client';
 import { resizeReferenceImageFile } from './wall-image';
+import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
 interface BoothJsonStudioProps {
   onBuilt?: (result: BuildBoothInSceneResult) => void;
   onInvalidate?: () => void;
+  /** Activates 3D canvas placement-point picking and closes the popover until clicked. */
+  onRequestPickPoint?: (autoBuildAfterPick?: boolean) => void;
 }
 
 /**
  * Unified AI Booth & CAD Builder:
- *   Upload Reference Photo (+ optional brief) -> Vision AI -> Deterministic Sculta + Pascal Build
- * Appends directly into the currently open 3D model (never replaces the user's building)
- * and keeps BoothSpec JSON strictly internal so designers see a clean, focused UX.
+ *   Pick 3D Placement Spot -> Upload Reference Photo (+ optional brief) -> Vision AI -> Deterministic Sculta + Pascal Build
+ * Appends directly into the currently open 3D model at the user's chosen point
+ * (never replaces the building, never uses mocks, never dumps raw JSON in UI).
  */
-export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps) {
-  const [prompt, setPrompt] = useState('');
-  const [refImg, setRefImg] = useState<{ dataUrl: string; title: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [stepText, setStepText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const [lastBuilt, setLastBuilt] = useState<{
+export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: BoothJsonStudioProps) {
+  const pickedBoothPoint = usePlacementPickStore((s) => s.pickedBoothPoint);
+  const pendingBoothAutoBuild = usePlacementPickStore((s) => s.pendingBoothAutoBuild);
+  const consumePendingBoothAutoBuild = usePlacementPickStore((s) => s.consumePendingBoothAutoBuild);
+  const clearBoothPoint = usePlacementPickStore((s) => s.clearBoothPoint);
+  const boothDraft = usePlacementPickStore((s) => s.boothDraft);
+  const setBoothDraft = usePlacementPickStore((s) => s.setBoothDraft);
+
+  const prompt = boothDraft.prompt;
+  const refImg = boothDraft.refImg;
+  const lastBuilt = boothDraft.lastBuilt as {
     boothGroupId: string;
     spec: BoothSpec;
     modelUsed: string | null;
     summary: string;
-  } | null>(null);
+  } | null;
+
+  const [busy, setBusy] = useState(false);
+  const [stepText, setStepText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const refInput = useRef<HTMLInputElement | null>(null);
 
-  const anchor = useMemo(() => inspectBoothPlacementContext(), [lastBuilt]);
+  const anchor = useMemo(
+    () => inspectBoothPlacementContext(pickedBoothPoint),
+    [pickedBoothPoint, lastBuilt],
+  );
 
-  async function handleAnalyzeAndBuild(refineExisting: boolean) {
+  // If user clicked "Analyze & Build" before picking a point, auto-run right after they pick the 3D point
+  useEffect(() => {
+    if (pendingBoothAutoBuild && pickedBoothPoint && !busy && (refImg || prompt.trim())) {
+      consumePendingBoothAutoBuild();
+      void handleAnalyzeAndBuild(false, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingBoothAutoBuild, pickedBoothPoint]);
+
+  async function handleAnalyzeAndBuild(refineExisting: boolean, skipPointPrompt = false) {
     if (!refImg && !prompt.trim()) return;
+
+    const liveAnchor = inspectBoothPlacementContext(usePlacementPickStore.getState().pickedBoothPoint);
+    // If placing a brand-new booth into an existing building and neither a 3D point
+    // nor a host wall has been chosen yet, activate the 3D point picker first!
+    if (
+      !refineExisting &&
+      !skipPointPrompt &&
+      liveAnchor.mode === 'open-floor' &&
+      onRequestPickPoint
+    ) {
+      onRequestPickPoint(true);
+      return;
+    }
+
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -63,10 +101,9 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
     setWarnings([]);
 
     try {
-      const liveAnchor = inspectBoothPlacementContext();
       setStepText(
         refineExisting
-          ? '1/3 Refining booth design with AI…'
+          ? '1/3 Refining booth architecture with Vision AI…'
           : refImg
             ? '1/3 Analyzing reference photo with Vision AI…'
             : '1/3 Planning booth architecture with AI…',
@@ -80,7 +117,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
         signal: ac.signal,
       });
 
-      setStepText('2/3 Adding booth walls & layout into current model…');
+      setStepText('2/3 Building booth elements at pinned location…');
       const built = await buildBoothInCurrentScene(aiRes.spec, {
         anchor: liveAnchor,
         replaceBoothGroupId: refineExisting && lastBuilt ? lastBuilt.boothGroupId : null,
@@ -94,7 +131,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
       const dimsLabel = `${(built.spec.footprintMm.width / 1000).toFixed(1)}×${(built.spec.footprintMm.depth / 1000).toFixed(1)}×${(built.spec.footprintMm.height / 1000).toFixed(1)} m`;
       const partsSummary = [
         dimsLabel,
-        built.addedWallCount ? `${built.addedWallCount} partition wall${built.addedWallCount > 1 ? 's' : ''}` : null,
+        built.addedWallCount ? `${built.addedWallCount} wall${built.addedWallCount > 1 ? 's' : ''}` : null,
         built.addedDoorCount ? `${built.addedDoorCount} door` : null,
         built.addedFurnitureCount ? `${built.addedFurnitureCount} furniture` : null,
         `${built.scultaItemIds.length} Sculta CAD ${built.scultaItemIds.length === 1 ? 'assembly' : 'assemblies'}`,
@@ -102,13 +139,15 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
         .filter(Boolean)
         .join(' · ');
 
-      setLastBuilt({
-        boothGroupId: built.boothGroupId,
-        spec: built.spec,
-        modelUsed: aiRes.modelUsed,
-        summary: partsSummary,
+      setBoothDraft({
+        prompt: '',
+        lastBuilt: {
+          boothGroupId: built.boothGroupId,
+          spec: built.spec,
+          modelUsed: aiRes.modelUsed,
+          summary: partsSummary,
+        },
       });
-      setPrompt('');
       setStepText(null);
       onBuilt?.(built);
     } catch (err) {
@@ -126,30 +165,76 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
   function handleRemoveLastBooth() {
     if (!lastBuilt || busy) return;
     removeBoothFromScene(lastBuilt.boothGroupId, onInvalidate);
-    setLastBuilt(null);
+    setBoothDraft({ lastBuilt: null });
     setWarnings([]);
     setStepText('Removed booth from current model.');
   }
 
+  const hasExactAnchor = anchor.mode === 'picked-point' || anchor.mode === 'selected-wall';
+
   return (
     <section aria-label="AI Booth Builder" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {/* Live host-model placement indicator */}
+      {/* Live 3D Placement Point Picker Bar */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
+          justifyContent: 'space-between',
           gap: 6,
           padding: '6px 8px',
           borderRadius: 7,
-          background: anchor.mode === 'selected-wall' ? 'rgba(15,118,110,0.09)' : 'rgba(59,130,246,0.08)',
-          border: `1px solid ${anchor.mode === 'selected-wall' ? 'rgba(15,118,110,0.22)' : 'rgba(59,130,246,0.20)'}`,
+          background: hasExactAnchor ? 'rgba(15,118,110,0.09)' : 'rgba(59,130,246,0.08)',
+          border: `1px solid ${hasExactAnchor ? 'rgba(15,118,110,0.24)' : 'rgba(59,130,246,0.24)'}`,
           fontSize: 10.5,
-          color: anchor.mode === 'selected-wall' ? '#0f766e' : '#1d4ed8',
+          color: hasExactAnchor ? '#0f766e' : '#1d4ed8',
           fontWeight: 600,
         }}
       >
-        <MapPin size={12} style={{ flexShrink: 0 }} />
-        <span>{anchor.label}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+          <MapPin size={12} style={{ flexShrink: 0 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {anchor.label}
+          </span>
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {onRequestPickPoint && (
+            <button
+              type="button"
+              className="db-wall-chip"
+              disabled={busy}
+              onClick={() => onRequestPickPoint(false)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 10,
+                fontWeight: 600,
+                padding: '3px 7px',
+              }}
+            >
+              <Crosshair size={11} />
+              {hasExactAnchor ? 'Repick' : 'Pick Spot'}
+            </button>
+          )}
+          {pickedBoothPoint && (
+            <button
+              type="button"
+              aria-label="Clear pinned placement spot"
+              disabled={busy}
+              onClick={() => clearBoothPoint()}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: '#64748b',
+                cursor: 'pointer',
+                padding: 2,
+                display: 'inline-flex',
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </span>
       </div>
 
       {/* Step 1: Reference Photo Upload */}
@@ -187,7 +272,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
               >
                 {refImg.title}
               </div>
-              <div style={{ fontSize: 10, color: '#64748b' }}>Ready for AI Vision → Sculta + Pascal</div>
+              <div style={{ fontSize: 10, color: '#64748b' }}>Ready for Vision AI → Sculta + Pascal</div>
             </div>
             <button
               type="button"
@@ -201,7 +286,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
               type="button"
               aria-label="Remove reference photo"
               disabled={busy}
-              onClick={() => setRefImg(null)}
+              onClick={() => setBoothDraft({ refImg: null })}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -239,7 +324,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
               <Upload size={14} /> Upload Booth / Installation Photo
             </span>
             <span style={{ fontSize: 10, fontWeight: 400, color: '#64748b' }}>
-              JPEG, PNG, or WebP · AI extracts structure, joinery, materials &amp; layout
+              JPEG, PNG, or WebP · AI decomposes roof, portals, screens, plinths, counters &amp; layout
             </span>
           </button>
         )}
@@ -254,7 +339,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
             if (!f) return;
             try {
               const resized = await resizeReferenceImageFile(f);
-              setRefImg(resized);
+              setBoothDraft({ refImg: resized });
               setError(null);
             } catch {
               setError('Could not read the selected image.');
@@ -273,11 +358,11 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
           rows={2}
           value={prompt}
           disabled={busy}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => setBoothDraft({ prompt: e.target.value })}
           placeholder={
             lastBuilt
-              ? 'e.g. Make it 7m wide, add a back-left storage room, switch counter to warm walnut…'
-              : 'e.g. 6×4m corner booth matching the photo, add reception counter and seating…'
+              ? 'e.g. Make it 7m wide, add a back-left storage room, enlarge the oculus…'
+              : 'e.g. 6×5m pavilion matching the photo with sculpted counter, slat screens & seating…'
           }
           style={{
             width: '100%',
@@ -363,7 +448,11 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
           onClick={() => void handleAnalyzeAndBuild(false)}
         >
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-          {busy ? 'Building in Current Model…' : 'Analyze & Build Booth in Scene'}
+          {busy
+            ? 'Building in Current Model…'
+            : hasExactAnchor
+              ? 'Analyze & Build at Pinned Spot'
+              : 'Pick Spot & Build Booth'}
         </button>
         {lastBuilt && !busy && (prompt.trim() || refImg) && (
           <button
@@ -371,7 +460,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
             className="db-wall-chip"
             style={{ padding: '7px 10px', fontWeight: 600 }}
             title="Update only this booth in-place without affecting the rest of the building"
-            onClick={() => void handleAnalyzeAndBuild(true)}
+            onClick={() => void handleAnalyzeAndBuild(true, true)}
           >
             Refine
           </button>
@@ -387,7 +476,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
         )}
       </div>
 
-      {/* Built Booth Summary Card (no raw JSON!) */}
+      {/* Built Booth Summary Card */}
       {lastBuilt && (
         <div
           style={{
@@ -417,7 +506,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate }: BoothJsonStudioProps)
           </div>
           <div style={{ fontSize: 10.5, color: '#334155' }}>{lastBuilt.summary}</div>
           <div style={{ fontSize: 10, color: '#64748b' }}>
-            {lastBuilt.modelUsed ? `Analyzed by ${lastBuilt.modelUsed}` : 'Built'} · Click any canopy, shell, or counter in 3D to fine-tune mm parameters or export shop drawings.
+            {lastBuilt.modelUsed ? `Analyzed by ${lastBuilt.modelUsed}` : 'Built'} · Click &amp; drag any element directly in 3D to reposition.
           </div>
         </div>
       )}

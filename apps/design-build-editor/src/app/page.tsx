@@ -229,6 +229,21 @@ const EditorSelectionManager = dynamic(
   { ssr: false },
 );
 
+const DirectElementDrag3D = dynamic(
+  () => import('@/features/viewer-interaction/DirectElementDrag3D').then((m) => m.DirectElementDrag3D),
+  { ssr: false },
+);
+
+const PlacementPointPicker3D = dynamic(
+  () => import('@/features/viewer-interaction/PlacementPointPicker3D').then((m) => m.PlacementPointPicker3D),
+  { ssr: false },
+);
+
+const PlacementPickBannerDOM = dynamic(
+  () => import('@/features/viewer-interaction/PlacementPickBannerDOM').then((m) => m.PlacementPickBannerDOM),
+  { ssr: false },
+);
+
 /** The drawing area framed in the PRO editor before anything is drawn (16 m square, 3 m high). */
 const EMPTY_PLOT: NavAabb = { min: [-8, 0, -8], max: [8, 3, 8] };
 
@@ -5254,6 +5269,8 @@ export default function Home() {
               overlay={
                 <>
                   <EditorSelectionManager />
+                  <DirectElementDrag3D />
+                  <PlacementPointPicker3D />
                   <SelectionActionAnchor3D />
                   {proMode && <EditorGrid />}
                   {proMode && <ToolManager />}
@@ -5271,6 +5288,7 @@ export default function Home() {
               <SelectionActionBarErrorBoundary>
                 <SelectionActionBarDOM />
               </SelectionActionBarErrorBoundary>
+              <PlacementPickBannerDOM />
               {viewerVisible && !proMode && (
                 <RenderStudio
                   getViewContext={() =>

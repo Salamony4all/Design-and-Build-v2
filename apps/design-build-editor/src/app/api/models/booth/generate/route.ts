@@ -12,9 +12,9 @@ import {
   BoothSpecSchema,
   compileBoothSpecToPascalExtraction,
   parseAndNormalizeBoothSpec,
-  synthesizeBoothSpecFromBrief,
   type BoothSpec,
 } from '../../../../../features/sculta/booth-spec';
+import { BOOTH_VISION_SYSTEM_PROMPT } from '../../../../../features/sculta/booth-prompt';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,103 +39,7 @@ const RequestBodySchema = z.object({
     .optional(),
   currentSpec: z.unknown().optional(),
   sceneAnchor: SceneAnchorContextSchema,
-  /** Strictly for deterministic automated tests; the interactive UI always calls real AI. */
-  preferDeterministic: z.boolean().optional(),
 });
-
-const BOOTH_VISION_SYSTEM_PROMPT = `You are a principal exhibition architect and bespoke joinery CAD engineer.
-Carefully inspect the attached reference photograph/sketch (if provided), the user's design brief, and the live building scale context.
-Translate what you ACTUALLY SEE in the reference image into ONE single valid JSON object matching the BoothSpec v1 schema below (NO markdown fences, NO explanations, NO boilerplate copying).
-
-VISUAL ANALYSIS CHECKLIST (inspect the photo before choosing every field):
-1. OVERALL TYPOLOGY & FOOTPRINT:
-   - Estimate booth openness from the photo: "inline-1-open" (3 walls), "corner-2-open" (2 walls L-shape), "peninsula-3-open" (1 back wall), or "island-4-open" (freestanding open all 4 sides with central spine/core).
-   - Estimate realistic exhibition dimensions in millimeters (width, depth, height) proportional to human/furniture scale in the photo and fitting inside the live host wall/floor context.
-2. OVERHEAD ARCHITECTURE & PRIMARY SCULTA STRUCTURE ("structure-addon"):
-   - Open wooden/metal curved fins, slats, or ribbed ceiling canopy -> structureKind="canopy":
-     * If ribs sweep continuously from the floor/back wall up into an overhead arch (no separate boxy posts/rails) -> SWEEPING_RIBS=1.
-     * If ribs sit on horizontal beam rails supported by corner posts -> SWEEPING_RIBS=0.
-     * Count approximate visible ribs -> RIBS (6..28), estimate rib thickness T (35..85 mm), crest wave amplitude WAVE (180..850 mm), peak horizontal position PEAK (15..85%), and warm soffit strips LED (1 or 0).
-   - Smooth, sculpted, monolithic curved white/ivory/plaster/corian shell or tunnel arch -> structureKind="shell":
-     * Set T (160..320 mm), WAVE (200..750 mm), PEAK (20..80%), shoulder curve RADIUS (320..650 mm), cove LED (1 or 0).
-     * If a circular skylight/cutout/ring light is visible in the roof -> OCULUS (300..650 mm) and RING_LED=1; otherwise OCULUS=0, RING_LED=0.
-3. RAISED BOOTH PLATFORM / PLINTH:
-   - If the booth sits on a raised floor deck / illuminated toe-kick plinth -> set platform.heightMm (80..150 mm) and platform.toeKickLed (true/false), and mirror PLATFORM_H / PLATFORM_LED ONLY on the primary structure-addon (0 on any secondary structure).
-   - If flat on hall floor -> platform.heightMm=0, toeKickLed=false.
-4. BESPOKE JOINERY & FEATURE WALLS ("floor-unit" & "wall-feature"):
-   - Reception counter / information desk / curved or fluted kiosk -> add a "floor-unit" with module kind="counter-unit" (set fluted, glassShowcase, ledToeKick, and sample actual sRGB [0..1] bodyColorRgb & topColorRgb from the photo!).
-   - Freestanding backlit display tower / product shelving monolith -> add a "floor-unit" with module kind="backdrop-tower" (set shelfCount, lightboxPanel, sampled colorRgb).
-   - Hanging overhead signage halo/ring -> add a "floor-unit" with module kind="canopy-ring" (outerRadiusMm, innerRadiusMm, zBottomMm, ledUnderside).
-   - Sculpted fluted/tulip feature column -> add a "floor-unit" with module kind="sculpted-column".
-   - Side or back decorative wall with fluted wood panels, circular backlit medallion/logo frame, recessed shelving niches, or stepped plaster relief -> add a "wall-feature" targeting the appropriate wall ("left", "right", "back", or "spine") with sampled sRGB [0..1] colors.
-5. BACK-OF-HOUSE STORAGE & FURNITURE:
-   - Include pascal.storageRoom ONLY if a closed storage/utility room is visible in the photo or requested in the brief (otherwise null).
-   - Place matching seating/meeting/display furniture ("reception-desk", "meeting-table", "coffee-table", "lounge-chair", "office-chair", "sofa", "display-pedestal") at realistic (xMm, yMm) coordinates inside the open booth floor, clear of storageRoom and walls.
-
-EXACT JSON SCHEMA:
-{
-  "version": 1,
-  "title": "Descriptive title reflecting the analyzed design",
-  "footprintMm": { "width": 6000, "depth": 4000, "height": 3000 },
-  "boothType": "inline-1-open" | "corner-2-open" | "peninsula-3-open" | "island-4-open",
-  "platform": { "heightMm": 0, "toeKickLed": false },
-  "pascal": {
-    "storageRoom": null | { "corner": "back-left" | "back-right" | "center-back", "widthMm": 1600, "depthMm": 1300, "doorSide": "south" | "east" | "west" },
-    "furniture": [
-      { "kind": "meeting-table" | "coffee-table" | "lounge-chair" | "office-chair" | "sofa" | "display-pedestal" | "reception-desk", "label": "...", "xMm": 2600, "yMm": 2800, "rotationDeg": 0 }
-    ]
-  },
-  "sculta": [
-    // Include 1 to 4 Sculta assemblies that faithfully match the photo/brief:
-    // (A) structure-addon:
-    {
-      "kind": "structure-addon",
-      "label": "...",
-      "hostWall": "back" | "left" | "right" | "spine",
-      "side": "front",
-      "structureKind": "canopy" | "shell",
-      "offsetXmm": 0,
-      "params": { "W": 4800, "D": 2200, "H": 3000, "T": 56, "RIBS": 14, "SWEEPING_RIBS": 1, "WAVE": 480, "PEAK": 50, "RADIUS": 450, "LED": 1, "OCULUS": 0, "RING_LED": 0, "PLATFORM_H": 0, "PLATFORM_LED": 0 }
-    },
-    // (B) floor-unit (counter-unit | backdrop-tower | canopy-ring | sculpted-column | arch-pavilion):
-    {
-      "kind": "floor-unit",
-      "label": "...",
-      "xMm": 4500, "yMm": 3100, "rotationDeg": 0,
-      "spec": {
-        "kind": "floor-installation",
-        "title": "...",
-        "widthMm": 1800, "depthMm": 680, "heightMm": 1050,
-        "modules": [
-          { "kind": "counter-unit", "label": "...", "widthMm": 1800, "depthMm": 680, "heightMm": 1050, "fluted": true, "ledToeKick": true, "bodyColorRgb": [0.55, 0.39, 0.25], "topColorRgb": [0.92, 0.90, 0.86] }
-        ]
-      }
-    },
-    // (C) wall-feature (recessed-shelf-niche | fluted-niche | focal-frame | stepped-relief | wall-sconce):
-    {
-      "kind": "wall-feature",
-      "label": "...",
-      "hostWall": "left" | "right" | "back" | "spine",
-      "side": "front",
-      "spec": {
-        "kind": "wall-elevation",
-        "title": "...",
-        "backingColorRgb": [0.92, 0.90, 0.87],
-        "coveTopLed": true,
-        "elements": [
-          { "kind": "fluted-niche", "u0": 0.08, "u1": 0.42, "v0": 0.08, "v1": 0.92, "slatCount": 12, "recessed": true, "ledPerimeter": true },
-          { "kind": "focal-frame", "u0": 0.52, "u1": 0.86, "v0": 0.25, "v1": 0.82, "shape": "circle", "surface": "artwork", "ledHalo": true }
-        ]
-      }
-    }
-  ]
-}
-
-CRITICAL RULES:
-- Coordinate system: (0,0) = back-left corner; +X = right [0..width]; +Y = forward toward visitor aisle [0..depth].
-- Leave pascal.walls omitted so the compiler builds canonical inward-facing walls from boothType.
-- If a reception counter is already modeled as a Sculta "floor-unit" ("counter-unit"), do NOT duplicate it with a Pascal "reception-desk" at the same coordinates.
-- When CURRENT_BOOTH_JSON is provided, preserve unaffected fields and apply ONLY the user's requested edits.`;
 
 function parseDataImageUrl(dataUrl?: string): { mimeType: string; base64: string } | null {
   if (!dataUrl) return null;
@@ -260,12 +164,12 @@ async function callGeminiBoothOnce(
   if (img) parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
 
   const generationConfig: Record<string, unknown> = {
-    temperature: 0.1,
-    maxOutputTokens: 4096,
+    temperature: 0.15,
+    maxOutputTokens: 8192,
     responseMimeType: 'application/json',
   };
   if (withThinking && /gemini-2\.5|gemini-3/i.test(model)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 512 };
+    generationConfig.thinkingConfig = { thinkingBudget: 1024 };
   }
 
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -399,27 +303,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Explicit deterministic mode strictly for unit/offline tests (never silently used for real UI calls)
-    if (parsedReq.data.preferDeterministic === true) {
-      const spec = synthesizeBoothSpecFromBrief(prompt || '6x4m exhibition booth', currentSpec);
-      const { extraction, normalizationNotes } = compileBoothSpecToPascalExtraction(spec);
-      return NextResponse.json({
-        ok: true,
-        engine: 'deterministic-brief',
-        modelUsed: null,
-        spec,
-        summary: {
-          footprintMm: spec.footprintMm,
-          boothType: spec.boothType,
-          wallCount: extraction.walls.length,
-          doorCount: extraction.doors.length,
-          furnitureCount: extraction.furniture.length,
-          scultaCount: spec.sculta.length,
-        },
-        warnings: normalizationNotes,
-      });
-    }
-
     const anchor = parsedReq.data.sceneAnchor;
     const contextLines: string[] = [];
     if (anchor?.selectedWallLengthMm) {
@@ -438,11 +321,11 @@ export async function POST(req: NextRequest) {
 
     const userMessage = [
       img
-        ? 'REFERENCE PHOTO ATTACHED: Carefully analyze the photo architecture, overhead canopy/shell structure, rib/fin count, skylight/oculus, raised plinth/LEDs, reception counters, display walls, colors, and seating layout.'
+        ? 'REFERENCE PHOTO ATTACHED: Perform a complete visual architectural inventory. Identify and emit EVERY distinct physical element visible in the photo: overhead pavilion/canopy/shell form, off-center or centered oculus skylight + ring LED, rounded/arched glowing portals, vertical dark wood slat screens, stepped circular backlit plinths & feature trees/pedestals, sculpted/fluted/curved reception counters, interior backlit radial emblems & display niches, seating/furniture, and sampled sRGB [0..1] colors.'
         : '',
       prompt
         ? `USER BRIEF: ${prompt}`
-        : 'USER BRIEF: Faithfully reconstruct the exhibition booth shown in the attached reference photo for fabrication in Pascal + Sculta CAD.',
+        : 'USER BRIEF: Faithfully reconstruct ALL visible architectural layers of the exhibition booth in the attached reference photo for fabrication in Pascal + Sculta CAD.',
       ...contextLines,
       currentSpec
         ? `CURRENT_BOOTH_JSON (apply requested edits while preserving unaffected fields):\n${JSON.stringify(currentSpec)}`
@@ -487,8 +370,17 @@ export async function POST(req: NextRequest) {
 
     const { extraction, normalizationNotes } = compileBoothSpecToPascalExtraction(spec);
 
+    const moduleSummary = spec.sculta
+      .map((s) =>
+        s.kind === 'floor-unit'
+          ? s.spec.modules.map((m) => m.kind).join('+')
+          : s.kind === 'structure-addon'
+            ? s.structureKind
+            : 'wall-feature',
+      )
+      .join(', ');
     console.info(
-      `[Booth Generate] ${aiRes.modelUsed} -> "${spec.title}" (${spec.footprintMm.width}x${spec.footprintMm.depth}x${spec.footprintMm.height}mm, ${spec.boothType}, ${spec.sculta.length} Sculta assemblies)`,
+      `[Booth Generate] ${aiRes.modelUsed} -> "${spec.title}" (${spec.footprintMm.width}x${spec.footprintMm.depth}x${spec.footprintMm.height}mm, ${spec.boothType}, ${spec.sculta.length} Sculta: [${moduleSummary}])`,
     );
 
     return NextResponse.json({

@@ -89,6 +89,7 @@ const SKIP_PICK_TYPES = new Set(['site', 'building', 'level', 'ceiling', 'zone',
 const DOUBLE_SIDE_HIT_MAT = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const IGNORED_OBJECT_NAMES = new Set([
   'db-selection-highlight',
+  'db-placement-picker-overlay',
   'db-spatial-mesh-frame',
   'db-contact-shadows',
   'db-capture-ceiling',

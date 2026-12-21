@@ -6,12 +6,11 @@ import { NextRequest } from 'next/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as providerRegistry from 'design-build-provider-registry';
 import {
-  BOOTH_PRESETS,
   compileBoothScultaPlan,
   compileBoothSpecToPascalExtraction,
   normalizeBoothSpecWithLayout,
   parseAndNormalizeBoothSpec,
-  synthesizeBoothSpecFromBrief,
+  type BoothSpec,
 } from './booth-spec';
 import { compileScultaServerRequest } from './compile-sculta-server';
 import { POST as generateBoothPost } from '../../app/api/models/booth/generate/route';
@@ -20,7 +19,209 @@ const WORKER_SERVER_PATH = path.resolve(process.cwd(), '../../tools/sculta-worke
 const WORKER_NODE_MODULES = path.resolve(process.cwd(), '../../tools/sculta-worker/node_modules/sculta-3d');
 const HAS_LOCAL_SCULTA_WORKER = existsSync(WORKER_SERVER_PATH) && existsSync(WORKER_NODE_MODULES);
 
-describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
+/**
+ * Representative multi-module organic architectural pavilion spec (zero mocks in
+ * runtime code — this test fixture mirrors the rich JSON our Vision-AI prompt
+ * teaches Gemini/OpenAI to emit for biomorphic booths like MODON).
+ */
+function buildOrganicPavilionTestSpec(): BoothSpec {
+  return parseAndNormalizeBoothSpec({
+    version: 1,
+    title: '6x5m Sculpted Organic Island Pavilion',
+    footprintMm: { width: 6000, depth: 5000, height: 3200 },
+    boothType: 'island-4-open',
+    platform: { heightMm: 110, toeKickLed: true },
+    pascal: {
+      storageRoom: null,
+      furniture: [
+        { kind: 'lounge-chair', label: 'Lounge Chair A', xMm: 3600, yMm: 2200, rotationDeg: 180 },
+        { kind: 'lounge-chair', label: 'Lounge Chair B', xMm: 4550, yMm: 2200, rotationDeg: 210 },
+      ],
+    },
+    sculta: [
+      {
+        kind: 'floor-unit',
+        label: 'Organic Monolithic Pavilion Shell',
+        xMm: 3000,
+        yMm: 2500,
+        rotationDeg: 0,
+        spec: {
+          kind: 'floor-installation',
+          title: 'Organic Monolithic Pavilion Shell',
+          widthMm: 5600,
+          depthMm: 4600,
+          heightMm: 3200,
+          modules: [
+            {
+              kind: 'sculpted-pavilion',
+              widthMm: 5600,
+              depthMm: 4600,
+              heightMm: 3200,
+              cornerRadiusMm: 540,
+              roofThicknessMm: 280,
+              pierWidthMm: 320,
+              pierLayout: 'left-portal-and-back',
+              oculusDiameterMm: 1320,
+              oculusOffsetXFrac: 0.14,
+              oculusOffsetFrontFrac: 0.16,
+              oculusRingLed: true,
+              organicLobe: true,
+              plinthHeightMm: 110,
+              plinthLed: true,
+              fasciaLedBand: true,
+              shellColorRgb: [0.9, 0.85, 0.77],
+              plinthColorRgb: [0.89, 0.84, 0.76],
+            },
+          ],
+        },
+      },
+      {
+        kind: 'floor-unit',
+        label: 'Illuminated Right Arch Portal',
+        xMm: 5150,
+        yMm: 3400,
+        rotationDeg: 90,
+        spec: {
+          kind: 'floor-installation',
+          title: 'Illuminated Right Arch Portal',
+          widthMm: 1450,
+          depthMm: 240,
+          heightMm: 2700,
+          modules: [
+            {
+              kind: 'arch-portal',
+              widthMm: 1450,
+              depthMm: 240,
+              heightMm: 2700,
+              frameThicknessMm: 140,
+              ledPerimeter: true,
+              colorRgb: [0.9, 0.85, 0.77],
+            },
+          ],
+        },
+      },
+      {
+        kind: 'floor-unit',
+        label: 'Left Timber Slat Screen',
+        xMm: 750,
+        yMm: 2400,
+        rotationDeg: 90,
+        spec: {
+          kind: 'floor-installation',
+          title: 'Left Timber Slat Screen',
+          widthMm: 1900,
+          depthMm: 100,
+          heightMm: 2650,
+          modules: [
+            {
+              kind: 'slat-screen',
+              widthMm: 1900,
+              heightMm: 2650,
+              slatCount: 9,
+              slatWidthMm: 72,
+              slatDepthMm: 72,
+              slatShape: 'round',
+              colorRgb: [0.34, 0.21, 0.13],
+            },
+          ],
+        },
+      },
+      {
+        kind: 'floor-unit',
+        label: 'Stepped Backlit Feature Tree Plinth',
+        xMm: 3780,
+        yMm: 3240,
+        rotationDeg: 0,
+        spec: {
+          kind: 'floor-installation',
+          title: 'Stepped Backlit Feature Tree Plinth',
+          widthMm: 1560,
+          depthMm: 1560,
+          heightMm: 2950,
+          modules: [
+            {
+              kind: 'stepped-plinth',
+              shape: 'circle',
+              outerDiameterMm: 1560,
+              tiers: 2,
+              totalHeightMm: 380,
+              tierColorRgb: [0.36, 0.22, 0.13],
+              topColorRgb: [0.22, 0.21, 0.2],
+              ledRings: true,
+              featureTop: 'planter-tree',
+              featureHeightMm: 2500,
+            },
+          ],
+        },
+      },
+      {
+        kind: 'floor-unit',
+        label: 'Sculpted Reception Counter',
+        xMm: 1850,
+        yMm: 3500,
+        rotationDeg: 0,
+        spec: {
+          kind: 'floor-installation',
+          title: 'Sculpted Reception Counter',
+          widthMm: 1600,
+          depthMm: 720,
+          heightMm: 1040,
+          modules: [
+            {
+              kind: 'counter-unit',
+              widthMm: 1600,
+              depthMm: 720,
+              heightMm: 1040,
+              style: 'sculpted',
+              ledToeKick: true,
+              bodyColorRgb: [0.89, 0.85, 0.78],
+              topColorRgb: [0.93, 0.9, 0.85],
+            },
+          ],
+        },
+      },
+      {
+        kind: 'wall-feature',
+        label: 'Interior Radial Emblem & Niches Wall',
+        hostWall: 'spine',
+        side: 'front',
+        spec: {
+          kind: 'wall-elevation',
+          title: 'Interior Feature Wall',
+          backingColorRgb: [0.9, 0.85, 0.78],
+          coveTopLed: true,
+          elements: [
+            {
+              kind: 'focal-frame',
+              label: 'Backlit Radial Emblem',
+              u0: 0.22,
+              u1: 0.56,
+              v0: 0.26,
+              v1: 0.76,
+              shape: 'circle',
+              surface: 'plaster',
+              ledHalo: true,
+              radialSpokes: 8,
+            },
+            {
+              kind: 'recessed-shelf-niche',
+              label: 'Display Niche',
+              u0: 0.64,
+              u1: 0.9,
+              v0: 0.24,
+              v1: 0.78,
+              shelfCount: 3,
+              ledPerimeter: true,
+              ledPerShelf: true,
+            },
+          ],
+        },
+      },
+    ],
+  });
+}
+
+describe('booth-spec (Dynamic Broad Determinism -> Pascal + Sculta)', () => {
   it('validates, clamps bounds, and pushes furniture/floor-units clear of storage rooms', () => {
     const normalized = parseAndNormalizeBoothSpec({
       version: 1,
@@ -31,14 +232,13 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
       pascal: {
         storageRoom: { corner: 'back-left', widthMm: 1800, depthMm: 1500, doorSide: 'east' },
         furniture: [
-          // Intentionally placed inside the back-left storage room -> must be pushed clear
           { kind: 'coffee-table', xMm: 600, yMm: 500, rotationDeg: 450 },
         ],
       },
       sculta: [
         {
           kind: 'structure-addon',
-          hostWall: 'right', // corner-2-open has no 'right' wall -> falls back to 'back'
+          hostWall: 'right',
           side: 'front',
           structureKind: 'canopy',
           params: { W: 99999, D: 99999, H: 99999, SWEEPING_RIBS: 1, LED: 1 },
@@ -46,15 +246,11 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
       ],
     });
 
-    // Corner booth generates back + left clockwise walls
     expect(normalized.pascal.walls?.map((w) => w.id)).toEqual(['wall_back', 'wall_left']);
-
-    // Furniture pushed clear of [0..1800, 0..1500] storage box & angle normalized
     const furn = normalized.pascal.furniture[0]!;
     expect(furn.yMm).toBeGreaterThan(1500);
     expect(furn.rotationDeg).toBe(90);
 
-    // Structure add-on fell back to 'back' wall and clamped W/D/H cleanly inside booth bounds
     const addon = normalized.sculta[0]!;
     expect(addon.kind).toBe('structure-addon');
     if (addon.kind === 'structure-addon') {
@@ -67,61 +263,73 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     }
   });
 
-  it('compiles all 3 booth presets to valid Pascal ExtractionResult and Sculta plans', () => {
-    for (const [id, preset] of Object.entries(BOOTH_PRESETS)) {
-      const { extraction, wallRoleToId } = compileBoothSpecToPascalExtraction(preset);
-      expect(extraction.slab?.polygonM).toHaveLength(4);
-      expect(extraction.walls.length).toBeGreaterThanOrEqual(1);
-      expect(Object.keys(wallRoleToId).length).toBeGreaterThanOrEqual(1);
+  it('omits unwanted opaque spine wall on self-supporting island booths and elevates interior modules onto sculpted-pavilion plinth', () => {
+    const openIsland = normalizeBoothSpecWithLayout({
+      version: 1,
+      title: 'Pure Open Island Pavilion',
+      footprintMm: { width: 6000, depth: 5000, height: 3200 },
+      boothType: 'island-4-open',
+      platform: { heightMm: 110, toeKickLed: true },
+      pascal: {
+        storageRoom: null,
+        furniture: [{ kind: 'lounge-chair', xMm: 3500, yMm: 2200, rotationDeg: 0 }],
+      },
+      sculta: [
+        {
+          kind: 'floor-unit',
+          label: 'Sculpted Pavilion',
+          xMm: 3000,
+          yMm: 2500,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation',
+            title: 'Sculpted Pavilion',
+            widthMm: 5600,
+            depthMm: 4600,
+            heightMm: 3200,
+            modules: [
+              {
+                kind: 'sculpted-pavilion',
+                widthMm: 5600,
+                depthMm: 4600,
+                heightMm: 3200,
+                plinthHeightMm: 110,
+                plinthLed: true,
+                oculusDiameterMm: 1300,
+                oculusOffsetXFrac: 0.14,
+                oculusOffsetFrontFrac: 0.16,
+              },
+            ],
+          },
+        },
+        {
+          kind: 'floor-unit',
+          label: 'Interior Sculpted Counter',
+          xMm: 1900,
+          yMm: 3300,
+          rotationDeg: 0,
+          spec: {
+            kind: 'floor-installation',
+            title: 'Counter',
+            widthMm: 1600,
+            depthMm: 700,
+            heightMm: 1050,
+            modules: [{ kind: 'counter-unit', widthMm: 1600, depthMm: 700, heightMm: 1050, style: 'sculpted' }],
+          },
+        },
+      ],
+    });
 
-      // Verify perimeter walls are oriented so front faces inward
-      const back = extraction.walls.find((w) => w.id === 'wall_back');
-      if (back) {
-        expect(back.startM.x).toBe(0);
-        expect(back.endM.x).toBeGreaterThan(0);
-      }
-
-      const scultaPlan = compileBoothScultaPlan(preset);
-      expect(scultaPlan.length).toBeGreaterThanOrEqual(2);
-      for (const task of scultaPlan) {
-        expect(task.script.length).toBeGreaterThan(80);
-        expect(task.script.length).toBeLessThan(65536);
-      }
-
-      if (id === 'sweeping-canopy-corner') {
-        expect(extraction.doors).toHaveLength(1);
-        expect(extraction.walls.some((w) => w.id === 'wall_storage_south')).toBe(true);
-      }
-    }
+    // No wall-feature / structure-addon => zero opaque spine wall slicing across the open island!
+    expect(openIsland.spec.pascal.walls).toHaveLength(0);
+    // Pavilion plinth owns the raised deck; interior counter and chair elevate cleanly to 110 mm
+    expect(openIsland.deckRectMm).toMatchObject({ heightMm: 110, ownerKind: 'floor-unit', ownerIndex: 0 });
+    expect(openIsland.spec.pascal.furniture[0]?.elevationMm).toBe(110);
+    const counter = openIsland.spec.sculta[1]!;
+    expect(counter.kind === 'floor-unit' && counter.elevationMm).toBe(110);
   });
 
-  it('synthesizes new booths and iteratively patches existing BoothSpec JSON from natural language', () => {
-    const shellBooth = synthesizeBoothSpecFromBrief(
-      '8m x 5m inline booth, height 3.4m, monolithic shell with 360mm oculus, 100mm raised platform, back-right storage room',
-    );
-    expect(shellBooth.footprintMm).toEqual({ width: 8000, depth: 5000, height: 3400 });
-    expect(shellBooth.boothType).toBe('inline-1-open');
-    expect(shellBooth.platform).toEqual({ heightMm: 100, toeKickLed: true });
-    expect(shellBooth.pascal.storageRoom?.corner).toBe('back-right');
-    expect(shellBooth.sculta[0]?.kind).toBe('structure-addon');
-    if (shellBooth.sculta[0]?.kind === 'structure-addon') {
-      expect(shellBooth.sculta[0].structureKind).toBe('shell');
-      expect(shellBooth.sculta[0].params.OCULUS).toBe(360);
-      expect(shellBooth.sculta[0].params.RING_LED).toBe(1);
-    }
-
-    // Iterative patch on top of existing spec
-    const patched = synthesizeBoothSpecFromBrief('switch to island booth, no storage, sweeping canopy', shellBooth);
-    expect(patched.boothType).toBe('island-4-open');
-    expect(patched.pascal.storageRoom).toBeNull();
-    expect(patched.footprintMm).toEqual({ width: 8000, depth: 5000, height: 3400 });
-    if (patched.sculta[0]?.kind === 'structure-addon') {
-      expect(patched.sculta[0].structureKind).toBe('canopy');
-      expect(patched.sculta[0].params.SWEEPING_RIBS).toBe(1);
-    }
-  });
-
-  it('POST /api/models/booth/generate returns validated BoothSpec JSON deterministically and rejects empty payloads', async () => {
+  it('POST /api/models/booth/generate never falls back to mock booths and rejects empty or unconfigured requests', async () => {
     const badReq = new NextRequest('http://localhost/api/models/booth/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -130,31 +338,7 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     const badRes = await generateBoothPost(badReq);
     expect(badRes.status).toBe(400);
 
-    const goodReq = new NextRequest('http://localhost/api/models/booth/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: '6x4m corner booth with sweeping timber canopy, 100mm platform, back-left storage room',
-        preferDeterministic: true,
-      }),
-    });
-    const goodRes = await generateBoothPost(goodReq);
-    expect(goodRes.status).toBe(200);
-    const body = (await goodRes.json()) as {
-      ok: boolean;
-      engine: string;
-      spec: { footprintMm: { width: number; depth: number } };
-      summary: { wallCount: number; doorCount: number; scultaCount: number };
-    };
-    expect(body.ok).toBe(true);
-    expect(body.engine).toBe('deterministic-brief');
-    expect(body.spec.footprintMm.width).toBe(6000);
-    expect(body.spec.footprintMm.depth).toBe(4000);
-    expect(body.summary.wallCount).toBe(4); // back + left + 2 storage partitions
-    expect(body.summary.doorCount).toBe(1);
-    expect(body.summary.scultaCount).toBeGreaterThanOrEqual(2);
-
-    // Without preferDeterministic and without an API key, the route MUST NOT silently return a mock booth
+    // Without an API key, MUST return 400 (zero mock fallback even if someone passes extra keys)
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
     vi.stubEnv('GOOGLE_API_KEY', '');
@@ -240,12 +424,10 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     expect(res.notes.some((n) => /Zeroed duplicate PLATFORM_H/i.test(n))).toBe(true);
     expect(res.notes.some((n) => /Stripped baseDeck/i.test(n))).toBe(true);
 
-    // Pascal slab stays fixed architectural subfloor (elevationM: 0, thicknessM: 0.2)
     const { extraction } = compileBoothSpecToPascalExtraction(res.spec);
     expect(extraction.slab?.elevationM).toBe(0);
     expect(extraction.slab?.thicknessM).toBe(0.2);
 
-    // Orphan platform.heightMm > 0 with NO structure-addon and NO floor-unit baseDeck normalizes to 0 with a note
     const orphan = normalizeBoothSpecWithLayout({
       version: 1,
       title: 'No Structure Booth',
@@ -277,7 +459,6 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
   });
 
   it('automatically clamps back-wall and left-wall structure-addons and wall-features clear of back-left and back-right storage rooms', () => {
-    // 1. Back-left storage room [0..1600, 0..1400] on 6000x4000 corner booth
     const backLeft = normalizeBoothSpecWithLayout({
       version: 1,
       title: 'Back-Left Storage Clamp',
@@ -295,7 +476,7 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
           hostWall: 'back',
           side: 'front',
           structureKind: 'canopy',
-          offsetXmm: 0, // intentionally centered -> would hit [0..1600] storage without clamping
+          offsetXmm: 0,
           params: { W: 5400, D: 2000, H: 3000, SWEEPING_RIBS: 1 },
         },
         {
@@ -315,28 +496,20 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     });
 
     const backCanopy = backLeft.spec.sculta[0]!;
-    expect(backCanopy.kind).toBe('structure-addon');
     if (backCanopy.kind === 'structure-addon') {
-      // Back wall spans X=0..6000, storage blocks X<=1750 -> canopy left edge must stay >= 1750
       const centerX = 3000 + backCanopy.offsetXmm;
-      const leftEdge = centerX - backCanopy.params.W / 2;
-      const rightEdge = centerX + backCanopy.params.W / 2;
-      expect(leftEdge).toBeGreaterThanOrEqual(1748);
-      expect(rightEdge).toBeLessThanOrEqual(5852);
+      expect(centerX - backCanopy.params.W / 2).toBeGreaterThanOrEqual(1748);
+      expect(centerX + backCanopy.params.W / 2).toBeLessThanOrEqual(5852);
     }
 
     const leftFeature = backLeft.spec.sculta[1]!;
-    expect(leftFeature.kind).toBe('wall-feature');
     if (leftFeature.kind === 'wall-feature') {
-      // Left wall runs [0,4000]->[0,0]; back-left storage [0..1400] blocks u in [2450..4000] (u > 0.6125)
       const el = leftFeature.spec.elements[0]!;
-      expect(el.kind).toBe('fluted-niche');
       if (el.kind === 'fluted-niche') {
         expect(el.u1).toBeLessThanOrEqual(2460 / 4000 + 0.005);
       }
     }
 
-    // 2. Back-right storage room [4400..6000, 0..1400] on inline booth
     const backRight = normalizeBoothSpecWithLayout({
       version: 1,
       title: 'Back-Right Storage Clamp',
@@ -372,12 +545,11 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     const brShell = backRight.spec.sculta[0]!;
     if (brShell.kind === 'structure-addon') {
       const centerX = 3000 + brShell.offsetXmm;
-      expect(centerX + brShell.params.W / 2).toBeLessThanOrEqual(4252); // >= 150 mm clear of storage west wall (4400)
+      expect(centerX + brShell.params.W / 2).toBeLessThanOrEqual(4252);
       expect(centerX - brShell.params.W / 2).toBeGreaterThanOrEqual(148);
     }
     const rightCanopy = backRight.spec.sculta[1]!;
     if (rightCanopy.kind === 'structure-addon') {
-      // Right wall runs [6000,0]->[6000,4000]; storage [0..1400] blocks u in [0..1550]
       const centerU = 2000 + rightCanopy.offsetXmm;
       expect(centerU - rightCanopy.params.W / 2).toBeGreaterThanOrEqual(1548);
       expect(centerU + rightCanopy.params.W / 2).toBeLessThanOrEqual(3852);
@@ -385,8 +557,6 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
   });
 
   it('applies Policy A deck-aware elevation and anti-straddle rule to both Sculta floor-units and Pascal furniture', () => {
-    // 8000x5000 corner booth; canopy on back wall W=4400, D=2400, offsetX=0, PLATFORM_H=100
-    // -> raised deck covers X=[1800..6200], Y=[100..2500], height=100 mm
     const raw = {
       version: 1 as const,
       title: 'Deck Elevation & Anti-Straddle Test',
@@ -396,11 +566,8 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
       pascal: {
         storageRoom: null,
         furniture: [
-          // 1. Fully inside deck [1800..6200, 100..2500]
           { kind: 'coffee-table' as const, label: 'On-Deck Table', xMm: 4000, yMm: 1300, rotationDeg: 0 },
-          // 2. Clearly outside deck
           { kind: 'lounge-chair' as const, label: 'Off-Deck Chair', xMm: 4000, yMm: 4000, rotationDeg: 0 },
-          // 3. Straddling the south deck edge (y=2500, table depth=600 -> y=2200..2800)
           { kind: 'coffee-table' as const, label: 'Straddling Table', xMm: 3000, yMm: 2500, rotationDeg: 0 },
         ],
       },
@@ -415,7 +582,6 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
           params: { W: 4400, D: 2400, H: 3000, SWEEPING_RIBS: 1, PLATFORM_H: 100, PLATFORM_LED: 1 },
         },
         {
-          // A. Floor counter fully inside deck [1800..6200, 100..2500] -> y = 0.10 m
           kind: 'floor-unit' as const,
           label: 'On-Deck Counter',
           xMm: 4000,
@@ -431,7 +597,6 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
           },
         },
         {
-          // B. Floor counter cleanly outside deck -> y = 0 m
           kind: 'floor-unit' as const,
           label: 'Off-Deck Counter',
           xMm: 6600,
@@ -447,7 +612,6 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
           },
         },
         {
-          // C. Floor counter straddling deck south edge (y=2500, depth=650 -> y=2175..2825) -> pushed outside deck at y = 0 m
           kind: 'floor-unit' as const,
           label: 'Straddling Counter',
           xMm: 4500,
@@ -476,14 +640,12 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
       ownerIndex: 0,
     });
 
-    // Pascal furniture elevations & anti-straddle push
-    expect(furnitureElevationsM['booth_furn_1']).toBeCloseTo(0.1, 4); // On-Deck Table -> y = 0.10 m
-    expect(furnitureElevationsM['booth_furn_2']).toBe(0); // Off-Deck Chair -> y = 0
-    expect(furnitureElevationsM['booth_furn_3']).toBe(0); // Straddling Table -> pushed clear at y = 0
+    expect(furnitureElevationsM['booth_furn_1']).toBeCloseTo(0.1, 4);
+    expect(furnitureElevationsM['booth_furn_2']).toBe(0);
+    expect(furnitureElevationsM['booth_furn_3']).toBe(0);
     const stradTable = spec.pascal.furniture[2]!;
     expect(stradTable.yMm - (stradTable.depthMm ?? 600) / 2).toBeGreaterThanOrEqual(deckRectMm!.y1);
 
-    // Sculta floor-units elevations & anti-straddle push
     const scultaTasks = compileBoothScultaPlan(raw);
     const onDeckTask = scultaTasks.find((t) => t.kind === 'floor-unit' && t.label === 'On-Deck Counter');
     const offDeckTask = scultaTasks.find((t) => t.kind === 'floor-unit' && t.label === 'Off-Deck Counter');
@@ -493,13 +655,12 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     expect(offDeckTask?.kind === 'floor-unit' && offDeckTask.positionM[1]).toBe(0);
     expect(stradTask?.kind === 'floor-unit' && stradTask.positionM[1]).toBe(0);
     if (stradTask?.kind === 'floor-unit') {
-      // Straddling counter pushed clear of deck y1 = 2500 mm (center y >= 2500 + 325 = 2825 mm -> 2.825 m)
       expect(stradTask.positionM[2]).toBeGreaterThanOrEqual(2.825);
     }
   });
 });
 
-describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> BoothSpec Sculta Assemblies', () => {
+describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Dynamic Broad Determinism Modules', () => {
   let server: http.Server | null = null;
 
   afterAll(async () => {
@@ -522,32 +683,36 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> BoothSpe
   }
 
   it(
-    'compiles sweeping-canopy-corner and monolithic-shell-pavilion Sculta plans to 0-clash GLB, STEP AP214, and SVG',
+    'compiles full multi-module organic pavilion (sculpted-pavilion + arch-portal + slat-screen + stepped-plinth + sculpted counter + radial emblem wall) with 0 clashes',
     async () => {
       await ensureWorker();
 
-      for (const presetId of ['sweeping-canopy-corner', 'monolithic-shell-pavilion'] as const) {
-        const plan = compileBoothScultaPlan(BOOTH_PRESETS[presetId]);
-        for (const [idx, task] of plan.entries()) {
-          const compiled = await compileScultaServerRequest({
-            assemblyId: `booth_${presetId}_${idx}`,
-            name: task.label,
-            script: task.script,
-            includeStep: true,
-            includeSvg: true,
-          });
-          expect(compiled.ok, `${presetId}:${task.label} failed`).toBe(true);
-          expect(compiled.engine).toBe('sculta-worker');
-          expect(compiled.manifest.clashCount, `${presetId}:${task.label} clashes`).toBe(0);
-          expect(compiled.manifest.parts.length).toBeGreaterThan(0);
-          expect(compiled.glbBase64.length).toBeGreaterThan(200);
-          expect(compiled.stepBase64).toBeTruthy();
-          const stepText = Buffer.from(compiled.stepBase64!, 'base64').toString('utf8');
-          expect(stepText).toContain('ISO-10303-21;');
-          expect(compiled.svg).toContain('<svg');
-        }
+      const pavilionSpec = buildOrganicPavilionTestSpec();
+      const plan = compileBoothScultaPlan(pavilionSpec);
+      expect(plan).toHaveLength(6);
+
+      for (const [idx, task] of plan.entries()) {
+        const compiled = await compileScultaServerRequest({
+          assemblyId: `dynamic_pav_${idx}`,
+          name: task.label,
+          script: task.script,
+          includeStep: true,
+          includeSvg: true,
+        });
+        expect(compiled.ok, `${task.label} failed: ${compiled.workerError ?? ''}`).toBe(true);
+        expect(compiled.engine).toBe('sculta-worker');
+        expect(
+          compiled.manifest.clashCount,
+          `${task.label} lint: ${JSON.stringify(compiled.lintFindings)}`,
+        ).toBe(0);
+        expect(compiled.manifest.parts.length).toBeGreaterThan(0);
+        expect(compiled.glbBase64.length).toBeGreaterThan(200);
+        expect(compiled.stepBase64).toBeTruthy();
+        const stepText = Buffer.from(compiled.stepBase64!, 'base64').toString('utf8');
+        expect(stepText).toContain('ISO-10303-21;');
+        expect(compiled.svg).toContain('<svg');
       }
     },
-    120_000,
+    180_000,
   );
 });

@@ -38,6 +38,7 @@ import {
   setLastClickedWall,
   type WallLike,
 } from '../viewer-interaction/wall-selection-helper';
+import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
 const OVERLAY_LAYER = 1;
 
@@ -285,6 +286,7 @@ export function EditorSelectionManager() {
     };
 
     const onClick = (event: any) => {
+      if (usePlacementPickStore.getState().active) return;
       const mode = useEditor.getState().mode;
       const tool = useEditor.getState().tool;
       if (mode === 'build' && tool) return;
@@ -439,6 +441,7 @@ function CanvasWallAndFallbackPicker({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (usePlacementPickStore.getState().active) return;
       if (e.buttons !== 0 || useViewer.getState().cameraDragging || useViewer.getState().inputDragging) {
         if (lastWallHoverId !== null && useViewer.getState().hoveredId === lastWallHoverId) {
           useViewer.setState({ hoveredId: null });
@@ -486,6 +489,10 @@ function CanvasWallAndFallbackPicker({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (usePlacementPickStore.getState().active) {
+        downInfo = null;
+        return;
+      }
       if (e.button !== 0 || !downInfo) return;
       const d = downInfo;
       downInfo = null;

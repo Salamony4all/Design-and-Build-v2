@@ -106,11 +106,76 @@ const FloorModuleSchema = z.discriminatedUnion('kind', [
     widthMm: z.number().finite().min(700).max(4000).default(1800),
     depthMm: z.number().finite().min(450).max(1200).default(650),
     heightMm: z.number().finite().min(750).max(1250).default(1050),
+    style: z.enum(['rect', 'fluted', 'sculpted', 'curved']).optional(),
     fluted: z.boolean().optional(),
     glassShowcase: z.boolean().optional(),
     bodyColorRgb: Rgb01Schema.optional(),
     topColorRgb: Rgb01Schema.optional(),
     ledToeKick: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('sculpted-pavilion'),
+    label: z.string().max(80).optional(),
+    widthMm: z.number().finite().min(2400).max(10000).optional(),
+    depthMm: z.number().finite().min(2000).max(8000).optional(),
+    heightMm: z.number().finite().min(2400).max(4500).optional(),
+    cornerRadiusMm: z.number().finite().min(180).max(1200).optional(),
+    roofThicknessMm: z.number().finite().min(160).max(420).optional(),
+    pierWidthMm: z.number().finite().min(180).max(520).optional(),
+    pierLayout: z.enum(['left-portal-and-back', 'four-corners', 'three-piers', 'back-wall-and-flank']).optional(),
+    oculusDiameterMm: z.number().finite().min(0).max(2000).optional(),
+    oculusOffsetXFrac: z.number().finite().min(-0.38).max(0.38).optional(),
+    oculusOffsetFrontFrac: z.number().finite().min(-0.38).max(0.38).optional(),
+    oculusRingLed: z.boolean().optional(),
+    organicLobe: z.boolean().optional(),
+    plinthHeightMm: z.number().finite().min(0).max(220).optional(),
+    plinthLed: z.boolean().optional(),
+    fasciaLedBand: z.boolean().optional(),
+    shellColorRgb: Rgb01Schema.optional(),
+    plinthColorRgb: Rgb01Schema.optional(),
+  }),
+  z.object({
+    kind: z.literal('arch-portal'),
+    label: z.string().max(80).optional(),
+    xMm: z.number().finite().optional(),
+    yMm: z.number().finite().optional(),
+    rotationDeg: z.number().finite().optional(),
+    widthMm: z.number().finite().min(800).max(3600).optional(),
+    depthMm: z.number().finite().min(140).max(600).optional(),
+    heightMm: z.number().finite().min(1900).max(4200).optional(),
+    frameThicknessMm: z.number().finite().min(80).max(260).optional(),
+    ledPerimeter: z.boolean().optional(),
+    colorRgb: Rgb01Schema.optional(),
+  }),
+  z.object({
+    kind: z.literal('slat-screen'),
+    label: z.string().max(80).optional(),
+    xMm: z.number().finite().optional(),
+    yMm: z.number().finite().optional(),
+    rotationDeg: z.number().finite().optional(),
+    widthMm: z.number().finite().min(450).max(5000).optional(),
+    heightMm: z.number().finite().min(1200).max(4200).optional(),
+    slatCount: z.number().int().min(3).max(28).optional(),
+    slatWidthMm: z.number().finite().min(24).max(150).optional(),
+    slatDepthMm: z.number().finite().min(24).max(150).optional(),
+    slatShape: z.enum(['round', 'rect']).optional(),
+    includeRails: z.boolean().optional(),
+    colorRgb: Rgb01Schema.optional(),
+  }),
+  z.object({
+    kind: z.literal('stepped-plinth'),
+    label: z.string().max(80).optional(),
+    xMm: z.number().finite().optional(),
+    yMm: z.number().finite().optional(),
+    shape: z.enum(['circle', 'rounded-rect']).optional(),
+    outerDiameterMm: z.number().finite().min(700).max(3400).optional(),
+    tiers: z.number().int().min(1).max(3).optional(),
+    totalHeightMm: z.number().finite().min(140).max(950).optional(),
+    tierColorRgb: Rgb01Schema.optional(),
+    topColorRgb: Rgb01Schema.optional(),
+    ledRings: z.boolean().optional(),
+    featureTop: z.enum(['none', 'planter-tree', 'pedestal', 'sculpture']).optional(),
+    featureHeightMm: z.number().finite().min(400).max(3600).optional(),
   }),
   z.object({
     kind: z.literal('backdrop-tower'),
@@ -176,22 +241,22 @@ export const BoothFloorUnitItemSchema = z.object({
   spec: z.object({
     kind: z.literal('floor-installation').default('floor-installation'),
     title: z.string().min(1).max(80).default('Booth Unit'),
-    widthMm: z.number().finite().min(500).max(7500).optional(),
-    depthMm: z.number().finite().min(500).max(7500).optional(),
-    heightMm: z.number().finite().min(800).max(4800).optional(),
+    widthMm: z.number().finite().min(40).max(10000).optional(),
+    depthMm: z.number().finite().min(40).max(10000).optional(),
+    heightMm: z.number().finite().min(400).max(4800).optional(),
     fullCeilingHeight: z.boolean().optional(),
     baseDeck: z
       .object({
         shape: z.enum(['rect', 'circle']),
-        widthMm: z.number().finite().min(600).max(7500),
-        depthMm: z.number().finite().min(600).max(7500),
+        widthMm: z.number().finite().min(600).max(10000),
+        depthMm: z.number().finite().min(600).max(10000),
         heightMm: z.number().finite().min(30).max(240),
         colorRgb: Rgb01Schema.optional(),
         ledEdge: z.boolean().optional(),
       })
       .nullable()
       .optional(),
-    modules: z.array(FloorModuleSchema).min(1).max(4),
+    modules: z.array(FloorModuleSchema).min(1).max(8),
   }),
 });
 export type BoothFloorUnitItem = z.infer<typeof BoothFloorUnitItemSchema>;
@@ -239,6 +304,7 @@ const WallElementSchema = z.discriminatedUnion('kind', [
     colorRgb: Rgb01Schema.optional(),
     frameColorRgb: Rgb01Schema.optional(),
     ledHalo: z.boolean().optional(),
+    radialSpokes: z.number().int().min(4).max(16).optional(),
   }),
   z.object({
     kind: z.literal('stepped-relief'),
@@ -308,7 +374,7 @@ export const BoothSpecSchema = z.object({
       furniture: z.array(BoothFurnitureItemSchema).max(24).default([]),
     })
     .default({ furniture: [] }),
-  sculta: z.array(BoothScultaItemSchema).max(4).default([]),
+  sculta: z.array(BoothScultaItemSchema).max(10).default([]),
 });
 
 export type BoothSpec = z.infer<typeof BoothSpecSchema>;
@@ -354,9 +420,12 @@ function buildDefaultBoothWalls(spec: BoothSpec): z.infer<typeof BoothWallSchema
       { id: 'wall_back', role: 'back', startMm: [0, 0], endMm: [W, 0], heightMm: H, thicknessMm: T, material: 'white-plaster' },
     ];
   }
-  // island-4-open: freestanding central spine wall anchored cleanly inside the island plot
-  const marginX = Math.round(W * 0.18);
-  const spineY = Math.round(D * 0.36);
+  // island-4-open: only create an interior spine wall when a wall-feature or structure-addon
+  // actually mounts to a wall; self-supporting sculpted/arch pavilions stay cleanly open on all 4 sides!
+  const needsWall = spec.sculta.some((s) => s.kind === 'structure-addon' || s.kind === 'wall-feature');
+  if (!needsWall) return [];
+  const marginX = Math.round(W * 0.16);
+  const spineY = Math.round(D * 0.28);
   return [
     {
       id: 'wall_spine',
@@ -364,7 +433,7 @@ function buildDefaultBoothWalls(spec: BoothSpec): z.infer<typeof BoothWallSchema
       startMm: [marginX, spineY],
       endMm: [W - marginX, spineY],
       heightMm: H,
-      thicknessMm: 220,
+      thicknessMm: 200,
       material: 'white-plaster',
     },
   ];
@@ -609,7 +678,7 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
   };
 
   // Preserve valid explicit walls or build canonical boothType walls
-  const rawWalls = parsed.pascal.walls?.length ? parsed.pascal.walls : buildDefaultBoothWalls(normalized);
+  const rawWalls = parsed.pascal.walls?.length ? parsed.pascal.walls : buildDefaultBoothWalls({ ...normalized, sculta: parsed.sculta });
   const cleanWalls: z.infer<typeof BoothWallSchema>[] = [];
   for (const w of rawWalls) {
     const x0 = roundMm(clamp(w.startMm[0], 0, W));
@@ -627,7 +696,7 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
       material: w.material ?? 'white-plaster',
     });
   }
-  normalized.pascal.walls = cleanWalls.length ? cleanWalls : buildDefaultBoothWalls(normalized);
+  normalized.pascal.walls = cleanWalls;
 
   // Map available wall roles -> wall definitions & lengths
   const wallByRole = new Map<BoothWallRole, z.infer<typeof BoothWallSchema>>();
@@ -703,21 +772,33 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
       normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
     }
   } else {
-    // No structure-addon exists (Gap 1B): allow at most ONE floor-unit baseDeck to own the deck,
-    // otherwise normalize platform.heightMm to 0 with a clear note (never silently orphan).
-    const firstDeckUnitIdx = parsed.sculta.findIndex(
-      (it) => it.kind === 'floor-unit' && (it.spec.baseDeck?.heightMm ?? 0) > 0,
-    );
+    // No structure-addon exists (Gap 1B): allow at most ONE floor-unit (sculpted-pavilion plinth
+    // OR baseDeck) to own the booth deck; otherwise normalize platform.heightMm to 0 with a note.
+    const findPavilionPlinthMod = (it: BoothScultaItem) =>
+      it.kind === 'floor-unit'
+        ? it.spec.modules.find((m) => m.kind === 'sculpted-pavilion' && (m.plinthHeightMm ?? 0) >= 40)
+        : undefined;
+    const firstPavIdx = parsed.sculta.findIndex((it) => Boolean(findPavilionPlinthMod(it)));
+    const firstDeckUnitIdx =
+      firstPavIdx >= 0
+        ? firstPavIdx
+        : parsed.sculta.findIndex((it) => it.kind === 'floor-unit' && (it.spec.baseDeck?.heightMm ?? 0) > 0);
     if (firstDeckUnitIdx >= 0) {
       const fu = parsed.sculta[firstDeckUnitIdx] as BoothFloorUnitItem;
+      const pavMod = findPavilionPlinthMod(fu);
       deckOwnerKind = 'floor-unit';
       deckOwnerIdx = firstDeckUnitIdx;
-      deckHeightMm = roundMm(clamp(fu.spec.baseDeck!.heightMm, 30, 240));
-      deckLed = Boolean(fu.spec.baseDeck!.ledEdge);
+      if (pavMod && pavMod.kind === 'sculpted-pavilion') {
+        deckHeightMm = roundMm(clamp(pavMod.plinthHeightMm ?? 100, 40, 220));
+        deckLed = Boolean(pavMod.plinthLed);
+      } else {
+        deckHeightMm = roundMm(clamp(fu.spec.baseDeck!.heightMm, 30, 240));
+        deckLed = Boolean(fu.spec.baseDeck!.ledEdge);
+      }
       normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
     } else if (normalized.platform.heightMm > 0) {
       notes.push(
-        `Normalized platform.heightMm from ${normalized.platform.heightMm} mm to 0 mm: no Sculta canopy/shell or floor-unit baseDeck exists to own a raised deck.`,
+        `Normalized platform.heightMm from ${normalized.platform.heightMm} mm to 0 mm: no Sculta canopy/shell or floor-unit deck exists to own a raised deck.`,
       );
       normalized.platform = { heightMm: 0, toeKickLed: false };
     }
@@ -965,12 +1046,21 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
     return { xMm: cx, yMm: cy, elevationMm: 0 };
   };
 
-  // Pass 2A: If a floor-unit owns the baseDeck, place it first to establish deckRectMm
+  // Pass 2A: If a floor-unit owns the baseDeck or sculpted-pavilion plinth, place it first to establish deckRectMm
   if (deckOwnerKind === 'floor-unit' && deckOwnerIdx >= 0) {
     const owner = intermediateSculta[deckOwnerIdx] as BoothFloorUnitItem;
     const rot = Math.round(((owner.rotationDeg % 360) + 360) % 360);
-    const dw = owner.spec.baseDeck?.widthMm ?? owner.spec.widthMm ?? 1800;
-    const dd = owner.spec.baseDeck?.depthMm ?? owner.spec.depthMm ?? 1200;
+    const pavMod = owner.spec.modules.find((m) => m.kind === 'sculpted-pavilion');
+    const dw =
+      (pavMod && pavMod.kind === 'sculpted-pavilion' ? pavMod.widthMm : undefined) ??
+      owner.spec.baseDeck?.widthMm ??
+      owner.spec.widthMm ??
+      1800;
+    const dd =
+      (pavMod && pavMod.kind === 'sculpted-pavilion' ? pavMod.depthMm : undefined) ??
+      owner.spec.baseDeck?.depthMm ??
+      owner.spec.depthMm ??
+      1200;
     const placed = pushClearOfBoxes(owner.xMm, owner.yMm, dw, dd, rot, false);
     const [hx, hy] = rotatedHalfExtentsMm(dw, dd, rot);
     deckRectMm = {
@@ -996,9 +1086,20 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
     if (item.kind !== 'floor-unit') return item;
     if (deckOwnerKind === 'floor-unit' && idx === deckOwnerIdx) return item;
     const rot = Math.round(((item.rotationDeg % 360) + 360) % 360);
-    const firstMod = item.spec.modules[0] as { widthMm?: number; depthMm?: number; outerRadiusMm?: number } | undefined;
-    const fw = item.spec.widthMm ?? firstMod?.widthMm ?? (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 1600);
-    const fd = item.spec.depthMm ?? firstMod?.depthMm ?? (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 700);
+    const firstMod = item.spec.modules[0] as
+      | { widthMm?: number; depthMm?: number; outerRadiusMm?: number; outerDiameterMm?: number; slatDepthMm?: number }
+      | undefined;
+    const fw =
+      item.spec.widthMm ??
+      firstMod?.widthMm ??
+      firstMod?.outerDiameterMm ??
+      (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 1600);
+    const fd =
+      item.spec.depthMm ??
+      firstMod?.depthMm ??
+      firstMod?.outerDiameterMm ??
+      firstMod?.slatDepthMm ??
+      (firstMod?.outerRadiusMm ? firstMod.outerRadiusMm * 2 : 700);
     const placed = pushClearOfBoxes(item.xMm, item.yMm, fw, fd, rot, true);
     return {
       ...item,
@@ -1376,326 +1477,4 @@ export function compileBoothScultaPlan(
       spec: wallSpec,
     };
   });
-}
-
-// ------------------------------------------------------------------ Presets & Deterministic Brief Synthesizer
-
-export const BOOTH_PRESETS: Record<string, BoothSpec> = {
-  'sweeping-canopy-corner': parseAndNormalizeBoothSpec({
-    version: 1,
-    title: '6x4m Sweeping Timber Canopy Corner Booth',
-    footprintMm: { width: 6000, depth: 4000, height: 3000 },
-    boothType: 'corner-2-open',
-    platform: { heightMm: 100, toeKickLed: true },
-    pascal: {
-      storageRoom: { corner: 'back-left', widthMm: 1600, depthMm: 1300, doorSide: 'east' },
-      furniture: [
-        { kind: 'coffee-table', label: 'VIP Coffee Table', xMm: 2200, yMm: 2700, rotationDeg: 0 },
-        { kind: 'lounge-chair', label: 'Lounge Chair L', xMm: 1450, yMm: 2700, rotationDeg: 90 },
-        { kind: 'lounge-chair', label: 'Lounge Chair R', xMm: 2950, yMm: 2700, rotationDeg: 270 },
-      ],
-    },
-    sculta: [
-      {
-        kind: 'structure-addon',
-        label: 'Sweeping Timber Canopy',
-        hostWall: 'back',
-        side: 'front',
-        structureKind: 'canopy',
-        offsetXmm: 800,
-        params: {
-          W: 4000,
-          D: 2100,
-          H: 3000,
-          T: 56,
-          RIBS: 13,
-          SWEEPING_RIBS: 1,
-          WAVE: 520,
-          PEAK: 48,
-          LED: 1,
-          PLATFORM_H: 100,
-          PLATFORM_LED: 1,
-        },
-      },
-      {
-        kind: 'floor-unit',
-        label: 'Fluted Reception Counter',
-        xMm: 4600,
-        yMm: 3100,
-        rotationDeg: 0,
-        spec: {
-          kind: 'floor-installation',
-          title: 'Fluted Reception Counter',
-          widthMm: 1800,
-          depthMm: 680,
-          heightMm: 1050,
-          modules: [
-            {
-              kind: 'counter-unit',
-              label: 'Reception Counter',
-              widthMm: 1800,
-              depthMm: 680,
-              heightMm: 1050,
-              fluted: true,
-              ledToeKick: true,
-              bodyColorRgb: [0.54, 0.38, 0.24],
-              topColorRgb: [0.92, 0.9, 0.86],
-            },
-          ],
-        },
-      },
-    ],
-  }),
-
-  'monolithic-shell-pavilion': parseAndNormalizeBoothSpec({
-    version: 1,
-    title: '7x5m Monolithic Shell Pavilion',
-    footprintMm: { width: 7000, depth: 5000, height: 3000 },
-    boothType: 'inline-1-open',
-    platform: { heightMm: 0, toeKickLed: false },
-    pascal: {
-      storageRoom: null,
-      furniture: [
-        { kind: 'meeting-table', label: 'Consultation Table', xMm: 3500, yMm: 3100, rotationDeg: 0 },
-        { kind: 'office-chair', label: 'Chair 1', xMm: 2700, yMm: 3100, rotationDeg: 90 },
-        { kind: 'office-chair', label: 'Chair 2', xMm: 4300, yMm: 3100, rotationDeg: 270 },
-        { kind: 'office-chair', label: 'Chair 3', xMm: 3500, yMm: 2450, rotationDeg: 180 },
-        { kind: 'office-chair', label: 'Chair 4', xMm: 3500, yMm: 3750, rotationDeg: 0 },
-      ],
-    },
-    sculta: [
-      {
-        kind: 'structure-addon',
-        label: 'Biomorphic Monolithic Shell',
-        hostWall: 'back',
-        side: 'front',
-        structureKind: 'shell',
-        offsetXmm: 0,
-        params: {
-          W: 5800,
-          D: 2200,
-          H: 3000,
-          T: 220,
-          WAVE: 480,
-          PEAK: 54,
-          RADIUS: 460,
-          LED: 1,
-          OCULUS: 360,
-          RING_LED: 1,
-        },
-      },
-      {
-        kind: 'wall-feature',
-        label: 'Left Fluted Feature Wall',
-        hostWall: 'left',
-        side: 'front',
-        spec: {
-          kind: 'wall-elevation',
-          title: 'Left Fluted Feature Wall',
-          coveTopLed: true,
-          elements: [
-            { kind: 'fluted-niche', label: 'Timber Flutes', u0: 0.08, u1: 0.42, v0: 0.08, v1: 0.92, slatCount: 12, recessed: true, ledPerimeter: true },
-            { kind: 'focal-frame', label: 'Brand Medallion', u0: 0.52, u1: 0.88, v0: 0.24, v1: 0.84, shape: 'circle', surface: 'artwork', ledHalo: true },
-          ],
-        },
-      },
-    ],
-  }),
-
-  'island-expo-stand': parseAndNormalizeBoothSpec({
-    version: 1,
-    title: '6x6m Island Expo Stand',
-    footprintMm: { width: 6000, depth: 6000, height: 3400 },
-    boothType: 'island-4-open',
-    platform: { heightMm: 100, toeKickLed: true },
-    pascal: {
-      storageRoom: null,
-      furniture: [
-        { kind: 'coffee-table', label: 'Lounge Table', xMm: 2100, yMm: 4200, rotationDeg: 0 },
-        { kind: 'lounge-chair', label: 'Chair A', xMm: 1400, yMm: 4200, rotationDeg: 90 },
-        { kind: 'lounge-chair', label: 'Chair B', xMm: 2800, yMm: 4200, rotationDeg: 270 },
-        { kind: 'display-pedestal', label: 'Product Plinth 1', xMm: 4700, yMm: 1600, rotationDeg: 0 },
-        { kind: 'display-pedestal', label: 'Product Plinth 2', xMm: 4700, yMm: 2900, rotationDeg: 0 },
-      ],
-    },
-    sculta: [
-      {
-        kind: 'structure-addon',
-        label: 'Central Canopy Spine',
-        hostWall: 'spine',
-        side: 'front',
-        structureKind: 'canopy',
-        offsetXmm: 0,
-        params: {
-          W: 3600,
-          D: 1800,
-          H: 3200,
-          T: 52,
-          RIBS: 12,
-          SWEEPING_RIBS: 1,
-          WAVE: 420,
-          PEAK: 50,
-          LED: 1,
-          PLATFORM_H: 100,
-          PLATFORM_LED: 1,
-        },
-      },
-      {
-        kind: 'floor-unit',
-        label: 'Reception & Halo Counter',
-        xMm: 3900,
-        yMm: 4600,
-        rotationDeg: 0,
-        spec: {
-          kind: 'floor-installation',
-          title: 'Island Reception Counter',
-          widthMm: 1900,
-          depthMm: 700,
-          heightMm: 1050,
-          modules: [
-            {
-              kind: 'counter-unit',
-              label: 'Fluted Counter',
-              widthMm: 1900,
-              depthMm: 700,
-              heightMm: 1050,
-              fluted: true,
-              ledToeKick: true,
-            },
-          ],
-        },
-      },
-    ],
-  }),
-};
-
-/**
- * Deterministic natural-language brief parser so users can generate or iterate
- * on a valid `BoothSpec` JSON immediately even when no AI API key is configured.
- */
-export function synthesizeBoothSpecFromBrief(prompt: string, currentSpec?: BoothSpec | null): BoothSpec {
-  const t = prompt.toLowerCase();
-
-  // Start from currentSpec for iterative editing, or choose closest preset for new booths
-  const base: BoothSpec = currentSpec
-    ? structuredClone(parseAndNormalizeBoothSpec(currentSpec))
-    : /\bisland\b/.test(t)
-      ? structuredClone(BOOTH_PRESETS['island-expo-stand'])
-      : /\bshell\b|\bmonolith|\bmodon\b|\boculus\b/.test(t)
-        ? structuredClone(BOOTH_PRESETS['monolithic-shell-pavilion'])
-        : structuredClone(BOOTH_PRESETS['sweeping-canopy-corner']);
-
-  // Parse explicit dimensions such as "8m x 5m", "6x4", "7000x4500mm", "height 3.5m"
-  const dimMatch = t.match(/(\d+(?:\.\d+)?)\s*(mm|m)?\s*[x×by]+\s*(\d+(?:\.\d+)?)\s*(mm|m)?/i);
-  if (dimMatch) {
-    const rawW = Number(dimMatch[1]);
-    const rawD = Number(dimMatch[3]);
-    const unit = (dimMatch[4] || dimMatch[2] || '').toLowerCase();
-    const isMm = unit === 'mm' || rawW >= 100 || rawD >= 100;
-    if (Number.isFinite(rawW) && Number.isFinite(rawD) && rawW > 0 && rawD > 0) {
-      base.footprintMm.width = roundMm(isMm ? rawW : rawW * 1000);
-      base.footprintMm.depth = roundMm(isMm ? rawD : rawD * 1000);
-      base.pascal.walls = undefined; // regenerate walls cleanly to new footprint
-    }
-  }
-  const hMatch = t.match(/(?:height|tall|ceiling|h\s*[:=])\s*(\d+(?:\.\d+)?)\s*(mm|m)?/i);
-  if (hMatch) {
-    const rawH = Number(hMatch[1]);
-    const isMm = (hMatch[2] || '').toLowerCase() === 'mm' || rawH >= 100;
-    if (Number.isFinite(rawH) && rawH > 0) {
-      base.footprintMm.height = roundMm(isMm ? rawH : rawH * 1000);
-      base.pascal.walls = undefined;
-    }
-  }
-
-  // Booth layout type
-  if (/\bisland\b/.test(t)) {
-    base.boothType = 'island-4-open';
-    base.pascal.walls = undefined;
-  } else if (/\bpeninsula\b|3[- ]?open/.test(t)) {
-    base.boothType = 'peninsula-3-open';
-    base.pascal.walls = undefined;
-  } else if (/\binline\b|\b3[- ]?wall|u[- ]?shape/.test(t)) {
-    base.boothType = 'inline-1-open';
-    base.pascal.walls = undefined;
-  } else if (/\bcorner\b|2[- ]?open|l[- ]?shape/.test(t)) {
-    base.boothType = 'corner-2-open';
-    base.pascal.walls = undefined;
-  }
-
-  // Platform / plinth
-  if (/no platform|without platform|flat floor/.test(t)) {
-    base.platform = { heightMm: 0, toeKickLed: false };
-  } else if (/platform|plinth|raised/.test(t)) {
-    const pMatch = t.match(/(\d{2,3})\s*mm\s*(?:raised\s*)?(?:platform|plinth)/);
-    base.platform = {
-      heightMm: pMatch ? clamp(Number(pMatch[1]), 60, 220) : 100,
-      toeKickLed: !/no (?:toe[- ]?kick )?led/.test(t),
-    };
-  }
-
-  // Storage room
-  if (/no storage|remove storage/.test(t)) {
-    base.pascal.storageRoom = null;
-  } else if (/storage|back[- ]?of[- ]?house|store\s*room/.test(t)) {
-    const corner = /right/.test(t) ? 'back-right' : /center/.test(t) ? 'center-back' : 'back-left';
-    base.pascal.storageRoom = {
-      corner,
-      widthMm: 1600,
-      depthMm: 1300,
-      doorSide: corner === 'back-right' ? 'west' : 'east',
-    };
-  }
-
-  // Update primary structure add-on if requested
-  const primaryStructure = base.sculta.find((s): s is BoothStructureAddonItem => s.kind === 'structure-addon');
-  const wantsShell = /\bshell\b|\bmonolith|\bmodon\b|\boculus\b/.test(t);
-  const wantsCanopy = /\bcanopy\b|\brib|\bsweep|\btimber\b|\bmind spirit\b/.test(t);
-  if (primaryStructure) {
-    if (wantsShell && !wantsCanopy) {
-      primaryStructure.structureKind = 'shell';
-      primaryStructure.label = 'Biomorphic Monolithic Shell';
-      primaryStructure.params = {
-        ...primaryStructure.params,
-        T: 220,
-        LED: 1,
-        OCULUS: /no oculus/.test(t) ? 0 : 360,
-        RING_LED: /no oculus/.test(t) ? 0 : 1,
-      };
-      delete primaryStructure.params.SWEEPING_RIBS;
-      delete primaryStructure.params.RIBS;
-    } else if (wantsCanopy) {
-      primaryStructure.structureKind = 'canopy';
-      primaryStructure.label = /post|rail/.test(t) ? 'Slatted Timber Canopy' : 'Sweeping Timber Canopy';
-      primaryStructure.params = {
-        ...primaryStructure.params,
-        SWEEPING_RIBS: /post|rail/.test(t) ? 0 : 1,
-        LED: 1,
-      };
-    }
-    if (base.platform.heightMm > 0) {
-      primaryStructure.params.PLATFORM_H = base.platform.heightMm;
-      primaryStructure.params.PLATFORM_LED = base.platform.toeKickLed ? 1 : 0;
-    } else {
-      primaryStructure.params.PLATFORM_H = 0;
-      primaryStructure.params.PLATFORM_LED = 0;
-    }
-    // Scale primary structure cleanly to updated booth width
-    const targetW = Math.round(base.footprintMm.width * (base.pascal.storageRoom ? 0.66 : 0.8));
-    primaryStructure.params.W = clamp(targetW, 1800, base.footprintMm.width - 400);
-    primaryStructure.params.D = clamp(Math.round(base.footprintMm.depth * 0.52), 1100, base.footprintMm.depth - 400);
-    primaryStructure.params.H = base.footprintMm.height;
-    primaryStructure.offsetXmm = base.pascal.storageRoom?.corner === 'back-left' ? Math.round(base.pascal.storageRoom.widthMm * 0.45) : 0;
-  }
-
-  // Title refresh
-  if (prompt.trim()) {
-    const wStr = (base.footprintMm.width / 1000).toFixed(base.footprintMm.width % 1000 === 0 ? 0 : 1);
-    const dStr = (base.footprintMm.depth / 1000).toFixed(base.footprintMm.depth % 1000 === 0 ? 0 : 1);
-    const styleLabel =
-      primaryStructure?.structureKind === 'shell' ? 'Monolithic Shell' : 'Sweeping Canopy';
-    base.title = `${wStr}x${dStr}m ${styleLabel} Booth`;
-  }
-
-  return parseAndNormalizeBoothSpec(base);
 }
