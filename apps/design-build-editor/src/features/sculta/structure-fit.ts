@@ -242,12 +242,49 @@ function analyzeDepthStructure(
 ) {
   const range = depthMax - depthMin;
   if (!(range > 1e-4)) {
-    return { corrugationVotes: 0, corrugationCount: 0, smoothCrown: false, interiorSpread: 0 };
+    return {
+      corrugationVotes: 0,
+      crownCorrugationVotes: 0,
+      corrugationCount: 0,
+      smoothCrown: false,
+      interiorSpread: 0,
+    };
   }
 
-  // 1. Scan upper canopy horizontal rows for periodic depth ridges (rib corrugation).
+  // 1. Measure smoothness along the upper crown fascia strip independently of
+  //    deeper interior rows, plus foreground-to-interior depth spread below the
+  //    roof silhouette (for soft initial projection nudging).
+  let secondDiffSum = 0;
+  let secondDiffCnt = 0;
+  const fgSamples: number[] = [];
+  const crownRows: number[] = [];
+  const stepX = Math.max(2, Math.floor(w / 64));
+  const stepY = Math.max(2, Math.floor(h / 48));
+  const bandDepth = Math.max(4, Math.round(h * 0.08));
+
+  for (let x = Math.round(w * 0.14); x < Math.round(w * 0.86); x += stepX) {
+    const ry = Math.min(h - 2, Math.max(2, roofPath[x] ?? Math.round(h * 0.2)));
+    crownRows.push(ry);
+    const yBand = Math.min(h - 1, ry + Math.round(bandDepth * 0.5));
+    if (x >= 2 && x + 2 < w) {
+      const d0 = depth[yBand * w + x - 2]!;
+      const d1 = depth[yBand * w + x]!;
+      const d2 = depth[yBand * w + x + 2]!;
+      secondDiffSum += Math.abs(d0 - 2 * d1 + d2) / range;
+      secondDiffCnt++;
+    }
+    for (let y = ry + 3; y < Math.min(h - 2, Math.round(h * 0.82)); y += stepY) {
+      fgSamples.push((depth[y * w + x]! - depthMin) / range);
+    }
+  }
+
+  // 2. Scan upper horizontal rows for periodic depth ridges (rib corrugation),
+  //    tracking crown-band hits separately so interior wall slats or recessed
+  //    lighting below a smooth monolithic shell crown cannot masquerade as ribs.
   const reach = Math.max(2, Math.round(w * 0.01));
+  const crownFloorY = (crownRows.length ? quantile(crownRows.slice(), 0.75) : Math.round(h * 0.25)) + bandDepth;
   const counts: number[] = [];
+  let crownCorrugationVotes = 0;
   for (let i = 10; i < 45; i++) {
     const y = Math.floor((i * h) / 80);
     const rowOff = y * w;
@@ -274,40 +311,20 @@ function analyzeDepthStructure(
         run = b - a + 1;
       }
     }
-    if (run >= 4) counts.push(run);
-  }
-
-  // 2. Measure smoothness along the upper crown strip and foreground-to-interior
-  //    depth spread below the roof silhouette (for soft initial projection nudging).
-  let secondDiffSum = 0;
-  let secondDiffCnt = 0;
-  const fgSamples: number[] = [];
-  const stepX = Math.max(2, Math.floor(w / 64));
-  const stepY = Math.max(2, Math.floor(h / 48));
-  const bandDepth = Math.max(4, Math.round(h * 0.08));
-
-  for (let x = Math.round(w * 0.14); x < Math.round(w * 0.86); x += stepX) {
-    const ry = Math.min(h - 2, Math.max(2, roofPath[x] ?? Math.round(h * 0.2)));
-    const yBand = Math.min(h - 1, ry + Math.round(bandDepth * 0.5));
-    if (x >= 2 && x + 2 < w) {
-      const d0 = depth[yBand * w + x - 2]!;
-      const d1 = depth[yBand * w + x]!;
-      const d2 = depth[yBand * w + x + 2]!;
-      secondDiffSum += Math.abs(d0 - 2 * d1 + d2) / range;
-      secondDiffCnt++;
-    }
-    for (let y = ry + 3; y < Math.min(h - 2, Math.round(h * 0.82)); y += stepY) {
-      fgSamples.push((depth[y * w + x]! - depthMin) / range);
+    if (run >= 4) {
+      counts.push(run);
+      if (y <= crownFloorY) crownCorrugationVotes++;
     }
   }
 
   const meanCurv = secondDiffCnt > 0 ? secondDiffSum / secondDiffCnt : 1;
-  const smoothCrown = counts.length < 3 && meanCurv < 0.025;
+  const smoothCrown = meanCurv < 0.025 && crownCorrugationVotes < 2;
   const interiorSpread =
     fgSamples.length >= 16 ? Math.max(0, quantile(fgSamples.slice(), 0.9) - quantile(fgSamples.slice(), 0.1)) : 0;
 
   return {
     corrugationVotes: counts.length,
+    crownCorrugationVotes,
     corrugationCount: counts.length ? quantile(counts, 0.88) : 0,
     smoothCrown,
     interiorSpread,
@@ -346,17 +363,26 @@ export function fitStructure(
   const down = ridges(gray, w, h, true);
   const depthSig = hasDepth
     ? analyzeDepthStructure(depth, w, h, roof.path, depthMin, depthMax)
-    : { corrugationVotes: 0, corrugationCount: 0, smoothCrown: false, interiorSpread: 0 };
+    : { corrugationVotes: 0, crownCorrugationVotes: 0, corrugationCount: 0, smoothCrown: false, interiorSpread: 0 };
 
   const rgbEvidence = across.votes + down.votes;
-  const evidence = rgbEvidence + (hasDepth ? depthSig.corrugationVotes : 0);
-  const bands = Math.max(
+  const rgbBands = Math.max(
     across.votes >= 3 ? across.count : 0,
     down.votes >= 3 ? down.count : 0,
-    hasDepth && depthSig.corrugationVotes >= 4 ? depthSig.corrugationCount : 0,
   );
+  // Require the upper crown itself to be non-smooth AND backed by either
+  // corroborating RGB ridge/rib evidence or sustained crown-penetrating 3D depth
+  // corrugation before depth votes can push Auto classification to 'canopy'.
+  const strongDepthRibs =
+    hasDepth &&
+    !depthSig.smoothCrown &&
+    depthSig.corrugationVotes >= 4 &&
+    ((rgbEvidence >= 6 && rgbBands >= 5) ||
+      (depthSig.crownCorrugationVotes >= 3 && depthSig.corrugationVotes >= 10 && depthSig.corrugationCount >= 5));
+  const evidence = rgbEvidence + (strongDepthRibs ? depthSig.corrugationVotes : 0);
+  const bands = Math.max(rgbBands, strongDepthRibs ? depthSig.corrugationCount : 0);
   const detected: StructureKind =
-    hasDepth && depthSig.corrugationVotes === 0 && depthSig.smoothCrown && rgbEvidence < 18
+    hasDepth && depthSig.smoothCrown && rgbEvidence < 18
       ? 'shell'
       : evidence >= 10 && bands >= 5
         ? 'canopy'

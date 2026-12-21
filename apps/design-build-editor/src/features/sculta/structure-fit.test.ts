@@ -256,4 +256,77 @@ describe('structure-fit', () => {
     expect(depthShellFit.params.D).toBeGreaterThanOrEqual(Math.round(scale.depth * 0.8));
     expect(depthShellFit.params.D).toBeLessThanOrEqual(Math.round(scale.depth * 1.25));
   });
+
+  it('keeps a MODON-like smooth monolithic shell as shell even when live depth emits interior upper-row corrugation ridges, while keeping Mind Spirit canopies as canopy', () => {
+    const w = 384;
+    const h = 300;
+    const crownRow = (x: number) => {
+      const u = x / (w - 1);
+      return Math.round(74 - 28 * Math.sin(Math.PI * u));
+    };
+
+    // MODON-like monolithic shell: smooth ivory upper crown fascia with interior
+    // wall slats & recessed cove lighting producing borderline RGB ridges (~8-9
+    // votes) plus periodic depth corrugation ridges in upper interior rows (y ~ 38%..56%).
+    const modonLike = makePhoto(w, h, (x, y) => {
+      const top = crownRow(x);
+      if (y < top) return { r: 16, g: 18, b: 22, depth: 0.08 };
+      // Smooth monolithic shell fascia strip immediately below the roof silhouette
+      if (y < top + Math.round(h * 0.14)) {
+        return { r: 226, g: 220, b: 210, depth: 0.92 };
+      }
+      // Interior niche below fascia: recessed wall slats / lighting cause periodic
+      // depth disparity ripples inside the upper scan rows (i = 30..44) and weak RGB ridges
+      if (x >= 44 && x <= w - 44 && y >= h * 0.42 && y <= h * 0.56) {
+        const phase = (((x - 44) % 28) / 28) * Math.PI * 2;
+        const slat = Math.max(0, Math.cos(phase)) ** 4;
+        const rgbVal = Math.round(145 + 70 * slat);
+        return { r: rgbVal, g: Math.round(rgbVal * 0.96), b: Math.round(rgbVal * 0.9), depth: 0.52 + 0.16 * slat };
+      }
+      const v = (y - top) / Math.max(1, h - top);
+      return { r: 196, g: 190, b: 180, depth: 0.82 - 0.36 * Math.min(1, v) };
+    });
+
+    const modonAuto = fitStructure(modonLike, 'auto', scale);
+    expect(modonAuto.usedDepth).toBe(true);
+    expect(modonAuto.detected).toBe('shell');
+    expect(modonAuto.kind).toBe('shell');
+    expect(modonAuto.params.D).toBeGreaterThanOrEqual(Math.round(scale.depth * 0.8));
+    expect(modonAuto.params.D).toBeLessThanOrEqual(Math.round(scale.depth * 1.25));
+
+    // Mind Spirit-like open ribbed canopy: must classify as 'canopy' both RGB-only
+    // and when paired with live-like smooth or corrugated depth maps.
+    const makeMindSpiritLike = (depthMode: 'empty' | 'smooth' | 'corrugated') =>
+      makePhoto(w, h, (x, y) => {
+        const top = crownRow(x);
+        if (y < top) return { r: 18, g: 20, b: 24, depth: depthMode === 'empty' ? 0 : 0.1 };
+        const inRibs = x >= 24 && x <= w - 24 && y < h * 0.72;
+        const phase = (((x - 24) % 24) / 24) * Math.PI * 2;
+        const hi = inRibs ? Math.max(0, Math.cos(phase)) ** 4 : 0;
+        const r = Math.round(78 + 160 * hi);
+        const g = Math.round(58 + 142 * hi);
+        const b = Math.round(42 + 118 * hi);
+        if (depthMode === 'empty') return { r, g, b, depth: 0 };
+        if (depthMode === 'smooth') {
+          const v = (y - top) / Math.max(1, h - top);
+          return { r, g, b, depth: 0.88 - 0.35 * Math.min(1, v) };
+        }
+        return { r, g, b, depth: 0.62 + 0.28 * hi };
+      });
+
+    const mindRgb = fitStructure(makeMindSpiritLike('empty'), 'auto', scale);
+    expect(mindRgb.usedDepth).toBe(false);
+    expect(mindRgb.detected).toBe('canopy');
+    expect(mindRgb.kind).toBe('canopy');
+
+    const mindLiveSmoothDepth = fitStructure(makeMindSpiritLike('smooth'), 'auto', scale);
+    expect(mindLiveSmoothDepth.usedDepth).toBe(true);
+    expect(mindLiveSmoothDepth.detected).toBe('canopy');
+    expect(mindLiveSmoothDepth.kind).toBe('canopy');
+
+    const mindLiveCorrugatedDepth = fitStructure(makeMindSpiritLike('corrugated'), 'auto', scale);
+    expect(mindLiveCorrugatedDepth.usedDepth).toBe(true);
+    expect(mindLiveCorrugatedDepth.detected).toBe('canopy');
+    expect(mindLiveCorrugatedDepth.kind).toBe('canopy');
+  });
 });
