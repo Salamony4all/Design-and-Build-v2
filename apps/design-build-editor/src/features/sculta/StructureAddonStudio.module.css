@@ -238,6 +238,34 @@
   box-sizing: border-box;
 }
 
+.vistaBar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.vistaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.vistaScore {
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.vistaSub {
+  font-size: 10.5px;
+  color: #475569;
+}
+
 .secondaryBtn {
   display: inline-flex;
   align-items: center;

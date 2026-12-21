@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Camera, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, Loader2, RotateCcw, Sparkles, Square } from 'lucide-react';
 import type { FabricationAssemblyManifest, ScultaLintFinding } from 'design-build-export-services';
 import { compileStructurePreview, saveStructureAddon } from './compile-sculta-client';
-import { structureCad, type StructureKind } from './structure-cad';
+import { structureCad, type StructureDesign, type StructureKind } from './structure-cad';
 import { estimateStructureFromPhoto } from './structure-fit-client';
 import {
   previewStructureMount,
@@ -12,6 +12,15 @@ import {
   type StructureAddon,
   type StructureMount,
 } from './structure-mount';
+import {
+  evaluateGlbAgainstPhoto,
+  extractPhotoVisualTarget,
+  runVistaAutoRefine,
+  type PhotoVisualTarget,
+  type VistaCompiledCandidate,
+  type VistaRefineProgress,
+  type VistaVisualScore,
+} from './vista-judge';
 import { useWallDone, type WallDoneRef } from './wall-edit-session';
 import { WALL_IMAGE_ACCEPT } from './wall-image';
 import styles from './StructureAddonStudio.module.css';
@@ -31,11 +40,13 @@ type PreviewStatus =
       booleanApproximate: boolean;
       lintFindings: ScultaLintFinding[];
       warnings: string[];
+      glbBase64: string;
+      compiled: VistaCompiledCandidate;
     }
   | { state: 'error'; message: string };
 
 const MIN_CLEAR_HEADROOM_MM = 2100;
-const SHARED_PARAM_KEYS = ['W', 'D', 'H', 'WAVE', 'PEAK', 'RADIUS', 'LED'] as const;
+const SHARED_PARAM_KEYS = ['W', 'D', 'H', 'WAVE', 'PEAK', 'RADIUS', 'LED', 'PLATFORM_H', 'PLATFORM_LED'] as const;
 
 function defaultParamsForHost(
   nodes: Record<string, Record<string, unknown> | undefined>,
@@ -108,11 +119,15 @@ export function StructureAddonStudio({
   const [mount, setMount] = useState<StructureMount>(() => ({ ...initialMount }));
   const [params, setParams] = useState<Record<string, number>>(() =>
     initialAddon
-      ? { ...initialAddon.design.params }
+      ? structureCad(initialAddon.design).params
       : defaultParamsForHost(nodes, hostId, 'canopy', initialMount.face),
   );
   const [view, setView] = useState<PreviewView>('front');
   const [preview, setPreview] = useState<PreviewStatus>({ state: 'idle' });
+  const [photoTarget, setPhotoTarget] = useState<PhotoVisualTarget | null>(null);
+  const [vistaScore, setVistaScore] = useState<VistaVisualScore | null>(null);
+  const [refining, setRefining] = useState(false);
+  const [refineProgress, setRefineProgress] = useState<VistaRefineProgress | null>(null);
   const [saving, setSaving] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [note, setNote] = useState('');
@@ -123,6 +138,7 @@ export function StructureAddonStudio({
   const previewAbortRef = useRef<AbortController | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
   const estimateAbortRef = useRef<AbortController | null>(null);
+  const refineAbortRef = useRef<AbortController | null>(null);
   const lastVerifiedScriptRef = useRef<string>('');
 
   useLayoutEffect(() => {
@@ -130,6 +146,7 @@ export function StructureAddonStudio({
       previewAbortRef.current?.abort();
       saveAbortRef.current?.abort();
       estimateAbortRef.current?.abort();
+      refineAbortRef.current?.abort();
     };
   }, []);
 
@@ -142,7 +159,7 @@ export function StructureAddonStudio({
 
   // Debounced live 3D CAD verification via compileStructurePreview with strict AbortSignal cancellation.
   useEffect(() => {
-    if (placement.errors.length > 0 || saving) {
+    if (placement.errors.length > 0 || saving || refining) {
       previewAbortRef.current?.abort();
       previewAbortRef.current = null;
       return;
@@ -170,6 +187,8 @@ export function StructureAddonStudio({
             booleanApproximate: Boolean(compiled.booleanApproximate || compiled.manifest.booleanApproximate),
             lintFindings: compiled.lintFindings ?? compiled.manifest.lintFindings ?? [],
             warnings: compiled.manifest.warnings ?? [],
+            glbBase64: compiled.glbBase64,
+            compiled,
           });
         })
         .catch((err) => {
@@ -186,7 +205,17 @@ export function StructureAddonStudio({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [cad.script, kind, cad.params, placement.errors.length, saving]);
+  }, [cad.script, kind, cad.params, placement.errors.length, saving, refining]);
+
+  // Recompute browser-side VISTA visual match whenever a reference photo target and compiled GLB exist.
+  useEffect(() => {
+    if (!photoTarget || preview.state !== 'ready' || !preview.glbBase64 || refining) return;
+    try {
+      setVistaScore(evaluateGlbAgainstPhoto(preview.glbBase64, photoTarget));
+    } catch {
+      // Non-fatal: leave visual judge readout clear if WebGL/canvas fails
+    }
+  }, [photoTarget, preview, refining]);
 
   function handleKindChange(nextKind: StructureKind) {
     if (nextKind === kind) return;
@@ -239,12 +268,21 @@ export function StructureAddonStudio({
       const preferred: 'auto' | StructureKind = photoFitMode === 'auto' ? 'auto' : kind;
       const fit = await estimateStructureFromPhoto(file, preferred, scale, controller.signal);
       if (controller.signal.aborted) return;
-      const nextParams = structureCad({ kind: fit.kind, params: fit.params }).params;
+      const preserved: Record<string, number> = { ...fit.params };
+      if (Number.isFinite(cad.params.PLATFORM_H)) preserved.PLATFORM_H = cad.params.PLATFORM_H;
+      if (Number.isFinite(cad.params.PLATFORM_LED)) preserved.PLATFORM_LED = cad.params.PLATFORM_LED;
+      if (fit.kind === 'canopy' && Number.isFinite(cad.params.SWEEPING_RIBS)) {
+        preserved.SWEEPING_RIBS = cad.params.SWEEPING_RIBS;
+      }
+      const nextParams = structureCad({ kind: fit.kind, params: preserved }).params;
+      const target = extractPhotoVisualTarget(fit.photoSamples);
+      setPhotoTarget(target);
+      setVistaScore(null);
       setKind(fit.kind);
       setParams(nextParams);
       setDirty(true);
       setNote(
-        `Estimated ${fit.kind === 'canopy' ? 'Parametric Ribbed Canopy' : 'Biomorphic Monolithic Shell'} from photo (${fit.coverage}% edge-column coverage). All millimeter controls remain editable.`,
+        `Estimated ${fit.kind === 'canopy' ? 'Parametric Ribbed Canopy' : 'Biomorphic Monolithic Shell'} from photo (${fit.coverage}% edge-column coverage${fit.usedDepth ? ', depth-assisted' : ', RGB-only'}). All millimeter controls remain editable.`,
       );
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -255,11 +293,83 @@ export function StructureAddonStudio({
     }
   }
 
-  const canSave = !saving && !estimating && placement.errors.length === 0;
+  async function handleVistaAutoRefine() {
+    if (!photoTarget || saving || estimating || refining) return;
+    previewAbortRef.current?.abort();
+    refineAbortRef.current?.abort();
+    const controller = new AbortController();
+    refineAbortRef.current = controller;
+    setRefining(true);
+    setRefineProgress(null);
+    setError('');
+    try {
+      const initialDesign: StructureDesign = {
+        kind,
+        params: { ...cad.params },
+        ...(cad.supportStyle ? { supportStyle: cad.supportStyle } : {}),
+        ...(cad.platformHeightMm > 0 ? { platformHeightMm: cad.platformHeightMm } : {}),
+        ...(cad.platformLed ? { platformLed: true } : {}),
+      };
+      const result = await runVistaAutoRefine({
+        initialDesign,
+        initialCompiled: preview.state === 'ready' ? preview.compiled : undefined,
+        target: photoTarget,
+        compileCandidate: (design, signal) => compileStructurePreview(design, { signal }),
+        maxIterations: 3,
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (!controller.signal.aborted) {
+            setRefineProgress(p);
+            setVistaScore(p.bestScore);
+          }
+        },
+      });
+      if (controller.signal.aborted) return;
+      const refinedCad = structureCad(result.bestDesign);
+      lastVerifiedScriptRef.current = refinedCad.script;
+      setParams(refinedCad.params);
+      setVistaScore(result.bestScore);
+      setPreview({
+        state: 'ready',
+        parts: result.bestCompiled.manifest.parts.reduce((acc, p) => acc + p.qty, 0),
+        clashes: result.bestCompiled.manifest.clashCount,
+        verified: Boolean(result.bestCompiled.manifest.verified),
+        engine: 'sculta-worker',
+        overallMm: result.bestCompiled.manifest.overallMm,
+        booleanApproximate: Boolean(
+          result.bestCompiled.booleanApproximate || result.bestCompiled.manifest.booleanApproximate,
+        ),
+        lintFindings: result.bestCompiled.lintFindings ?? result.bestCompiled.manifest.lintFindings ?? [],
+        warnings: result.bestCompiled.manifest.warnings ?? [],
+        glbBase64: result.bestCompiled.glbBase64,
+        compiled: result.bestCompiled,
+      });
+      if (result.acceptedUpdates > 0) setDirty(true);
+      const delta = (result.bestScore.visualScore - result.baselineScore.visualScore).toFixed(1);
+      setNote(
+        result.acceptedUpdates > 0
+          ? `VISTA Auto-Refine improved visual match ${result.baselineScore.visualScore.toFixed(1)}% → ${result.bestScore.visualScore.toFixed(1)}% (+${delta}%, ${result.acceptedUpdates} accepted, 0 clashes). All millimeter controls remain editable.`
+          : `VISTA Auto-Refine checked ${result.candidatesTested} candidates; current fit (${result.bestScore.visualScore.toFixed(1)}%) is already optimal under clash-free CAD gates.`,
+      );
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        setNote('VISTA Auto-Refine stopped.');
+      } else {
+        setError(err instanceof Error ? err.message : 'VISTA Auto-Refine could not complete.');
+      }
+    } finally {
+      if (refineAbortRef.current === controller) refineAbortRef.current = null;
+      if (!controller.signal.aborted) setRefining(false);
+      else setRefining(false);
+    }
+  }
+
+  const canSave = !saving && !estimating && !refining && placement.errors.length === 0;
 
   async function handleSave(close?: () => void) {
     if (!canSave) return;
     previewAbortRef.current?.abort();
+    refineAbortRef.current?.abort();
     saveAbortRef.current?.abort();
     const controller = new AbortController();
     saveAbortRef.current = controller;
@@ -269,7 +379,13 @@ export function StructureAddonStudio({
       const { nodeId } = await saveStructureAddon({
         hostId,
         itemId,
-        design: { kind, params: cad.params },
+        design: {
+          kind,
+          params: cad.params,
+          ...(cad.supportStyle ? { supportStyle: cad.supportStyle } : {}),
+          ...(cad.platformHeightMm > 0 ? { platformHeightMm: cad.platformHeightMm } : {}),
+          ...(cad.platformLed ? { platformLed: true } : {}),
+        },
         mount,
         signal: controller.signal,
         isCurrent: () => !controller.signal.aborted,
@@ -437,7 +553,46 @@ export function StructureAddonStudio({
         </div>
       </div>
 
-      <fieldset disabled={saving || estimating}>
+      {photoTarget && (
+        <div className={styles.vistaBar}>
+          <div className={styles.vistaRow}>
+            <span className={styles.vistaScore}>
+              {vistaScore ? `VISTA Match: ${vistaScore.visualScore.toFixed(1)}%` : 'VISTA Visual Judge Ready'}
+            </span>
+            {vistaScore && (
+              <span className={styles.vistaSub}>
+                Sil {Math.round(vistaScore.silhouetteIoU * 100)}% · Edge {Math.round(vistaScore.edgeIoU * 100)}% ({vistaScore.matchedYawDeg}°)
+              </span>
+            )}
+          </div>
+          {refineProgress && refining && <span className={styles.vistaSub}>{refineProgress.status}</span>}
+          <div className={styles.photoRow}>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              style={{ flex: 1 }}
+              disabled={saving || estimating || refining}
+              onClick={() => void handleVistaAutoRefine()}
+            >
+              {refining ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+              {refining
+                ? `Refining (${refineProgress?.iteration ?? 1}/${refineProgress?.maxIterations ?? 3})…`
+                : 'Auto-Refine Fit (VISTA)'}
+            </button>
+            {refining && (
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={() => refineAbortRef.current?.abort()}
+              >
+                <Square size={11} /> Stop
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <fieldset disabled={saving || estimating || refining}>
         <label className={styles.field}>
           Design type
           <select
@@ -544,6 +699,34 @@ export function StructureAddonStudio({
                 </label>
               );
             }
+            if (spec.name === 'PLATFORM_LED') {
+              if (cad.platformHeightMm < 40) return null;
+              return (
+                <label key={spec.name} className={styles.toggle}>
+                  <input
+                    type="checkbox"
+                    checked={spec.value === 1}
+                    onChange={(e) => updateParam('PLATFORM_LED', e.target.checked ? 1 : 0)}
+                  />
+                  Platform toe-kick LED (2700K)
+                </label>
+              );
+            }
+            if (spec.name === 'SWEEPING_RIBS') {
+              return (
+                <label key={spec.name} className={styles.field}>
+                  Canopy support style
+                  <select
+                    aria-label="Canopy support style"
+                    value={spec.value}
+                    onChange={(e) => updateParam('SWEEPING_RIBS', Number(e.target.value))}
+                  >
+                    <option value={0}>Posts &amp; horizontal rails</option>
+                    <option value={1}>Continuous sweeping ribs</option>
+                  </select>
+                </label>
+              );
+            }
             if (spec.name === 'RING_LED') {
               if ((cad.params.OCULUS ?? 0) < 20) return null;
               const disabled = spec.max === 0;
@@ -560,6 +743,7 @@ export function StructureAddonStudio({
               );
             }
             if (spec.name === 'SUPPORT') {
+              if (cad.supportStyle === 'sweeping_ribs') return null;
               return (
                 <label key={spec.name} className={styles.field}>
                   Post layout
@@ -710,6 +894,7 @@ export function StructureAddonStudio({
               previewAbortRef.current?.abort();
               saveAbortRef.current?.abort();
               estimateAbortRef.current?.abort();
+              refineAbortRef.current?.abort();
               onCancel();
             }}
           >

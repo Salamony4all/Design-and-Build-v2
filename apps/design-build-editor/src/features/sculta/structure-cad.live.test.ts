@@ -320,4 +320,109 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Structur
     expect(cutReport.surfaceTakeoffs.some((s) => s.materialCode === 'SOLID_SURFACE_IVORY' && s.netAreaM2 > 0)).toBe(true);
     expect(cutReport.sheetNesting).toHaveLength(0);
   });
+
+  it('compiles continuous sweeping-rib canopy and shell with +100 mm raised platform & toe-kick LED to watertight STEP/GLB with 0 clashes, 0 NearGap, and exact BOQ LED parity', async () => {
+    await ensureWorker();
+
+    // 1. Sweeping-rib Canopy + 100 mm platform + toe-kick LED
+    const sweepDesign = {
+      kind: 'canopy' as const,
+      supportStyle: 'sweeping_ribs' as const,
+      platformHeightMm: 100,
+      platformLed: true,
+      params: { W: 4200, D: 1800, H: 3000, T: 48, WAVE: 260, PEAK: 55, RADIUS: 420, RIBS: 8, LED: 1 },
+    };
+    const sweepCad = structureCad(sweepDesign);
+    const sweepCompiled = await compileScultaServerRequest(
+      {
+        assemblyId: 'live_sweeping_platform',
+        name: 'Sweeping Rib Canopy Booth',
+        category: 'joinery',
+        script: sweepCad.script,
+        includeStep: true,
+        includePng: false,
+        includeSvg: false,
+      },
+      { requireSculta: true },
+    );
+    expect(sweepCompiled.engine).toBe('sculta-worker');
+    expect(sweepCompiled.manifest.clashCount).toBe(0);
+    expect(sweepCompiled.booleanApproximate).toBe(false);
+    expect(sweepCompiled.manifest.parts.every((p) => p.watertight)).toBe(true);
+    expect(sweepCompiled.manifest.contacts.some((c) => c.kind === 'Intersecting' || c.kind === 'NearGap')).toBe(false);
+    expect((sweepCompiled.lintFindings ?? []).some((f) => f.code === 'GRAZING_GAP')).toBe(false);
+    expect(sweepCompiled.stepBase64).toBeTruthy();
+    expect(Buffer.from(sweepCompiled.stepBase64!, 'base64').toString('utf8')).toContain('ISO-10303-21;');
+    expect(Buffer.from(sweepCompiled.glbBase64, 'base64').readUInt32LE(0)).toBe(0x46546c67);
+
+    // Platform LED part reports exact 14x12 cross-section and centerline length matching BOQ totalLedLinearM
+    const platLedPart = sweepCompiled.manifest.parts.find((p) => p.name === 'platform_led');
+    expect(platLedPart).toBeDefined();
+    expect(platLedPart!.cutMm[1]).toBe(14);
+    expect(platLedPart!.cutMm[2]).toBe(12);
+    expect(platLedPart!.linearLengthMm).toBeGreaterThan(7500);
+
+    const sweepCut = buildProjectCuttingList([sweepCompiled.manifest]);
+    expect(sweepCut.sheetNesting).toHaveLength(0);
+    expect(sweepCut.hardwareSchedule.some((h) => h.code === 'HW-ZCLIP-ALU')).toBe(false);
+    const sweepExcelLedLm = sweepCut.hardwareSchedule
+      .filter((h) => h.code === 'LED_WARM_2700K')
+      .reduce((s, h) => s + h.qty, 0);
+    const sweepMetrics = resolveStructureMetrics({
+      hostId: 'wall_test',
+      design: sweepDesign,
+      mount: { face: 'front', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    });
+    expect(sweepMetrics.kind).toBe('canopy');
+    if (sweepMetrics.kind === 'canopy') {
+      expect(sweepMetrics.supportStyle).toBe('sweeping_ribs');
+      expect(sweepMetrics.platformHeightMm).toBe(100);
+      expect(sweepMetrics.platformLed).toBe(true);
+      expect(Math.abs(sweepExcelLedLm - sweepMetrics.totalLedLinearM)).toBeLessThanOrEqual(0.02);
+    }
+
+    // 2. Monolithic Shell + 100 mm platform + toe-kick LED + oculus + ring LED
+    const shellPlatDesign = {
+      kind: 'shell' as const,
+      platformHeightMm: 100,
+      platformLed: true,
+      params: { W: 3600, D: 1600, H: 2800, T: 240, WAVE: 220, PEAK: 55, RADIUS: 400, OCULUS: 360, LED: 1, RING_LED: 1 },
+    };
+    const shellPlatCad = structureCad(shellPlatDesign);
+    const shellPlatCompiled = await compileScultaServerRequest(
+      {
+        assemblyId: 'live_shell_platform',
+        name: 'Monolithic Shell Booth',
+        category: 'joinery',
+        script: shellPlatCad.script,
+        includeStep: true,
+        includePng: false,
+        includeSvg: false,
+      },
+      { requireSculta: true },
+    );
+    expect(shellPlatCompiled.manifest.clashCount).toBe(0);
+    expect(shellPlatCompiled.booleanApproximate).toBe(false);
+    expect(shellPlatCompiled.manifest.parts.every((p) => p.watertight)).toBe(true);
+    expect(shellPlatCompiled.manifest.contacts.some((c) => c.kind === 'Intersecting' || c.kind === 'NearGap')).toBe(false);
+    expect((shellPlatCompiled.lintFindings ?? []).some((f) => f.code === 'GRAZING_GAP')).toBe(false);
+    expect(shellPlatCompiled.stepBase64).toBeTruthy();
+
+    const shellPlatCut = buildProjectCuttingList([shellPlatCompiled.manifest]);
+    expect(shellPlatCut.sheetNesting).toHaveLength(0);
+    const shellExcelLedLm = shellPlatCut.hardwareSchedule
+      .filter((h) => h.code === 'LED_WARM_2700K')
+      .reduce((s, h) => s + h.qty, 0);
+    const shellPlatMetrics = resolveStructureMetrics({
+      hostId: 'item_test',
+      design: shellPlatDesign,
+      mount: { face: 'surround', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    });
+    expect(shellPlatMetrics.kind).toBe('shell');
+    if (shellPlatMetrics.kind === 'shell') {
+      expect(shellPlatMetrics.platformHeightMm).toBe(100);
+      expect(shellPlatMetrics.platformLedLinearM).toBeGreaterThan(6.5);
+      expect(Math.abs(shellExcelLedLm - shellPlatMetrics.totalLedLinearM)).toBeLessThanOrEqual(0.02);
+    }
+  });
 });

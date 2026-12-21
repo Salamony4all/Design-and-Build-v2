@@ -232,6 +232,88 @@ function ridges(gray: Float32Array, w: number, h: number, vertical: boolean) {
   };
 }
 
+function analyzeDepthStructure(
+  depth: Float32Array,
+  w: number,
+  h: number,
+  roofPath: readonly number[],
+  depthMin: number,
+  depthMax: number,
+) {
+  const range = depthMax - depthMin;
+  if (!(range > 1e-4)) {
+    return { corrugationVotes: 0, corrugationCount: 0, smoothCrown: false, interiorSpread: 0 };
+  }
+
+  // 1. Scan upper canopy horizontal rows for periodic depth ridges (rib corrugation).
+  const reach = Math.max(2, Math.round(w * 0.01));
+  const counts: number[] = [];
+  for (let i = 10; i < 45; i++) {
+    const y = Math.floor((i * h) / 80);
+    const rowOff = y * w;
+    const peaks: number[] = [];
+    for (let x = Math.max(reach, Math.round(w * 0.04)); x < w * 0.96 - reach; x++) {
+      const v = depth[rowOff + x]!;
+      if (v < depth[rowOff + x - 1]! || v <= depth[rowOff + x + 1]!) continue;
+      const side = Math.max(depth[rowOff + x - reach]!, depth[rowOff + x + reach]!);
+      if (v - side < range * 0.045 || x - (peaks.at(-1) ?? 0) < reach * 0.8) continue;
+      peaks.push(x);
+    }
+    let run = 0;
+    for (let a = 0; a + 3 < peaks.length; a++) {
+      let b = a + 1;
+      let pitch = peaks[b]! - peaks[a]!;
+      if (pitch > w * 0.14) continue;
+      while (b + 1 < peaks.length) {
+        const gap = peaks[b + 1]! - peaks[b]!;
+        if (Math.abs(gap - pitch) > pitch * 0.36 + 1) break;
+        pitch = 0.58 * pitch + 0.42 * gap;
+        b++;
+      }
+      if (b - a + 1 > run && peaks[b]! - peaks[a]! > w * 0.094) {
+        run = b - a + 1;
+      }
+    }
+    if (run >= 4) counts.push(run);
+  }
+
+  // 2. Measure smoothness along the upper crown strip and foreground-to-interior
+  //    depth spread below the roof silhouette (for soft initial projection nudging).
+  let secondDiffSum = 0;
+  let secondDiffCnt = 0;
+  const fgSamples: number[] = [];
+  const stepX = Math.max(2, Math.floor(w / 64));
+  const stepY = Math.max(2, Math.floor(h / 48));
+  const bandDepth = Math.max(4, Math.round(h * 0.08));
+
+  for (let x = Math.round(w * 0.14); x < Math.round(w * 0.86); x += stepX) {
+    const ry = Math.min(h - 2, Math.max(2, roofPath[x] ?? Math.round(h * 0.2)));
+    const yBand = Math.min(h - 1, ry + Math.round(bandDepth * 0.5));
+    if (x >= 2 && x + 2 < w) {
+      const d0 = depth[yBand * w + x - 2]!;
+      const d1 = depth[yBand * w + x]!;
+      const d2 = depth[yBand * w + x + 2]!;
+      secondDiffSum += Math.abs(d0 - 2 * d1 + d2) / range;
+      secondDiffCnt++;
+    }
+    for (let y = ry + 3; y < Math.min(h - 2, Math.round(h * 0.82)); y += stepY) {
+      fgSamples.push((depth[y * w + x]! - depthMin) / range);
+    }
+  }
+
+  const meanCurv = secondDiffCnt > 0 ? secondDiffSum / secondDiffCnt : 1;
+  const smoothCrown = counts.length < 3 && meanCurv < 0.025;
+  const interiorSpread =
+    fgSamples.length >= 16 ? Math.max(0, quantile(fgSamples.slice(), 0.9) - quantile(fgSamples.slice(), 0.1)) : 0;
+
+  return {
+    corrugationVotes: counts.length,
+    corrugationCount: counts.length ? quantile(counts, 0.88) : 0,
+    smoothCrown,
+    interiorSpread,
+  };
+}
+
 export function fitStructure(
   img: PhotoSamples,
   preferred: 'auto' | StructureKind,
@@ -245,18 +327,40 @@ export function fitStructure(
   const { width: w, height: h, rgb, depth } = img;
   const gray = new Float32Array(depth.length);
   let brightPixels = 0;
+  let depthMin = Infinity;
+  let depthMax = -Infinity;
   for (let i = 0; i < gray.length; i++) {
     const g = rgb[3 * i] * 0.299 + rgb[3 * i + 1] * 0.587 + rgb[3 * i + 2] * 0.114;
     gray[i] = g;
     if (g > 228) brightPixels++;
+    const d = depth[i]!;
+    if (Number.isFinite(d)) {
+      if (d < depthMin) depthMin = d;
+      if (d > depthMax) depthMax = d;
+    }
   }
+  const hasDepth = depthMax - depthMin > 1e-4;
 
   const roof = traceStructureCrown(img, gray);
   const across = ridges(gray, w, h, false);
   const down = ridges(gray, w, h, true);
-  const evidence = across.votes + down.votes;
-  const bands = Math.max(across.votes >= 3 ? across.count : 0, down.votes >= 3 ? down.count : 0);
-  const detected: StructureKind = evidence >= 10 && bands >= 5 ? 'canopy' : 'shell';
+  const depthSig = hasDepth
+    ? analyzeDepthStructure(depth, w, h, roof.path, depthMin, depthMax)
+    : { corrugationVotes: 0, corrugationCount: 0, smoothCrown: false, interiorSpread: 0 };
+
+  const rgbEvidence = across.votes + down.votes;
+  const evidence = rgbEvidence + (hasDepth ? depthSig.corrugationVotes : 0);
+  const bands = Math.max(
+    across.votes >= 3 ? across.count : 0,
+    down.votes >= 3 ? down.count : 0,
+    hasDepth && depthSig.corrugationVotes >= 4 ? depthSig.corrugationCount : 0,
+  );
+  const detected: StructureKind =
+    hasDepth && depthSig.corrugationVotes === 0 && depthSig.smoothCrown && rgbEvidence < 18
+      ? 'shell'
+      : evidence >= 10 && bands >= 5
+        ? 'canopy'
+        : 'shell';
   const kind = preferred === 'auto' ? detected : preferred;
 
   if (roof.support < 0.16 || roof.span < 0.35) {
@@ -268,12 +372,19 @@ export function fitStructure(
   const wave = clamp(roof.amplitude * 1.1, 0.02, 0.3);
   const rise = Math.round(H * wave);
 
-  // Projection cannot be measured from a single view. Keep the host-based
-  // estimate and let the designer set physical projection in the side view.
+  // Keep physical dimensions anchored to host scale; when a continuous real
+  // depth recession exists inside the structure body, nudge initial D softly
+  // within [0.80x .. 1.25x] of host depth while keeping all mm controls editable.
+  let estimatedD = Math.round(scale.depth);
+  if (hasDepth && depthSig.interiorSpread > 0.18) {
+    const factor = clamp(0.82 + depthSig.interiorSpread * 0.55, 0.8, 1.25);
+    estimatedD = Math.round(clamp(scale.depth * factor, Math.max(600, scale.depth * 0.8), Math.min(4500, scale.depth * 1.25)));
+  }
+
   const params: Record<string, number> = {
     W,
     H,
-    D: Math.round(scale.depth),
+    D: estimatedD,
     WAVE: rise,
     PEAK: Math.round(100 * clamp(roof.peak, 0.1, 0.9)),
     RADIUS: Math.round(Math.min(W, H) * (0.1 + wave * 0.35)),
@@ -296,6 +407,7 @@ export function fitStructure(
     coverage: Math.round(roof.support * 100),
     bands,
     evidence,
+    usedDepth: hasDepth,
   };
 }
 

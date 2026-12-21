@@ -210,4 +210,50 @@ describe('structure-fit', () => {
     expect(forcedShell.detected).toBe('canopy');
     expect(forcedShell.kind).toBe('shell');
   });
+
+  it('uses real non-zero depth maps to strengthen Auto classification and projection while falling back cleanly on empty depth', () => {
+    const w = 240;
+    const h = 160;
+    const crownRow = (x: number) => {
+      const u = x / (w - 1);
+      return Math.round(46 - 16 * Math.sin(Math.PI * u));
+    };
+
+    // 1. Empty depth -> usedDepth=false and exact host scale.depth preserved
+    const rgbOnly = makePhoto(w, h, (x, y) =>
+      y < crownRow(x) ? { r: 20, g: 22, b: 28, depth: 0 } : { r: 215, g: 210, b: 200, depth: 0 },
+    );
+    const rgbFit = fitStructure(rgbOnly, 'auto', scale);
+    expect(rgbFit.usedDepth).toBe(false);
+    expect(rgbFit.params.D).toBe(scale.depth);
+
+    // 2. Real corrugated depth ridges over low-contrast RGB body -> depth strengthens Auto canopy detection
+    const depthRibbed = makePhoto(w, h, (x, y) => {
+      const top = crownRow(x);
+      if (y < top) return { r: 24, g: 26, b: 32, depth: 0.1 };
+      const phase = (((x - 16) % 20) / 20) * Math.PI * 2;
+      const ribDepth = 0.55 + 0.35 * Math.max(0, Math.cos(phase)) ** 3;
+      return { r: 165, g: 158, b: 148, depth: ribDepth };
+    });
+    const depthCanopyFit = fitStructure(depthRibbed, 'auto', scale);
+    expect(depthCanopyFit.usedDepth).toBe(true);
+    expect(depthCanopyFit.detected).toBe('canopy');
+    expect(depthCanopyFit.kind).toBe('canopy');
+
+    // 3. Smooth monolithic shell depth with foreground-to-interior recession stays 'shell' and nudges D safely within [0.80x..1.25x]
+    const depthSmoothShell = makePhoto(w, h, (x, y) => {
+      const top = crownRow(x);
+      if (y < top) return { r: 18, g: 20, b: 24, depth: 0.08 };
+      const v = (y - top) / Math.max(1, h - top);
+      // Smooth curved monolithic roof in front (0.90) receding gently inside opening (0.42)
+      const d = 0.9 - 0.48 * Math.min(1, v * 1.1);
+      return { r: 218, g: 210, b: 196, depth: d };
+    });
+    const depthShellFit = fitStructure(depthSmoothShell, 'auto', scale);
+    expect(depthShellFit.usedDepth).toBe(true);
+    expect(depthShellFit.detected).toBe('shell');
+    expect(depthShellFit.kind).toBe('shell');
+    expect(depthShellFit.params.D).toBeGreaterThanOrEqual(Math.round(scale.depth * 0.8));
+    expect(depthShellFit.params.D).toBeLessThanOrEqual(Math.round(scale.depth * 1.25));
+  });
 });

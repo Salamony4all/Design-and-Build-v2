@@ -399,4 +399,67 @@ describe('End-to-end Structure Add-on PDF, DXF, Cutting List Excel & BOQ export'
     expect(combinedNest).toContain('medallion_disk');
     expect(combinedNest).toContain('ALU_BRONZE_PVD');
   });
+
+  it('exports sweeping-rib canopy + 100 mm raised platform with toe-kick LED cleanly across PDF, DXF, Excel, and Division 2 BOQ', async () => {
+    const { withAddons } = buildFullExportTestScene();
+    const canopyMeta = withAddons.item_canopy!.metadata as Record<string, unknown>;
+    const sweepingAddon: StructureAddonMetadata = {
+      hostId: 'wall_north',
+      design: {
+        kind: 'canopy',
+        supportStyle: 'sweeping_ribs',
+        platformHeightMm: 100,
+        platformLed: true,
+        params: {
+          W: 4200,
+          D: 1800,
+          H: 3000,
+          T: 48,
+          WAVE: 260,
+          PEAK: 55,
+          RADIUS: 420,
+          RIBS: 8,
+          LED: 1,
+          SWEEPING_RIBS: 1,
+          PLATFORM_H: 100,
+          PLATFORM_LED: 1,
+        },
+      },
+      mount: { face: 'front', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    };
+    canopyMeta.structureAddon = sweepingAddon;
+    const sculta = canopyMeta.scultaAssembly as { manifest: FabricationAssemblyManifest };
+    sculta.manifest.overallMm = [4200, 1800, 3000];
+    sculta.manifest.projectedViews = buildStructureAddonProjectedViews(sweepingAddon, sculta.manifest);
+
+    const takeoff = computeSceneGeometricTakeoff(withAddons);
+    const boq = synthesizeStandaloneBoqFromTakeoff(takeoff);
+    expect(boq.some((r) => r.code === 'FAB-PLT' && r.division === 'joinery' && r.unit === 'Sqm' && r.qty > 7)).toBe(true);
+
+    const doc = buildShopDrawingDocument(withAddons, {
+      projectMeta: { projectName: 'Sweeping Canopy Platform PDF/DXF/Excel Check' },
+      boqTags: boq.map((r) => ({
+        sn: r.sn,
+        code: r.code,
+        division: r.division,
+        model: r.model,
+        qty: r.qty,
+        unit: r.unit,
+        dimensionsMm: r.dimensionsMm,
+        tagKeys: r.tagKeys,
+      })),
+    });
+    const dxf = writeShopDrawingsDxf(doc);
+    expect(dxf).toContain('STYLE: CONTINUOUS SWEEPING RIBS');
+    expect(dxf).toContain('PLATFORM: +100mm PLINTH');
+
+    const pdfBytes = Buffer.from(await renderShopDrawingsVectorPdfBlob(doc).arrayBuffer());
+    const pdfLatin = pdfBytes.toString('latin1');
+    expect(pdfBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(pdfLatin).toContain('STYLE: CONTINUOUS SWEEPING RIBS');
+    expect(pdfLatin).toContain('PLATFORM: +100mm PLINTH');
+
+    const xlsxBuf = await makeCuttingListExcelBuffer(doc.cuttingList!, doc.meta);
+    expect(xlsxBuf.byteLength).toBeGreaterThan(5000);
+  });
 });

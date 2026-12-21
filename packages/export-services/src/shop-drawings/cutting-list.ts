@@ -343,6 +343,8 @@ const MATERIAL_HUMAN_NAMES: Record<string, string> = {
   QTZ_CALACATTA_20MM: '20 mm Calacatta Engineered Quartz',
   MARBLE_TRAVERTINE_20MM: '20 mm Honed Travertine Stone',
   SOLID_OAK_BATTEN: 'Solid White Oak Timber Batten',
+  BOOTH_PLATFORM_DECK: 'Raised Modular Booth Platform Deck',
+  BOOTH_PLINTH_RECESS: 'Recessed Matte Booth Plinth Base',
   SOLID_WALNUT_BATTEN: 'Solid American Walnut Batten',
   GLULAM_OAK: 'Glulam White Oak Structural Timber',
   SOLID_SURFACE_IVORY: 'Thermoformed Ivory Solid Surface',
@@ -580,8 +582,8 @@ export function extractFabricationManifestFromSculta(input: {
     const profiled = isLed || /^(branch|leaf|rib|continuous_shell)$/.test(baseName);
     if (isLed && linearLengthMm !== undefined) {
       // Use true curved centerline arc length and consistent ribbon cross-section
-      // for curved LED strips (canopy strips, shell cove, oculus ring) so all
-      // strips report accurate, consistent dimensions instead of angled-facet spans.
+      // for curved LED strips (canopy strips, shell cove, oculus ring, platform toe-kick)
+      // so all strips report accurate, consistent dimensions instead of angled-facet spans.
       L = roundHalfMm(linearLengthMm);
       if (stripMetric) {
         W = stripMetric.widthMm;
@@ -589,6 +591,9 @@ export function extractFabricationManifestFromSculta(input: {
       } else if (baseName === 'oculus_ring_led') {
         W = 10;
         T = 10;
+      } else if (baseName === 'platform_led') {
+        W = 14;
+        T = 12;
       }
     } else if (!profiled && feat?.planes?.length) {
       const largest = feat.planes[0]!;

@@ -149,11 +149,16 @@ export interface StructureAddonMountMeta {
   offsetZmm: number;
 }
 
+export type CanopySupportStyle = 'posts_rails' | 'sweeping_ribs';
+
 export interface StructureAddonMetadata {
   hostId: string;
   design: {
     kind: 'canopy' | 'shell';
     params: Record<string, number>;
+    supportStyle?: CanopySupportStyle;
+    platformHeightMm?: number;
+    platformLed?: boolean;
   };
   mount: StructureAddonMountMeta;
 }

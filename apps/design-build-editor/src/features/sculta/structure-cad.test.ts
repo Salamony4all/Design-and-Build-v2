@@ -215,4 +215,70 @@ describe('structureCad', () => {
     expect(plain.script).not.toContain('_skylight');
     expect(plain.script).not.toContain('cove_led');
   });
+
+  it('supports continuous sweeping canopy ribs and integrated raised platform with toe-kick LED', () => {
+    const sweeping = structureCad({
+      kind: 'canopy',
+      supportStyle: 'sweeping_ribs',
+      platformHeightMm: 100,
+      platformLed: true,
+      params: { W: 4400, D: 1800, H: 3000, T: 48, WAVE: 280, PEAK: 50, RADIUS: 420, RIBS: 10, LED: 1 },
+    });
+
+    expect(sweeping.supportStyle).toBe('sweeping_ribs');
+    expect(sweeping.platformHeightMm).toBe(100);
+    expect(sweeping.platformLed).toBe(true);
+    expect(sweeping.params.SWEEPING_RIBS).toBe(1);
+    expect(sweeping.params.PLATFORM_H).toBe(100);
+    expect(sweeping.params.PLATFORM_LED).toBe(1);
+
+    // Sweeping ribs omit boxy rails & side posts while keeping continuous ribs, LEDs, and raised plinth
+    expect(sweeping.script).not.toContain('rail_0 = ');
+    expect(sweeping.script).not.toContain('left_post_0 = ');
+    expect(sweeping.script).not.toContain('right_post_0 = ');
+    expect(sweeping.script).toContain('rib_0 = ');
+    expect(sweeping.script).toContain('rib_9 = ');
+    expect(sweeping.script).toContain('led_9 = ');
+    expect(sweeping.script).toContain('platform_plinth = ');
+    expect(sweeping.script).toContain('platform_deck = ');
+    expect(sweeping.script).toContain('platform_led = ');
+    expect(sweeping.script).toMatch(/# @part platform_led \|.*lengthMm=\d+/);
+
+    // Clear headroom accounts for the +100 mm platform lift
+    const sweepingNoPlat = structureCad({
+      kind: 'canopy',
+      supportStyle: 'sweeping_ribs',
+      params: { W: 4400, D: 1800, H: 3000, T: 48, WAVE: 280, PEAK: 50, RADIUS: 420, RIBS: 10, LED: 1 },
+    });
+    expect(sweepingNoPlat.headroomMm! - sweeping.headroomMm!).toBeCloseTo(100, 1);
+
+    const frontBox = boundsOf(sweeping.paths.front);
+    const sideBox = boundsOf(sweeping.paths.side);
+    const topBox = boundsOf(sweeping.paths.top);
+    expect(frontBox.minX).toBeCloseTo(0, 1);
+    expect(frontBox.maxX).toBeCloseTo(4400, 1);
+    expect(frontBox.maxY).toBeCloseTo(3000, 1);
+    expect(sideBox.minX).toBeCloseTo(0, 1);
+    expect(sideBox.maxX).toBeCloseTo(1800, 1);
+    expect(sideBox.maxY).toBeCloseTo(3000, 1);
+    expect(topBox.maxX).toBeCloseTo(4400, 1);
+    expect(topBox.maxY).toBeCloseTo(1800, 1);
+
+    // Shell with +100 mm raised platform and toe-kick LED lifts legs & reduces trough headroom by 100 mm
+    const shellBase = structureCad({
+      kind: 'shell',
+      params: { W: 3600, D: 1600, H: 2800, T: 220, WAVE: 220, PEAK: 55, RADIUS: 380, OCULUS: 360, LED: 1 },
+    });
+    const shellPlat = structureCad({
+      kind: 'shell',
+      platformHeightMm: 100,
+      platformLed: true,
+      params: { W: 3600, D: 1600, H: 2800, T: 220, WAVE: 220, PEAK: 55, RADIUS: 380, OCULUS: 360, LED: 1 },
+    });
+    expect(shellPlat.platformHeightMm).toBe(100);
+    expect(shellPlat.platformLed).toBe(true);
+    expect(shellBase.headroomMm! - shellPlat.headroomMm!).toBeCloseTo(100, 1);
+    expect(shellPlat.script).toContain('platform_deck = ');
+    expect(shellPlat.script).toContain('platform_led = ');
+  });
 });

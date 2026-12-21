@@ -111,13 +111,15 @@ export function previewStructureMount(
   if (!host || !size || errors.length) return result;
 
   // Resolve full clamped CAD defaults so clearance checks match the real 3D geometry.
-  const resolved = structureCad(design).params;
+  const cadResolved = structureCad(design);
+  const resolved = cadResolved.params;
   const W = resolved.W;
   const D = resolved.D;
   const H = resolved.H;
   const T = resolved.T;
   const wave = resolved.WAVE;
   const radius = resolved.RADIUS;
+  const platformH = cadResolved.platformHeightMm;
 
   const sign = face === 'back' ? -1 : 1;
   let x = (sign * dx) / 1000;
@@ -156,26 +158,33 @@ export function previewStructureMount(
     }
     if (dy < 0) warnings.push('The structure starts below the supporting surface.');
   } else if (face === 'surround') {
-    const depthTooTight = D < size.depth + 2 * Math.abs(dz);
+    let depthTooTight = D < size.depth + 2 * Math.abs(dz);
     let widthTooTight = false;
     let heightTooTight = false;
 
     if (design.kind === 'canopy') {
-      const support = resolved.SUPPORT ?? 2;
-      const post = Math.min(T * 2, Math.floor(D * 0.23), Math.floor(W * 0.16));
-      const rise = Math.min(radius * 0.6, H * 0.18);
-      const railClearance = H - rise - wave - 2 * T;
-      const leftPost = support !== 1 ? post : 0;
-      const rightPost = support !== 0 ? post : 0;
-      widthTooTight =
-        dx - W / 2 + leftPost > -size.width / 2 || dx + W / 2 - rightPost < size.width / 2;
-      heightTooTight = dy + railClearance < size.height;
+      if (cadResolved.supportStyle === 'sweeping_ribs') {
+        const stemD = Math.min(Math.max(Math.round(T * 1.8), 110), Math.floor(D * 0.22));
+        depthTooTight = D - stemD < size.depth + 2 * Math.abs(dz);
+        widthTooTight = Math.abs(dx) + size.width / 2 > W / 2;
+        heightTooTight = dy + (cadResolved.headroomMm ?? H) < size.height;
+      } else {
+        const support = resolved.SUPPORT ?? 2;
+        const post = Math.min(T * 2, Math.floor(D * 0.23), Math.floor(W * 0.16));
+        const rise = Math.min(radius * 0.6, H * 0.18);
+        const railClearance = H - rise - wave - 2 * T - platformH;
+        const leftPost = support !== 1 ? post : 0;
+        const rightPost = support !== 0 ? post : 0;
+        widthTooTight =
+          dx - W / 2 + leftPost > -size.width / 2 || dx + W / 2 - rightPost < size.width / 2;
+        heightTooTight = dy + railClearance < size.height;
+      }
     } else {
       const innerHalf = W / 2 - T;
       const maxAbsX = Math.max(Math.abs(-size.width / 2 - dx), Math.abs(size.width / 2 - dx));
       widthTooTight = maxAbsX > innerHalf;
       const a = Math.max(0, innerHalf - radius);
-      const trough = H - wave - T;
+      const trough = H - wave - T - platformH;
       const shoulderDrop =
         !widthTooTight && maxAbsX > a
           ? radius - Math.sqrt(Math.max(0, radius * radius - (maxAbsX - a) ** 2))

@@ -525,4 +525,157 @@ describe('packages/export-services -> Structure Add-on shop drawings, DXF & BOQ'
     expect(report.assemblies[0]!.verified).toBe(false);
     expect(report.assemblies[0]!.warnings.some((w) => /LED mismatch/i.test(w))).toBe(true);
   });
+
+  it('exports sweeping-rib canopy and raised +100 mm platform with toe-kick LED across DXF, cutting list, and Division 2 BOQ', () => {
+    const nodes = buildTestSceneWithStructures();
+    const sweepingAddon: StructureAddonMetadata = {
+      hostId: 'wall_north',
+      design: {
+        kind: 'canopy',
+        supportStyle: 'sweeping_ribs',
+        platformHeightMm: 100,
+        platformLed: true,
+        params: {
+          W: 4200,
+          D: 1800,
+          H: 3000,
+          T: 48,
+          WAVE: 260,
+          PEAK: 55,
+          RADIUS: 420,
+          RIBS: 8,
+          LED: 1,
+          SWEEPING_RIBS: 1,
+          PLATFORM_H: 100,
+          PLATFORM_LED: 1,
+        },
+      },
+      mount: { face: 'front', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    };
+    const m = resolveStructureMetrics(sweepingAddon);
+    expect(m.kind).toBe('canopy');
+    if (m.kind !== 'canopy') throw new Error('Expected canopy');
+    expect(m.supportStyle).toBe('sweeping_ribs');
+    expect(m.platformHeightMm).toBe(100);
+    expect(m.platformLed).toBe(true);
+    expect(m.platformAreaM2).toBeCloseTo(7.56, 2);
+    expect(m.platformLedLinearM).toBeGreaterThan(7.5);
+    expect(m.totalLedLinearM).toBeGreaterThan(m.ledLinearM);
+
+    const canopyNode = nodes.item_canopy as Record<string, unknown>;
+    const canopyMeta = canopyNode.metadata as Record<string, unknown>;
+    canopyMeta.structureAddon = sweepingAddon;
+    const sculta = canopyMeta.scultaAssembly as { manifest: FabricationAssemblyManifest };
+    sculta.manifest.overallMm = [4200, 1800, 3000];
+    sculta.manifest.projectedViews = buildStructureAddonProjectedViews(sweepingAddon, sculta.manifest);
+    sculta.manifest.parts = [
+      {
+        partTag: 'P01',
+        name: 'platform_deck',
+        group: 'canopy/decor',
+        role: 'decor',
+        materialCode: 'BOOTH_PLATFORM_DECK',
+        materialName: 'Raised Modular Booth Platform Deck',
+        qty: 1,
+        finishedMm: [4200, 1800, 36],
+        cutMm: [4200, 1800, 36],
+        edgeBanding: {},
+        grainLock: false,
+        volumeMm3: 272160000,
+        surfaceAreaMm2: 15552000,
+        bboxMinMm: [-2100, -1800, 64],
+        bboxMaxMm: [2100, 0, 100],
+        cncOps: [],
+        isCurved: false,
+        watertight: true,
+      },
+      {
+        partTag: 'P02',
+        name: 'rib',
+        group: 'canopy/rib',
+        role: 'battens',
+        materialCode: 'GLULAM_OAK',
+        materialName: 'Glulam White Oak Structural Timber',
+        qty: 8,
+        finishedMm: [2900, 1800, 48],
+        cutMm: [2900, 1800, 48],
+        edgeBanding: {},
+        grainLock: true,
+        volumeMm3: 18000000,
+        surfaceAreaMm2: 1200000,
+        bboxMinMm: [-2100, -1800, 100],
+        bboxMaxMm: [2100, 0, 3000],
+        cncOps: [{ kind: 'curved', label: 'Curved / CNC-Template panel (verify radius)' }],
+        isCurved: true,
+        watertight: true,
+      },
+      {
+        partTag: 'P03',
+        name: 'led',
+        group: 'canopy/hardware',
+        role: 'hardware',
+        materialCode: 'LED_WARM_2700K',
+        materialName: '2700K Recessed Linear LED Strip & Diffuser',
+        qty: 8,
+        finishedMm: [Math.round((m.ledLinearM * 1000) / 8), 12, 7],
+        cutMm: [Math.round((m.ledLinearM * 1000) / 8), 12, 7],
+        linearLengthMm: (m.ledLinearM * 1000) / 8,
+        edgeBanding: {},
+        grainLock: false,
+        volumeMm3: 80000,
+        surfaceAreaMm2: 35000,
+        bboxMinMm: [-2100, -1600, 2300],
+        bboxMaxMm: [2100, -400, 2900],
+        cncOps: [],
+        isCurved: true,
+        watertight: true,
+      },
+      {
+        partTag: 'P04',
+        name: 'platform_led',
+        group: 'canopy/hardware',
+        role: 'hardware',
+        materialCode: 'LED_WARM_2700K',
+        materialName: '2700K Recessed Linear LED Strip & Diffuser',
+        qty: 1,
+        finishedMm: [m.platformLedLinearM * 1000, 14, 12],
+        cutMm: [m.platformLedLinearM * 1000, 14, 12],
+        linearLengthMm: m.platformLedLinearM * 1000,
+        edgeBanding: {},
+        grainLock: false,
+        volumeMm3: 1200000,
+        surfaceAreaMm2: 390000,
+        bboxMinMm: [-2080, -1780, 52],
+        bboxMaxMm: [2080, 0, 64],
+        cncOps: [],
+        isCurved: false,
+        watertight: true,
+      },
+    ];
+
+    const boq = buildStructureAddonBoqRows(nodes);
+    const platRow = boq.find((r) => r.code === 'FAB-PLT' && r.nodeId === 'item_canopy');
+    const ledRow = boq.find((r) => r.code === 'FAB-LED' && r.nodeId === 'item_canopy');
+    const cnpRow = boq.find((r) => r.code === 'FAB-CNP' && r.nodeId === 'item_canopy');
+    expect(platRow).toBeDefined();
+    expect(platRow!.unit).toBe('Sqm');
+    expect(platRow!.qty).toBeCloseTo(7.56, 2);
+    expect(ledRow).toBeDefined();
+    expect(ledRow!.qty).toBe(m.totalLedLinearM);
+    expect(cnpRow!.description).toContain('continuous sweeping Glulam White Oak ribs');
+
+    const doc = buildShopDrawingDocument(nodes, { projectMeta: { projectName: 'Sweeping Rib Platform Export' } });
+    const dxf = writeShopDrawingsDxf(doc);
+    expect(dxf).toContain('STYLE: CONTINUOUS SWEEPING RIBS');
+    expect(dxf).toContain('PLATFORM: +100mm PLINTH');
+    expect(
+      doc.cuttingList!.surfaceTakeoffs.some((s) => s.materialCode === 'BOOTH_PLATFORM_DECK' && s.netAreaM2 > 7),
+    ).toBe(true);
+    expect(
+      doc.cuttingList!.hardwareSchedule.some((h) => h.code === 'HW-ZCLIP-ALU' && h.assemblyName === 'Slatted Timber Canopy'),
+    ).toBe(false);
+    // Exact BOQ <-> Excel LED parity passes with ZERO LED mismatch warning!
+    const canopyAsm = doc.cuttingList!.assemblies.find((a) => a.assemblyId === 'item_canopy')!;
+    expect(canopyAsm.warnings.some((w) => /LED mismatch/i.test(w))).toBe(false);
+  });
 });

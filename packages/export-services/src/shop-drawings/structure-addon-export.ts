@@ -4,6 +4,7 @@
 
 import type {
   AssemblyProjectedViews,
+  CanopySupportStyle,
   FabricationAssemblyManifest,
   ProjectedCutLoop2D,
   ProjectedEdge2D,
@@ -100,9 +101,17 @@ export interface ResolvedCanopyMetrics {
   peak: number;
   radius: number;
   led: boolean;
+  supportStyle: CanopySupportStyle;
+  platformHeightMm: number;
+  platformLed: boolean;
+  platformAreaM2: number;
+  platformLedLinearM: number;
   ribs: number;
   support: number;
   post: number;
+  stemD: number;
+  finT: number;
+  sweepRadius: number;
   rise: number;
   railTop: number;
   upright: number;
@@ -114,6 +123,7 @@ export interface ResolvedCanopyMetrics {
   ribLinearM: number;
   frameLinearM: number;
   ledLinearM: number;
+  totalLedLinearM: number;
 }
 
 export interface ResolvedShellMetrics {
@@ -126,6 +136,10 @@ export interface ResolvedShellMetrics {
   peak: number;
   radius: number;
   led: boolean;
+  platformHeightMm: number;
+  platformLed: boolean;
+  platformAreaM2: number;
+  platformLedLinearM: number;
   a: number;
   shoulder: number;
   taper: number;
@@ -142,6 +156,14 @@ export interface ResolvedShellMetrics {
 
 export type ResolvedStructureMetrics = ResolvedCanopyMetrics | ResolvedShellMetrics;
 
+function computePlatformLedMm(W: number, D: number, platformH: number, platformLed: boolean): number {
+  if (platformH < 40 || !platformLed) return 0;
+  const inset = Math.min(36, Math.floor(W * 0.08), Math.floor(D * 0.12));
+  if (inset < 20) return 0;
+  const stripW = Math.min(14, Math.max(8, inset - 6));
+  return mm(Math.max(0, W - 2 * inset) + 2 * Math.max(0, D - inset) + 2 * stripW);
+}
+
 export function resolveStructureMetrics(
   addon: StructureAddonMetadata,
   manifest?: FabricationAssemblyManifest,
@@ -156,23 +178,37 @@ export function resolveStructureMetrics(
     : clampInt(input.T, 260, 60, Math.min(500, W * 0.24, H * 0.26));
   const wave = clampInt(input.WAVE, canopy ? 320 : 220, 0, Math.min(800, H * 0.32));
   const peak = clampInt(input.PEAK, 55, 5, 95) / 100;
+  const rawPlatformIn = Number.isFinite(input.PLATFORM_H)
+    ? input.PLATFORM_H!
+    : addon.design.platformHeightMm ?? 0;
+  const clampedPlatform = clampInt(rawPlatformIn, 0, 0, Math.min(300, Math.floor(H * 0.2)));
+  const platformHeightMm = clampedPlatform >= 40 ? clampedPlatform : 0;
+  const rawPlatLedIn = Number.isFinite(input.PLATFORM_LED)
+    ? input.PLATFORM_LED!
+    : addon.design.platformLed ? 1 : 0;
+  const platformLed = platformHeightMm >= 40 && clampInt(rawPlatLedIn, 0, 0, 1) === 1;
+  const platformAreaM2 = platformHeightMm > 0 ? r2((W * D) / 1e6) : 0;
+  const platformLedMm = computePlatformLedMm(W, D, platformHeightMm, platformLed);
+  const platformLedLinearM = r2(platformLedMm / 1000);
   const radius = clampInt(
     input.RADIUS,
     480,
     40,
-    canopy ? Math.min(1200, D / 2) : Math.min(1200, (W - 2 * T) * 0.38, (H - T - wave) * 0.7),
+    canopy
+      ? Math.min(1200, D / 2)
+      : Math.min(1200, (W - 2 * T) * 0.38, Math.max(40, (H - platformHeightMm - T - wave) * 0.7)),
   );
   const led = clampInt(input.LED, 1, 0, 1) === 1;
   const crest = (u: number) => (1 - Math.cos(Math.PI * (u < peak ? u / peak : (1 - u) / (1 - peak)))) / 2;
 
   if (canopy) {
     const ribs = clampInt(input.RIBS, 20, 4, Math.min(64, (W + 8) / (T + 8)));
+    const rawSweepIn = Number.isFinite(input.SWEEPING_RIBS)
+      ? input.SWEEPING_RIBS!
+      : addon.design.supportStyle === 'sweeping_ribs' ? 1 : 0;
+    const sweeping = clampInt(rawSweepIn, 0, 0, 1) === 1;
+    const supportStyle: CanopySupportStyle = sweeping ? 'sweeping_ribs' : 'posts_rails';
     const support = clampInt(input.SUPPORT, 2, 0, 2);
-    const post = Math.min(T * 2, Math.floor(D * 0.23), Math.floor(W * 0.16));
-    const rise = Math.min(radius * 0.6, H * 0.18);
-    const railTop = mm(H - rise - wave - T);
-    const upright = mm(railTop - T);
-    const postCount = support === 2 ? 4 : 2;
     const heights = Array.from({ length: ribs }, (_, i) => crest(i / (ribs - 1)));
     const maxH = Math.max(...heights);
 
@@ -180,6 +216,87 @@ export function resolveStructureMetrics(
     const ribBows: number[] = [];
     let ribLenMm = 0;
     let ledLenMm = 0;
+
+    if (sweeping) {
+      const stemD = Math.min(Math.max(Math.round(T * 1.8), 110), Math.floor(D * 0.22));
+      const finT = Math.max(T, Math.min(120, Math.round(H * 0.036)));
+      const rise = Math.min(radius * 0.35, H * 0.12);
+      const soffitBase = mm(H - rise - wave - finT);
+      const rS = Math.min(
+        radius,
+        Math.max(50, Math.floor((D - stemD) * 0.55)),
+        Math.max(50, Math.floor((soffitBase - platformHeightMm) * 0.45)),
+      );
+      const zShoulder = mm(soffitBase - rS);
+      const upright = mm(soffitBase - platformHeightMm);
+      const span = D - stemD - rS;
+
+      for (let i = 0; i < ribs; i++) {
+        const normal = mm(H - soffitBase - finT - wave * (1 - heights[i]! / maxH));
+        const min = Math.ceil(10 - normal);
+        const limit = Math.floor(mm(H - soffitBase - finT - normal));
+        const val = Math.max(min, Math.min(limit, Number.isFinite(input['rib' + (i + 1)]) ? Math.round(input['rib' + (i + 1)]!) : 0));
+        const bow = mm(normal + val);
+        ribOffsets.push(val);
+        ribBows.push(bow);
+        const shoulderArc = sample(10, (u): Point2 => {
+          const theta = (Math.PI / 2) * u;
+          return [mm(-stemD - rS + rS * Math.cos(theta)), mm(zShoulder + rS * Math.sin(theta))];
+        });
+        const archInner = sample(10, (u): Point2 => [
+          mm(-stemD - rS - span * u),
+          mm(soffitBase + bow * Math.sin(Math.PI * u) ** 2),
+        ]);
+        ribLenMm += polylineLengthMm([[-stemD, platformHeightMm], ...shoulderArc, ...archInner.slice(1)]);
+        if (led) {
+          const run = archInner.slice(1, -1).map(([y, z]): Point2 => [mm(y), mm(z - 3.5)]);
+          ledLenMm += polylineLengthMm(run);
+        }
+      }
+
+      const ribLedM = led ? r2(ledLenMm / 1000) : 0;
+      const totalLedLinearM = r2(((led ? ledLenMm : 0) + platformLedMm) / 1000);
+      return {
+        kind: 'canopy',
+        W,
+        D,
+        H,
+        T,
+        wave,
+        peak,
+        radius,
+        led,
+        supportStyle,
+        platformHeightMm,
+        platformLed,
+        platformAreaM2,
+        platformLedLinearM,
+        ribs,
+        support,
+        post: stemD,
+        stemD,
+        finT,
+        sweepRadius: rS,
+        rise,
+        railTop: soffitBase,
+        upright,
+        ribSpacingMm: Math.round((W - T) / Math.max(1, ribs - 1)),
+        postCount: 0,
+        railCount: 0,
+        ribOffsets,
+        ribBows,
+        ribLinearM: r2(ribLenMm / 1000),
+        frameLinearM: 0,
+        ledLinearM: ribLedM,
+        totalLedLinearM,
+      };
+    }
+
+    const post = Math.min(T * 2, Math.floor(D * 0.23), Math.floor(W * 0.16));
+    const rise = Math.min(radius * 0.6, H * 0.18);
+    const railTop = mm(H - rise - wave - T);
+    const upright = mm(Math.max(200, railTop - T - platformHeightMm));
+    const postCount = support === 2 ? 4 : 2;
 
     for (let i = 0; i < ribs; i++) {
       const normal = mm(H - railTop - T - wave * (1 - heights[i]! / maxH));
@@ -202,6 +319,8 @@ export function resolveStructureMetrics(
     }
 
     const frameLenMm = 2 * W + postCount * upright;
+    const ribLedM = led ? r2(ledLenMm / 1000) : 0;
+    const totalLedLinearM = r2(((led ? ledLenMm : 0) + platformLedMm) / 1000);
     return {
       kind: 'canopy',
       W,
@@ -212,9 +331,17 @@ export function resolveStructureMetrics(
       peak,
       radius,
       led,
+      supportStyle,
+      platformHeightMm,
+      platformLed,
+      platformAreaM2,
+      platformLedLinearM,
       ribs,
       support,
       post,
+      stemD: post,
+      finT: T,
+      sweepRadius: radius,
       rise,
       railTop,
       upright,
@@ -225,7 +352,8 @@ export function resolveStructureMetrics(
       ribBows,
       ribLinearM: r2(ribLenMm / 1000),
       frameLinearM: r2(frameLenMm / 1000),
-      ledLinearM: led ? r2(ledLenMm / 1000) : 0,
+      ledLinearM: ribLedM,
+      totalLedLinearM,
     };
   }
 
@@ -269,8 +397,8 @@ export function resolveStructureMetrics(
   };
 
   const shellPart = manifest?.parts.find((p) => p.name === 'continuous_shell' || p.materialCode === 'SOLID_SURFACE_IVORY');
-  const outerProfileLenMm = 2 * shoulder + polylineLengthMm(roof(T));
-  const innerProfileLenMm = 2 * shoulder + polylineLengthMm(roof(0));
+  const outerProfileLenMm = 2 * Math.max(0, shoulder - platformHeightMm) + polylineLengthMm(roof(T));
+  const innerProfileLenMm = 2 * Math.max(0, shoulder - platformHeightMm) + polylineLengthMm(roof(0));
   const meanDepthMm = planAreaMm2 / Math.max(1, W);
   const analyticalSurfM2 = ((outerProfileLenMm + innerProfileLenMm) * meanDepthMm - 2 * oculusAreaMm2) / 1e6;
   const surfaceAreaM2 = r2(
@@ -286,7 +414,7 @@ export function resolveStructureMetrics(
   const ringMm = ringLed ? oculusRingLengthMm(oculusDiameterMm, roofSoffit) : 0;
   const coveLedLinearM = r2(coveMm / 1000);
   const oculusRingLedLinearM = r2(ringMm / 1000);
-  const totalLedLinearM = r2((coveMm + ringMm) / 1000);
+  const totalLedLinearM = r2((coveMm + ringMm + platformLedMm) / 1000);
 
   return {
     kind: 'shell',
@@ -298,13 +426,17 @@ export function resolveStructureMetrics(
     peak,
     radius,
     led,
+    platformHeightMm,
+    platformLed,
+    platformAreaM2,
+    platformLedLinearM,
     a,
     shoulder,
     taper,
     oculusDiameterMm,
     oculusCenterY,
     ringLed,
-    troughHeadroomMm: Math.round(H - wave - T),
+    troughHeadroomMm: Math.round(H - wave - T - platformHeightMm),
     footprintAreaM2,
     surfaceAreaM2,
     coveLedLinearM,
@@ -332,22 +464,113 @@ export function buildStructureAddonProjectedViews(
   const tagFor = (match: RegExp, fallback: string) =>
     manifest?.parts.find((p) => match.test(p.name) || match.test(p.role))?.partTag ?? fallback;
 
+  // Integrated raised booth platform / plinth (Z = 0 .. +platformHeightMm)
+  if (m.platformHeightMm > 0) {
+    const platTag = tagFor(/platform_deck/i, 'PL1');
+    const inset = m.platformLed ? Math.min(36, Math.floor(m.W * 0.08), Math.floor(m.D * 0.12)) : 0;
+    const deckT = m.platformLed ? Math.min(36, Math.max(20, Math.round(m.platformHeightMm * 0.4))) : m.platformHeightMm;
+    const plinthH = m.platformHeightMm - deckT;
+    plan.push(...rectEdges(0, 0, m.W, m.D, platTag));
+    front.push(...rectEdges(0, plinthH, m.W, deckT, platTag));
+    side.push(...rectEdges(0, plinthH, m.D, deckT, platTag));
+    if (plinthH > 0 && inset > 0) {
+      front.push(...rectEdges(inset, 0, m.W - 2 * inset, plinthH, platTag));
+      side.push(...rectEdges(0, 0, m.D - inset, plinthH, platTag));
+    }
+    sectionLoops.push({
+      points: [
+        { x: 0, y: 0 },
+        { x: m.D, y: 0 },
+        { x: m.D, y: m.platformHeightMm },
+        { x: 0, y: m.platformHeightMm },
+      ],
+      partTag: platTag,
+      materialCode: 'BOOTH_PLATFORM_DECK',
+      hatchPattern: 'ANSI31',
+    });
+    anchors.push({ partTag: platTag, label: 'platform_deck', front: { x: m.W * 0.15, y: m.platformHeightMm * 0.5 } });
+  }
+
   if (m.kind === 'canopy') {
     const railTag = tagFor(/^rail/i, 'P01');
     const postTag = tagFor(/post/i, 'P02');
     const ribTag = tagFor(/^rib/i, 'P03');
-    const ledTag = tagFor(/led/i, 'P04');
+    const ledTag = tagFor(/^led/i, 'P04');
+    const midIdx = Math.floor(m.ribs / 2);
 
+    if (m.supportStyle === 'sweeping_ribs') {
+      const zShoulder = mm(m.railTop - m.sweepRadius);
+      const span = m.D - m.stemD - m.sweepRadius;
+      let midRibLoop: { x: number; y: number }[] | undefined;
+
+      for (let i = 0; i < m.ribs; i++) {
+        const x = mm((i * (m.W - m.T)) / (m.ribs - 1));
+        const bow = m.ribBows[i]!;
+        front.push(...rectEdges(x, m.platformHeightMm, m.T, m.railTop + bow + m.finT - m.platformHeightMm, ribTag));
+        plan.push(...rectEdges(x, 0, m.T, m.D, ribTag));
+        if (i === 0 || i === midIdx || i === m.ribs - 1) {
+          const shoulderArc = sample(10, (u): Point2 => {
+            const theta = (Math.PI / 2) * u;
+            return [mm(m.stemD + m.sweepRadius - m.sweepRadius * Math.cos(theta)), mm(zShoulder + m.sweepRadius * Math.sin(theta))];
+          });
+          const archInner = sample(10, (u): Point2 => [
+            mm(m.stemD + m.sweepRadius + span * u),
+            mm(m.railTop + bow * Math.sin(Math.PI * u) ** 2),
+          ]);
+          const archOuter = archInner
+            .slice()
+            .reverse()
+            .map(([y, z]): Point2 => [y, mm(z + m.finT)]);
+          const profile: Path2 = [
+            [m.stemD, m.platformHeightMm],
+            ...shoulderArc,
+            ...archInner.slice(1),
+            ...archOuter,
+            [0, mm(m.railTop + m.finT)],
+            [0, m.platformHeightMm],
+          ];
+          side.push(...closedPolyEdges(profile, ribTag, i !== midIdx));
+          if (i === midIdx) {
+            midRibLoop = profile.map(([px, pz]) => ({ x: px, y: pz }));
+            if (m.led) {
+              const run = archInner.slice(1, -1);
+              const strip: Path2 = [...run.map(([y, z]): Point2 => [y, mm(z - 7)]), ...run.slice().reverse()];
+              side.push(...closedPolyEdges(strip, ledTag));
+            }
+          }
+        }
+      }
+      if (midRibLoop) {
+        sectionLoops.push({
+          points: midRibLoop,
+          partTag: ribTag,
+          materialCode: 'GLULAM_OAK',
+          hatchPattern: 'ANSI31',
+        });
+      }
+      anchors.push({
+        partTag: ribTag,
+        label: 'rib',
+        front: { x: m.W * 0.5, y: m.railTop + (m.ribBows[midIdx] ?? m.finT) * 0.5 },
+        plan: { x: m.W * 0.5, y: m.D * 0.5 },
+      });
+      if (m.led) {
+        anchors.push({ partTag: ledTag, label: 'led', front: { x: m.W * 0.72, y: m.railTop } });
+      }
+      return { plan, front, side, sectionLoops, anchors };
+    }
+
+    const railBottom = mm(m.railTop - m.T);
     // Rails & posts
     for (const yProj of [0, m.D - m.post]) {
       const planY = m.D - yProj - m.post;
       plan.push(...rectEdges(0, planY, m.W, m.post, railTag));
-      front.push(...rectEdges(0, m.upright, m.W, m.T, railTag));
-      side.push(...rectEdges(yProj, m.upright, m.post, m.T, railTag));
+      front.push(...rectEdges(0, railBottom, m.W, m.T, railTag));
+      side.push(...rectEdges(yProj, railBottom, m.post, m.T, railTag));
       sectionLoops.push({
         points: [
-          { x: yProj, y: m.upright },
-          { x: yProj + m.post, y: m.upright },
+          { x: yProj, y: railBottom },
+          { x: yProj + m.post, y: railBottom },
           { x: yProj + m.post, y: m.railTop },
           { x: yProj, y: m.railTop },
         ],
@@ -357,21 +580,20 @@ export function buildStructureAddonProjectedViews(
       });
       if (m.support !== 1) {
         plan.push(...rectEdges(0, planY, m.post, m.post, postTag));
-        front.push(...rectEdges(0, 0, m.post, m.upright, postTag));
-        side.push(...rectEdges(yProj, 0, m.post, m.upright, postTag));
+        front.push(...rectEdges(0, m.platformHeightMm, m.post, m.upright, postTag));
+        side.push(...rectEdges(yProj, m.platformHeightMm, m.post, m.upright, postTag));
       }
       if (m.support !== 0) {
         plan.push(...rectEdges(m.W - m.post, planY, m.post, m.post, postTag));
-        front.push(...rectEdges(m.W - m.post, 0, m.post, m.upright, postTag));
+        front.push(...rectEdges(m.W - m.post, m.platformHeightMm, m.post, m.upright, postTag));
         if (m.support === 1) {
-          side.push(...rectEdges(yProj, 0, m.post, m.upright, postTag));
+          side.push(...rectEdges(yProj, m.platformHeightMm, m.post, m.upright, postTag));
         }
       }
     }
 
     // Ribs (front rectangles, plan slats, and curved side profiles for min/mid/max ribs)
     let midRibLoop: { x: number; y: number }[] | undefined;
-    const midIdx = Math.floor(m.ribs / 2);
     for (let i = 0; i < m.ribs; i++) {
       const x = mm((i * (m.W - m.T)) / (m.ribs - 1));
       const bow = m.ribBows[i]!;
@@ -405,8 +627,8 @@ export function buildStructureAddonProjectedViews(
     }
 
     anchors.push(
-      { partTag: railTag, label: 'rail', front: { x: m.W * 0.25, y: m.upright + m.T * 0.5 }, side: { x: m.post * 0.5, y: m.upright + m.T * 0.5 } },
-      { partTag: postTag, label: 'post', front: { x: m.support !== 1 ? m.post * 0.5 : m.W - m.post * 0.5, y: m.upright * 0.5 } },
+      { partTag: railTag, label: 'rail', front: { x: m.W * 0.25, y: railBottom + m.T * 0.5 }, side: { x: m.post * 0.5, y: railBottom + m.T * 0.5 } },
+      { partTag: postTag, label: 'post', front: { x: m.support !== 1 ? m.post * 0.5 : m.W - m.post * 0.5, y: m.platformHeightMm + m.upright * 0.5 } },
       { partTag: ribTag, label: 'rib', front: { x: m.W * 0.5, y: m.railTop + (m.ribBows[midIdx] ?? m.T) * 0.65 }, plan: { x: m.W * 0.5, y: m.D * 0.5 } },
     );
     if (m.led) {
@@ -439,7 +661,14 @@ export function buildStructureAddonProjectedViews(
     return [...arc(-1), ...middle.slice(1), ...end.slice(1), ...arc(1).slice(1)];
   };
 
-  const frontOutline: Path2 = [[0, 0], [m.T, 0], ...roof(0), [m.W - m.T, 0], [m.W, 0], ...roof(m.T).reverse()];
+  const frontOutline: Path2 = [
+    [0, m.platformHeightMm],
+    [m.T, m.platformHeightMm],
+    ...roof(0),
+    [m.W - m.T, m.platformHeightMm],
+    [m.W, m.platformHeightMm],
+    ...roof(m.T).reverse(),
+  ];
   front.push(...closedPolyEdges(frontOutline, shellTag));
 
   const depthAt = (u: number) => m.D - m.taper * (1 - crest(u));
@@ -469,7 +698,7 @@ export function buildStructureAddonProjectedViews(
     }
   }
 
-  side.push(...rectEdges(0, 0, m.D, m.H, shellTag));
+  side.push(...rectEdges(0, m.platformHeightMm, m.D, m.H - m.platformHeightMm, shellTag));
   side.push({ ax: 0, ay: m.H - m.T, bx: m.D, by: m.H - m.T, hidden: true, partTag: shellTag });
   sectionLoops.push({
     points: [
@@ -507,14 +736,34 @@ export function buildStructureAddonSpecLines(
   const mountStr = `MOUNT: ${face.toUpperCase()} (X:${Math.round(dx)} Y:${Math.round(dy)} Z:${Math.round(dz)} mm)`;
 
   if (m.kind === 'canopy') {
+    const platStr = m.platformHeightMm > 0
+      ? `PLATFORM: +${m.platformHeightMm}mm PLINTH (${m.platformAreaM2.toFixed(2)}m2${m.platformLed ? `, +${m.platformLedLinearM.toFixed(2)}lm TOE-KICK LED` : ''})`
+      : '';
+    if (m.supportStyle === 'sweeping_ribs') {
+      const crownMm = Math.round(m.H - m.railTop);
+      const lines = [
+        `CANOPY SPEC: ${m.W}x${m.H}x${m.D} mm | STYLE: CONTINUOUS SWEEPING RIBS | ${mountStr}`,
+        `RIBS: ${m.ribs} PCS GLULAM OAK (${m.T}mm THK, ${m.ribSpacingMm}mm O.C., STEM ${m.stemD}mm D, R${m.sweepRadius}mm) | CLEAR HEADROOM: ${Math.round(m.upright)}mm`,
+        `LED: ${m.totalLedLinearM > 0 ? `${m.totalLedLinearM.toFixed(2)} lm (2700K)` : 'NONE'}${platStr ? ` | ${platStr}` : ''}`,
+        `HEIGHT STACK: ${m.platformHeightMm > 0 ? `${m.platformHeightMm}mm PLAT + ` : ''}${Math.round(m.upright)}mm CLR + ${crownMm}mm SWEEP CROWN = ${m.H}mm`,
+      ];
+      if (m.upright < 2100) {
+        lines.push(`WARNING: CLEAR HEADROOM ${Math.round(m.upright)}mm IS BELOW 2100mm MINIMUM`);
+      }
+      if (manifest?.booleanApproximate) {
+        lines.push('ADVISORY: APPROXIMATE BOOLEAN FALLBACK REPORTED BY CAD WORKER');
+      }
+      return lines;
+    }
     const supLabel = m.support === 2 ? 'BOTH SIDES (4 POSTS)' : m.support === 0 ? 'LEFT ONLY (2 POSTS)' : 'RIGHT ONLY (2 POSTS)';
     const ribCrownMm = Math.round(m.H - m.railTop);
     const lines = [
       `CANOPY SPEC: ${m.W}x${m.H}x${m.D} mm | ${mountStr}`,
       `RIBS: ${m.ribs} PCS GLULAM OAK (${m.T}mm THK, ${m.ribSpacingMm}mm O.C.) | CLEAR HEADROOM: ${Math.round(m.upright)}mm`,
-      `FRAME: 2 RAILS (${m.W}mm L x ${m.post}mm D x ${m.T}mm H) + ${supLabel} (${m.post}x${m.post}mm) | LED: ${m.led ? `${m.ledLinearM.toFixed(2)} lm (2700K)` : 'NONE'}`,
-      `HEIGHT STACK: ${Math.round(m.upright)}mm CLR + ${m.T}mm RAIL H + ${ribCrownMm}mm RIB CROWN = ${m.H}mm`,
+      `FRAME: 2 RAILS (${m.W}mm L x ${m.post}mm D x ${m.T}mm H) + ${supLabel} (${m.post}x${m.post}mm) | LED: ${m.totalLedLinearM > 0 ? `${m.totalLedLinearM.toFixed(2)} lm (2700K)` : 'NONE'}`,
+      `HEIGHT STACK: ${m.platformHeightMm > 0 ? `${m.platformHeightMm}mm PLAT + ` : ''}${Math.round(m.upright)}mm CLR + ${m.T}mm RAIL H + ${ribCrownMm}mm RIB CROWN = ${m.H}mm`,
     ];
+    if (platStr) lines.push(platStr);
     if (m.upright < 2100) {
       lines.push(`WARNING: CLEAR HEADROOM ${Math.round(m.upright)}mm IS BELOW 2100mm MINIMUM`);
     }
@@ -527,8 +776,13 @@ export function buildStructureAddonSpecLines(
   const lines = [
     `SHELL SPEC: ${m.W}x${m.H}x${m.D} mm | ${mountStr}`,
     `PROFILE: ${m.T}mm SOLID SURFACE | WAVE: ${m.wave}mm | SHOULDER R${m.radius}mm | TROUGH CLR: ${m.troughHeadroomMm}mm`,
-    `AREA: ${m.footprintAreaM2.toFixed(2)}m2 PLAN / ${m.surfaceAreaM2.toFixed(2)}m2 SURF | OCULUS: ${m.oculusDiameterMm > 0 ? `DIA ${m.oculusDiameterMm}mm${m.ringLed ? ' + RING LED' : ''}` : 'NONE'} | LED: ${m.led ? `${m.totalLedLinearM.toFixed(2)} lm` : 'NONE'}`,
+    `AREA: ${m.footprintAreaM2.toFixed(2)}m2 PLAN / ${m.surfaceAreaM2.toFixed(2)}m2 SURF | OCULUS: ${m.oculusDiameterMm > 0 ? `DIA ${m.oculusDiameterMm}mm${m.ringLed ? ' + RING LED' : ''}` : 'NONE'} | LED: ${m.totalLedLinearM > 0 ? `${m.totalLedLinearM.toFixed(2)} lm` : 'NONE'}`,
   ];
+  if (m.platformHeightMm > 0) {
+    lines.push(
+      `PLATFORM: +${m.platformHeightMm}mm PLINTH (${m.platformAreaM2.toFixed(2)}m2${m.platformLed ? `, +${m.platformLedLinearM.toFixed(2)}lm TOE-KICK LED` : ''})`,
+    );
+  }
   if (manifest?.booleanApproximate) {
     lines.push('ADVISORY: APPROXIMATE BOOLEAN FALLBACK REPORTED BY CAD WORKER');
   }
@@ -585,6 +839,10 @@ export function buildStructureAddonBoqRows(
 
     if (m.kind === 'canopy') {
       const rate = Math.max(850, Math.round((m.ribLinearM * 42 + m.frameLinearM * 55) / 5) * 5);
+      const structureDesc =
+        m.supportStyle === 'sweeping_ribs'
+          ? `${m.ribs} continuous sweeping Glulam White Oak ribs (${m.T} mm thick, ${m.ribSpacingMm} mm o.c., ${m.stemD} mm stem depth, ${m.ribLinearM.toFixed(1)} lm)`
+          : `${m.ribs} curved Glulam White Oak ribs (${m.T} mm thick, ${m.ribSpacingMm} mm o.c., ${m.ribLinearM.toFixed(1)} lm), 2 rails (${m.W} mm L × ${m.post} mm D × ${m.T} mm H) & ${m.postCount} posts (${m.post}×${m.post}×${Math.round(m.upright)} mm, ${m.frameLinearM.toFixed(1)} lm)`;
       rows.push({
         id: `std_FAB-CNP_${nodeId}`,
         nodeId,
@@ -594,12 +852,15 @@ export function buildStructureAddonBoqRows(
         category: 'Architectural Timber Canopy',
         brand: 'Custom Fabrication',
         model: nodeName,
-        description: `${nodeName} (${m.W}×${m.D}×${m.H} mm): ${m.ribs} curved Glulam White Oak ribs (${m.T} mm thick, ${m.ribSpacingMm} mm o.c., ${m.ribLinearM.toFixed(1)} lm), 2 rails (${m.W} mm L × ${m.post} mm D × ${m.T} mm H) & ${m.postCount} posts (${m.post}×${m.post}×${Math.round(m.upright)} mm, ${m.frameLinearM.toFixed(1)} lm), ${addon.mount.face}-mounted${m.upright < 2100 ? ` [LOW HEADROOM: ${Math.round(m.upright)} mm < 2100 mm]` : ''}.`,
+        description: `${nodeName} (${m.W}×${m.D}×${m.H} mm): ${structureDesc}, ${addon.mount.face}-mounted${m.upright < 2100 ? ` [LOW HEADROOM: ${Math.round(m.upright)} mm < 2100 mm]` : ''}.`,
         qty: 1,
         unit: 'Nos',
         rate,
         amount: rate,
-        basis: `${m.ribs} ribs (${m.ribLinearM.toFixed(1)} lm) + ${m.railCount} rails & ${m.postCount} posts (${m.frameLinearM.toFixed(1)} lm), clear headroom ${Math.round(m.upright)} mm`,
+        basis:
+          m.supportStyle === 'sweeping_ribs'
+            ? `${m.ribs} continuous sweeping ribs (${m.ribLinearM.toFixed(1)} lm), clear headroom ${Math.round(m.upright)} mm`
+            : `${m.ribs} ribs (${m.ribLinearM.toFixed(1)} lm) + ${m.railCount} rails & ${m.postCount} posts (${m.frameLinearM.toFixed(1)} lm), clear headroom ${Math.round(m.upright)} mm`,
         dimensionsMm: dimsStr,
         leadTimeDays: 24,
         finishes: [
@@ -610,8 +871,40 @@ export function buildStructureAddonBoqRows(
         metrics: m,
       });
 
-      if (m.led && m.ledLinearM > 0) {
+      if (m.platformHeightMm > 0) {
+        const platRate = 115;
+        rows.push({
+          id: `std_FAB-PLT_${nodeId}`,
+          nodeId,
+          hostId: addon.hostId,
+          code: 'FAB-PLT',
+          division: 'joinery',
+          category: 'Raised Exhibition Booth Platform',
+          brand: 'Custom Fabrication',
+          model: `${nodeName} — +${m.platformHeightMm} mm Raised Booth Platform`,
+          description: `Modular +${m.platformHeightMm} mm raised booth platform (${m.W}×${m.D} mm, ${m.platformAreaM2.toFixed(2)} m²) with structural sub-frame${m.platformLed ? ' and recessed perimeter toe-kick LED reveal' : ''}.`,
+          qty: m.platformAreaM2,
+          unit: 'Sqm',
+          rate: platRate,
+          amount: r2(m.platformAreaM2 * platRate),
+          basis: `${m.W}×${m.D} mm raised deck (+${m.platformHeightMm} mm) = ${m.platformAreaM2.toFixed(2)} m²`,
+          dimensionsMm: `${m.W}x${m.D}x${m.platformHeightMm}mm`,
+          leadTimeDays: 18,
+          finishes: [
+            { role: 'Platform Deck', code: 'BOOTH_PLATFORM_DECK', name: 'Raised Modular Booth Platform Deck', hex: '#D1C0A8' },
+            ...(m.platformLed ? [{ role: 'Toe-Kick Plinth', code: 'BOOTH_PLINTH_RECESS', name: 'Recessed Matte Booth Plinth Base', hex: '#33363B' }] : []),
+          ],
+          tagKeys: [`node:${nodeId}`],
+          metrics: m,
+        });
+      }
+
+      if (m.totalLedLinearM > 0) {
         const ledRate = 38;
+        const partsNote = [
+          m.led && m.ledLinearM > 0 ? `${m.ribs} curved canopy rib runs (${m.ledLinearM.toFixed(2)} lm)` : '',
+          m.platformLed && m.platformLedLinearM > 0 ? `recessed platform toe-kick perimeter (${m.platformLedLinearM.toFixed(2)} lm)` : '',
+        ].filter(Boolean).join(' + ');
         rows.push({
           id: `std_FAB-LED_${nodeId}`,
           nodeId,
@@ -621,12 +914,12 @@ export function buildStructureAddonBoqRows(
           category: 'Integrated Architectural Lighting',
           brand: 'Custom Fabrication',
           model: `${nodeName} — Recessed Warm LED Strip`,
-          description: `2700K warm recessed linear LED strip with opal diffuser & driver integrated along ${m.ribs} curved canopy ribs (${m.ledLinearM.toFixed(2)} lm total).`,
-          qty: m.ledLinearM,
+          description: `2700K warm recessed linear LED strip with opal diffuser & driver: ${partsNote} (${m.totalLedLinearM.toFixed(2)} lm total).`,
+          qty: m.totalLedLinearM,
           unit: 'Lm',
           rate: ledRate,
-          amount: r2(m.ledLinearM * ledRate),
-          basis: `${m.ribs} curved rib LED runs totalling ${m.ledLinearM.toFixed(2)} lm`,
+          amount: r2(m.totalLedLinearM * ledRate),
+          basis: `${partsNote} totalling ${m.totalLedLinearM.toFixed(2)} lm`,
           dimensionsMm: `12x7mm profile`,
           leadTimeDays: 14,
           finishes: [{ role: 'Lighting', code: 'LED_WARM_2700K', name: '2700K Warm Linear LED + Opal Diffuser', hex: '#FFE094' }],
@@ -688,11 +981,41 @@ export function buildStructureAddonBoqRows(
       });
     }
 
-    if (m.led && m.totalLedLinearM > 0) {
+    if (m.platformHeightMm > 0) {
+      const platRate = 125;
+      rows.push({
+        id: `std_FAB-PLT_${nodeId}`,
+        nodeId,
+        hostId: addon.hostId,
+        code: 'FAB-PLT',
+        division: 'joinery',
+        category: 'Raised Exhibition Booth Platform',
+        brand: 'Custom Fabrication',
+        model: `${nodeName} — +${m.platformHeightMm} mm Raised Booth Platform`,
+        description: `Modular +${m.platformHeightMm} mm raised booth platform (${m.W}×${m.D} mm, ${m.platformAreaM2.toFixed(2)} m²) matching shell finish${m.platformLed ? ' with recessed perimeter toe-kick LED reveal' : ''}.`,
+        qty: m.platformAreaM2,
+        unit: 'Sqm',
+        rate: platRate,
+        amount: r2(m.platformAreaM2 * platRate),
+        basis: `${m.W}×${m.D} mm raised deck (+${m.platformHeightMm} mm) = ${m.platformAreaM2.toFixed(2)} m²`,
+        dimensionsMm: `${m.W}x${m.D}x${m.platformHeightMm}mm`,
+        leadTimeDays: 18,
+        finishes: [
+          { role: 'Platform Deck', code: 'BOOTH_PLATFORM_DECK', name: 'Raised Modular Booth Platform Deck', hex: '#E8E3D6' },
+          ...(m.platformLed ? [{ role: 'Toe-Kick Plinth', code: 'BOOTH_PLINTH_RECESS', name: 'Recessed Matte Booth Plinth Base', hex: '#33363B' }] : []),
+        ],
+        tagKeys: [`node:${nodeId}`],
+        metrics: m,
+      });
+    }
+
+    if (m.totalLedLinearM > 0) {
       const ledRate = 42;
-      const ringNote = m.ringLed && m.oculusRingLedLinearM > 0
-        ? ` + Ø${m.oculusDiameterMm} mm luminous oculus ring (${m.oculusRingLedLinearM.toFixed(2)} lm)`
-        : '';
+      const partsNote = [
+        m.led && m.coveLedLinearM > 0 ? `interior shell arch cove (${m.coveLedLinearM.toFixed(2)} lm)` : '',
+        m.ringLed && m.oculusRingLedLinearM > 0 ? `Ø${m.oculusDiameterMm} mm luminous oculus ring (${m.oculusRingLedLinearM.toFixed(2)} lm)` : '',
+        m.platformLed && m.platformLedLinearM > 0 ? `recessed platform toe-kick perimeter (${m.platformLedLinearM.toFixed(2)} lm)` : '',
+      ].filter(Boolean).join(' + ');
       rows.push({
         id: `std_FAB-LED_${nodeId}`,
         nodeId,
@@ -701,13 +1024,13 @@ export function buildStructureAddonBoqRows(
         division: 'joinery',
         category: 'Integrated Architectural Lighting',
         brand: 'Custom Fabrication',
-        model: `${nodeName} — ${m.ringLed ? 'Interior Cove & Oculus Ring LED' : 'Interior Cove LED Strip'}`,
-        description: `2700K flexible warm architectural cove LED strip & recessed channel following interior shell arch contour (${m.coveLedLinearM.toFixed(2)} lm)${ringNote} — ${m.totalLedLinearM.toFixed(2)} lm total.`,
+        model: `${nodeName} — ${m.ringLed || m.platformLed ? 'Integrated Cove & Perimeter LED' : 'Interior Cove LED Strip'}`,
+        description: `2700K flexible warm architectural LED strip & recessed channels: ${partsNote} — ${m.totalLedLinearM.toFixed(2)} lm total.`,
         qty: m.totalLedLinearM,
         unit: 'Lm',
         rate: ledRate,
         amount: r2(m.totalLedLinearM * ledRate),
-        basis: `Curved interior arch cove run ${m.coveLedLinearM.toFixed(2)} lm${ringNote}`,
+        basis: `${partsNote} totalling ${m.totalLedLinearM.toFixed(2)} lm`,
         dimensionsMm: `16x14mm cove`,
         leadTimeDays: 14,
         finishes: [{ role: 'Cove Lighting', code: 'LED_WARM_2700K', name: '2700K Warm Flexible Cove LED', hex: '#FFE094' }],

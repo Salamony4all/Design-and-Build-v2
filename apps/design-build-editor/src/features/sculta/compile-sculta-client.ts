@@ -611,7 +611,14 @@ async function writeStructure(opts: StructureSave) {
   if (!host || nodeId === hostId || (itemId ? structureMetadata(existing)?.hostId !== hostId : !!existing))
     throw new Error('Select the original host and its structure again.');
   const mount = { ...opts.mount };
-  const design = { kind: opts.design.kind, params: structureCad(opts.design).params };
+  const resolvedCad = structureCad(opts.design);
+  const design: StructureDesign = {
+    kind: opts.design.kind,
+    params: resolvedCad.params,
+    ...(resolvedCad.supportStyle ? { supportStyle: resolvedCad.supportStyle } : {}),
+    ...(resolvedCad.platformHeightMm > 0 ? { platformHeightMm: resolvedCad.platformHeightMm } : {}),
+    ...(resolvedCad.platformLed ? { platformLed: true } : {}),
+  };
   const placement = previewStructureMount(nodes, hostId, design, mount, itemId);
   if (placement.errors.length) throw new Error(placement.errors[0]);
   const wall = host.type === 'wall';
@@ -660,7 +667,17 @@ async function writeStructure(opts: StructureSave) {
       subtype: design.kind,
       customModel: true,
       structureSegments: compiled.trimSegments,
-      structureAddon: { hostId, mount, design: { kind: design.kind, params: compiled.params } },
+      structureAddon: {
+        hostId,
+        mount,
+        design: {
+          kind: design.kind,
+          params: compiled.params,
+          ...(design.supportStyle ? { supportStyle: design.supportStyle } : {}),
+          ...(design.platformHeightMm ? { platformHeightMm: design.platformHeightMm } : {}),
+          ...(design.platformLed ? { platformLed: true } : {}),
+        },
+      },
       scultaAssembly: buildAssemblyMetadata(compiled, latestWall?.context ?? null),
     },
   };
