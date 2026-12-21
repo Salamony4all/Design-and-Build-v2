@@ -5383,6 +5383,19 @@ export default function Home() {
               editorMode.requestPro();
             }
           }}
+          onInstallBoothExtraction={async (extraction, fileName) => {
+            setDocked(true);
+            await installExtractionResult({
+              runId: `booth-${Date.now().toString(36)}`,
+              extractionMethod: 'ai',
+              result: extraction,
+              source: { name: fileName },
+            });
+          }}
+          onInvalidate={() => {
+            setSceneReadyTick((t) => t + 1);
+            viewerHandleRef.current?.invalidate();
+          }}
           orientation="horizontal"
         />
       )}

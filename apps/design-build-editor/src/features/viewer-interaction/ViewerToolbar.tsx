@@ -13,8 +13,10 @@ import { convertModel, families, modelTypes, suggestModel } from '../furniture/m
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import { selectNodes } from './selection-context';
+import type { ExtractionResult } from 'design-build-extraction-contracts';
 import { SCULTA_TEMPLATE_CATALOG } from '../sculta/sculta-templates';
 import { installScultaFloorAssembly, resizeReferenceImageFile } from '../sculta/compile-sculta-client';
+import { BoothJsonStudio } from '../sculta/BoothJsonStudio';
 import { authConfigured, currentUser, openSignIn } from '../auth/auth-session';
 import {
   fetchAvailableBrandNames,
@@ -74,6 +76,8 @@ interface Props {
   proEnabled?: boolean;
   mode?: 'standard' | 'pro';
   onToggleMode?: () => void;
+  onInstallBoothExtraction?: (extraction: ExtractionResult, fileName: string) => Promise<void>;
+  onInvalidate?: () => void;
   orientation?: 'vertical' | 'horizontal';
 }
 
@@ -108,6 +112,8 @@ export function ViewerToolbar({
   proEnabled,
   mode,
   onToggleMode,
+  onInstallBoothExtraction,
+  onInvalidate,
   orientation = 'vertical',
 }: Props) {
   const cameraMode = useViewer((s) => s.cameraMode);
@@ -124,7 +130,7 @@ export function ViewerToolbar({
   const { canUndo, canRedo } = useSceneHistoryState();
   const isPro = mode === 'pro';
   const [addOpen, setAddOpen] = useState(false);
-  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'sculta'>('workspace');
+  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'sculta' | 'booth-json'>('workspace');
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [addBusy, setAddBusy] = useState(false);
@@ -346,6 +352,13 @@ export function ViewerToolbar({
                     onClick={() => setAddTab('sculta')}
                   >
                     Sculta AI
+                  </button>
+                  <button
+                    type="button"
+                    className={`db-model-popover__tab ${addTab === 'booth-json' ? 'is-active' : ''}`}
+                    onClick={() => setAddTab('booth-json')}
+                  >
+                    Booth JSON
                   </button>
                 </div>
 
@@ -770,6 +783,15 @@ export function ViewerToolbar({
                       )}
                     </div>
                   </div>
+                ) : addTab === 'booth-json' ? (
+                  <BoothJsonStudio
+                    onInstallBoothExtraction={onInstallBoothExtraction}
+                    onInvalidate={onInvalidate}
+                    onBuilt={() => {
+                      onFitProject();
+                      setAddOpen(false);
+                    }}
+                  />
                 ) : (
                   <div>
                     <div style={{ fontSize: 10.5, fontWeight: 600, color: '#334155', marginBottom: 4 }}>

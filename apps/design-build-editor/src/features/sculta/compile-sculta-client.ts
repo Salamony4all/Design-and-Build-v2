@@ -78,6 +78,7 @@ export async function compileScultaViaApi(payload: {
   basRelief?: BasReliefDisplacementSpec | null;
   referenceImageDataUrl?: string;
   includeStep?: boolean;
+  includeSvg?: boolean;
   includePng?: boolean;
   boqRef?: string;
 }): Promise<ScultaCompiledAssemblyResult> {
@@ -284,6 +285,7 @@ export async function installScultaWallAddon(opts: {
   expectedWall?: string;
   isCurrent?: () => boolean;
   templateId?: ScultaTemplateId;
+  script?: string;
   prompt?: string;
   locationDescription?: string;
   referenceImageDataUrl?: string;
@@ -291,6 +293,7 @@ export async function installScultaWallAddon(opts: {
   forceDepthRelief?: boolean;
   side?: 'front' | 'back';
   params?: Record<string, number>;
+  includeSvg?: boolean;
   name?: string;
   onInvalidate?: () => void;
 }): Promise<{ nodeId: string; compiled: ScultaCompiledAssemblyResult } | null> {
@@ -337,15 +340,26 @@ export async function installScultaWallAddon(opts: {
           forceDepthRelief: opts.forceDepthRelief === true,
           includeStep: true,
         })
-      : await compileScultaViaApi({
-          assemblyId: nodeId,
-          name: opts.name,
-          templateId: opts.templateId ?? 'wall-fluted-slats',
-          params: opts.params,
-          hostWall: wallGeom.context,
-          includeStep: true,
-          includePng: true,
-        });
+      : opts.script
+        ? await compileScultaViaApi({
+            assemblyId: nodeId,
+            name: opts.name,
+            script: opts.script,
+            params: opts.params,
+            hostWall: wallGeom.context,
+            includeStep: true,
+            includeSvg: opts.includeSvg ?? true,
+          })
+        : await compileScultaViaApi({
+            assemblyId: nodeId,
+            name: opts.name,
+            templateId: opts.templateId ?? 'wall-fluted-slats',
+            params: opts.params,
+            hostWall: wallGeom.context,
+            includeStep: true,
+            includeSvg: opts.includeSvg,
+            includePng: true,
+          });
 
   if (opts.isCurrent && !opts.isCurrent()) return null;
   if (revision !== JSON.stringify(extractHostWallContext(opts.wallId, getScene().nodes, side))) {
@@ -402,11 +416,13 @@ export async function installScultaWallAddon(opts: {
  */
 export async function installScultaFloorAssembly(opts: {
   templateId?: ScultaTemplateId;
+  script?: string;
   prompt?: string;
   locationDescription?: string;
   referenceImageDataUrl?: string;
   referenceImageTitle?: string;
   params?: Record<string, number>;
+  includeSvg?: boolean;
   name?: string;
   position?: [number, number, number];
   rotationY?: number;
@@ -438,14 +454,24 @@ export async function installScultaFloorAssembly(opts: {
           applyReferenceSkin: false,
           includeStep: true,
         })
-      : await compileScultaViaApi({
-          assemblyId: nodeId,
-          name: opts.name,
-          templateId: opts.templateId ?? 'exhibition-booth',
-          params: opts.params,
-          includeStep: true,
-          includePng: true,
-        });
+      : opts.script
+        ? await compileScultaViaApi({
+            assemblyId: nodeId,
+            name: opts.name,
+            script: opts.script,
+            params: opts.params,
+            includeStep: true,
+            includeSvg: opts.includeSvg ?? true,
+          })
+        : await compileScultaViaApi({
+            assemblyId: nodeId,
+            name: opts.name,
+            templateId: opts.templateId ?? 'exhibition-booth',
+            params: opts.params,
+            includeStep: true,
+            includeSvg: opts.includeSvg,
+            includePng: true,
+          });
 
   const glbBytes = base64ToUint8(compiled.glbBase64);
   const src = registerManagedGlbBlob(glbBytes);
