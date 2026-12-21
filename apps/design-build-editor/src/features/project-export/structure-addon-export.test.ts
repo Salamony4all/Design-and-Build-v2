@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import ExcelJS from 'exceljs';
 import {
   buildShopDrawingDocument,
   buildStructureAddonProjectedViews,
   writeShopDrawingsDxf,
+  type FabricationAssemblyManifest,
   type StructureAddonMetadata,
 } from 'design-build-export-services';
 import {
@@ -265,5 +267,136 @@ describe('End-to-end Structure Add-on PDF, DXF, Cutting List Excel & BOQ export'
     expect(xlsxBuf.byteLength).toBeGreaterThan(5000);
     expect(xlsxBuf[0]).toBe(0x50); // 'P'
     expect(xlsxBuf[1]).toBe(0x4b); // 'K' (ZIP / XLSX magic)
+
+    // Verify Excel workbook contents: 1-based bar numbering (#1:), Stock Alloc vs Net Cut,
+    // OVERSIZE / SPLICE REQUIRED handling with N/A waste, and Tab 3 unnested parts + Tab 1 warnings
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsxBuf as unknown as ArrayBuffer);
+    const execSheet = wb.getWorksheet('Executive Summary')!;
+    const nestSheet = wb.getWorksheet('Sheet Nesting Plan')!;
+    const linSheet = wb.getWorksheet('Linear Stock Plan')!;
+    expect(execSheet).toBeDefined();
+    expect(nestSheet).toBeDefined();
+    expect(linSheet).toBeDefined();
+
+    // Check Linear Stock Plan: Stock Alloc vs Net Cut, OVERSIZE / SPLICE REQUIRED, N/A waste
+    const linTexts: string[] = [];
+    linSheet.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (cell.value !== null && cell.value !== undefined) linTexts.push(String(cell.value));
+      });
+    });
+    const combinedLin = linTexts.join('\n');
+    expect(combinedLin).toContain('Stock Alloc (lm)');
+    expect(combinedLin).toContain('Net Cut (lm)');
+    expect(combinedLin).toContain('OVERSIZE / SPLICE REQUIRED');
+    expect(combinedLin).toContain('N/A'); // 3600 mm rails exceed 3000 mm stock -> 0 bars -> wastePct null -> N/A
+    expect(combinedLin).not.toContain('Bar #0:');
+
+    // Verify honest REVIEW REQUIRED badge in both Excel Executive Summary and PDF when warnings exist
+    const execTexts: string[] = [];
+    execSheet.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (cell.value !== null && cell.value !== undefined) execTexts.push(String(cell.value));
+      });
+    });
+    expect(execTexts.join('\n')).toContain('REVIEW REQUIRED');
+    expect(pdfLatin).toContain('REVIEW REQ');
+  });
+
+  it('numbers linear stock bars starting at #1: and emits Tab 3 unnested summary for oversize/3mm sheet parts', async () => {
+    const { withAddons } = buildFullExportTestScene();
+    const canopyMeta = withAddons.item_canopy!.metadata as Record<string, unknown>;
+    const manifest = (canopyMeta.scultaAssembly as { manifest: FabricationAssemblyManifest }).manifest;
+    // Add 2400 mm posts (fits 3000 mm stock -> Bar #1:) alongside 3600 mm oversize rails
+    manifest.parts.push({
+      partTag: 'P03',
+      name: 'left_post_0',
+      group: 'canopy/post',
+      role: 'linear',
+      materialCode: 'GLULAM_OAK',
+      materialName: 'Glulam White Oak Structural Timber',
+      qty: 2,
+      finishedMm: [2400, 96, 96],
+      cutMm: [2400, 96, 96],
+      edgeBanding: {},
+      grainLock: true,
+      volumeMm3: 22118400,
+      surfaceAreaMm2: 940032,
+      bboxMinMm: [-1800, -1600, 0],
+      bboxMaxMm: [1800, 0, 2400],
+      cncOps: [],
+      isCurved: false,
+      watertight: true,
+    });
+    // Add an oversize 1294 mm plaster disc + 3 mm ALU_BRONZE_PVD appliqué to verify Tab 3 unnested table
+    manifest.parts.push(
+      {
+        partTag: 'P04',
+        name: 'medallion_disk',
+        group: 'wall/medallion',
+        role: 'carcass',
+        materialCode: 'PLASTER_MEDALLION',
+        materialName: 'Plaster Medallion',
+        qty: 1,
+        finishedMm: [1294, 1294, 22],
+        cutMm: [1294, 1294, 22],
+        edgeBanding: {},
+        grainLock: false,
+        volumeMm3: 28900000,
+        surfaceAreaMm2: 2700000,
+        bboxMinMm: [-647, -22, 953],
+        bboxMaxMm: [647, 0, 2247],
+        cncOps: [],
+        isCurved: false,
+        watertight: true,
+      },
+      {
+        partTag: 'P05',
+        name: 'leaf_0',
+        group: 'wall/leaf',
+        role: 'decor',
+        materialCode: 'ALU_BRONZE_PVD',
+        materialName: 'Bronze PVD Aluminum',
+        qty: 3,
+        finishedMm: [90, 70, 3],
+        cutMm: [90, 70, 3],
+        edgeBanding: {},
+        grainLock: false,
+        volumeMm3: 18900,
+        surfaceAreaMm2: 12600,
+        bboxMinMm: [0, -25, 1000],
+        bboxMaxMm: [90, -22, 1070],
+        cncOps: [],
+        isCurved: true,
+        watertight: true,
+      },
+    );
+
+    const doc = buildShopDrawingDocument(withAddons, { projectMeta: { projectName: 'Excel Stock & Unnested Check' } });
+    const xlsxBuf = await makeCuttingListExcelBuffer(doc.cuttingList!, doc.meta);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsxBuf as unknown as ArrayBuffer);
+    const nestSheet = wb.getWorksheet('Sheet Nesting Plan')!;
+    const linSheet = wb.getWorksheet('Linear Stock Plan')!;
+    const nestTexts: string[] = [];
+    nestSheet.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (cell.value !== null && cell.value !== undefined) nestTexts.push(String(cell.value));
+      });
+    });
+    const linTexts: string[] = [];
+    linSheet.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (cell.value !== null && cell.value !== undefined) linTexts.push(String(cell.value));
+      });
+    });
+    const combinedNest = nestTexts.join('\n');
+    const combinedLin = linTexts.join('\n');
+    expect(combinedLin).toContain('#1: [2400]');
+    expect(combinedLin).toContain('OVERSIZE / SPLICE REQUIRED');
+    expect(combinedNest).toContain('UNNESTED / OVERSIZE / PROFILE PARTS');
+    expect(combinedNest).toContain('medallion_disk');
+    expect(combinedNest).toContain('ALU_BRONZE_PVD');
   });
 });

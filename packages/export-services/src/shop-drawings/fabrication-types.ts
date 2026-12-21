@@ -70,6 +70,8 @@ export interface FabricationPartSpec {
   finishedMm: [number, number, number];
   /** Net saw-cut dimensions [Length, Width, Thickness] in mm after edge-banding deductions. */
   cutMm: [number, number, number];
+  /** Modeled centerline of one strip, before quantity and schedule rounding. */
+  linearLengthMm?: number;
   edgeBanding: FabricationEdgeBanding;
   /** When true, 2D sheet nesting locks rotation to preserve wood/veneer grain direction. */
   grainLock: boolean;
@@ -176,7 +178,7 @@ export interface FabricationAssemblyManifest {
   lintFindings?: ScultaLintFinding[];
   /** True when a Sculta boolean fell back to approximate mesh evaluation. */
   booleanApproximate?: boolean;
-  /** True when compiled by Sculta with WT=ok, NM=0 and 0 unpermitted clashes. */
+  /** Watertight, clash-free and no outstanding workshop review warnings. */
   verified: boolean;
   /** Origin tier: 'sculta' (exact B-Rep), 'parametric-ts' (built-in exact boxes), 'schematic' (Tier-2 estimate). */
   sourceEngine: 'sculta-worker' | 'sculta-cli' | 'parametric-ts' | 'schematic';
@@ -282,6 +284,19 @@ export interface SheetPlacement {
   rotated: boolean;
 }
 
+/** A required cut with no allocation in the rectangular stock plan. */
+export interface UnnestedSheetPart {
+  assemblyId: string;
+  partTag: string;
+  partName: string;
+  materialCode: string;
+  thicknessMm: number;
+  lengthMm: number;
+  widthMm: number;
+  qty: number;
+  reason: string;
+}
+
 export interface SheetMaterialNesting {
   materialCode: string;
   materialName: string;
@@ -294,6 +309,7 @@ export interface SheetMaterialNesting {
   utilizationPct: number;
   wastePct: number;
   placements: SheetPlacement[];
+  unnested: UnnestedSheetPart[];
 }
 
 export interface LinearBarCut {
@@ -310,8 +326,13 @@ export interface LinearMaterialNesting {
   sectionMm: [number, number];
   stockLengthMm: number;
   barsRequired: number;
+  /** Net cut demand including cuts still needing an approved splice or longer stock. */
   totalLinearM: number;
-  wastePct: number;
+  /** Length of the standard stock actually allocated to packable cuts. */
+  stockLinearM: number;
+  /** Waste on allocated bars only. Null if no bars could be allocated. */
+  wastePct: number | null;
+  oversizeCuts: LinearBarCut['cuts'];
   bars: LinearBarCut[];
 }
 
@@ -341,6 +362,7 @@ export interface ProjectCuttingListReport {
   totalParts: number;
   totalClashes: number;
   sheetNesting: SheetMaterialNesting[];
+  unnestedSheetParts: UnnestedSheetPart[];
   linearNesting: LinearMaterialNesting[];
   surfaceTakeoffs: SurfaceMaterialTakeoff[];
   hardwareSchedule: HardwareScheduleRow[];

@@ -226,6 +226,18 @@
   gap: 6px;
 }
 
+.photoModeSelect {
+  min-height: 32px;
+  border-radius: 8px;
+  border: 1px solid #c7d4e5;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 6px;
+  box-sizing: border-box;
+}
+
 .secondaryBtn {
   display: inline-flex;
   align-items: center;

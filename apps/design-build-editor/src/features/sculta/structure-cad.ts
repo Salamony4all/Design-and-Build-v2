@@ -22,6 +22,27 @@ const wood = 'GLULAM_OAK';
 const light = 'LED_WARM_2700K';
 const white = 'SOLID_SURFACE_IVORY';
 
+function oculusRingLengthMm(diameter: number, roof: Path) {
+  const radius = diameter / 2 + 5;
+  const points = sample(256, (u) => [
+    radius * Math.cos(2 * Math.PI * u),
+    radius * Math.sin(2 * Math.PI * u),
+  ]);
+  const level = (x: number) => {
+    const i = roof.findIndex(([u]) => u >= x);
+    const [x0, z0] = roof[i - 1];
+    const [x1, z1] = roof[i];
+    return z0 + ((x - x0) / (x1 - x0)) * (z1 - z0);
+  };
+  let length = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [x0, y0] = points[i - 1];
+    const [x1, y1] = points[i];
+    length += Math.hypot(x1 - x0, y1 - y0, level(x1) - level(x0));
+  }
+  return mm(length);
+}
+
 export function structureCad({ kind, params: input }: StructureDesign, trimSegments = 12) {
   const ribs: { name: string; min: number; max: number; value: number; x: number; y: number }[] = [];
   const params: Record<string, number> = {};
@@ -58,7 +79,7 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
   );
   const led = knob('LED', 'Warm lighting', 1, 0, 1, '');
 
-  function part(name: string, role: string, material: string, geometry: string) {
+  function part(name: string, role: string, material: string, geometry: string, lengthMm?: number) {
     const finish =
       material === wood
         ? 'color=(0.73,0.48,0.28)'
@@ -66,7 +87,8 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
           ? 'color=(1,0.88,0.58),emissive=(1,0.74,0.38),emissive_strength=3'
           : 'color=(0.94,0.92,0.87)';
     lines.push(
-      `# @part ${name} | role=${role} | grain=${material === wood ? 'L' : 'N'} | edge=NONE | material=${material}`,
+      `# @part ${name} | role=${role} | grain=${material === wood ? 'L' : 'N'} | edge=NONE | material=${material}` +
+        (lengthMm ? ` | lengthMm=${lengthMm}` : ''),
       `${name} = ${geometry}|mat("${material}",${finish})|group("${kind}/${role}")`,
     );
   }
@@ -74,6 +96,7 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
   const crest = (u: number) => (1 - Math.cos(Math.PI * (u < peak ? u / peak : (1 - u) / (1 - peak)))) / 2;
   const elevation = (p: Path): Path => p.map(([x, z]) => [x + W / 2, H - z]);
 
+  let headroomMm: number | undefined;
   if (canopy) {
     const n = knob('RIBS', 'Rib count', 20, 4, Math.min(64, (W + 8) / (T + 8)), 'pcs');
     const support = knob('SUPPORT', 'Post layout', 2, 0, 2, '');
@@ -81,6 +104,7 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
     const rise = Math.min(radius * 0.6, H * 0.18);
     const railTop = mm(H - rise - wave - T);
     const upright = mm(railTop - T);
+    headroomMm = upright;
 
     function block(
       name: string,
@@ -193,6 +217,7 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
 
     const opening = knob('OCULUS', 'Skylight diameter', 0, 0, Math.min(a * 1.5, D * 0.3));
     const bore = opening >= 20;
+    const ring = knob('RING_LED', 'Luminous oculus ring', 0, 0, bore && led ? 1 : 0, '');
     const cy = mm(D * 0.31);
     if (bore) {
       lines.push(`_skylight = cyl(${opening / 2},${H + 40}) | move(0,${-cy},${H / 2})`);
@@ -216,13 +241,30 @@ export function structureCad({ kind, params: input }: StructureDesign, trimSegme
       );
     }
     if (led) {
-      const strip: Path = [...roof(-12), ...roof(-2).reverse()];
+      // Seat the entire rear edge on the soffit and retain the original -7 mm centerline.
+      const strip: Path = [...roof(-14), ...roof(0).reverse()];
       const setBack = mm(depth(0) - 60);
       part('cove_led', 'hardware', light, extrude(strip, 16) + ` | rot(90,0,0) | move(0,${-setBack},0)`);
       paths.front.push(elevation(strip));
-      paths.side.push(rect(setBack, T, 16, H - T - shoulder));
+      paths.side.push(rect(setBack - 16, T, 16, H - T - shoulder));
+    }
+    if (ring) {
+      // Clip a 10 mm-wide annulus to the same faceted soffit as the shell.
+      // A flat washer would float on one side and cut the roof on the other.
+      const outer = opening / 2 + 10;
+      const seat: Path = [...roof(-10), ...roof(0).reverse()];
+      lines.push(`_ring_seat = ${extrude(seat, D)} | rot(90,0,0)`);
+      part(
+        'oculus_ring_led', 'hardware', light,
+        `cyl(${outer},${H + 40}) | move(0,${-cy},${H / 2}) | cut(_skylight) | intersect(_ring_seat)`,
+        oculusRingLengthMm(opening, roof(0)),
+      );
+      paths.top.push(sample(32, (u) => [
+        W / 2 + outer * Math.cos(2 * Math.PI * u),
+        cy + outer * Math.sin(2 * Math.PI * u),
+      ]));
     }
   }
 
-  return { script: lines.join('\n'), params, paramSchema, paths, ribs };
+  return { script: lines.join('\n'), params, paramSchema, paths, ribs, headroomMm };
 }

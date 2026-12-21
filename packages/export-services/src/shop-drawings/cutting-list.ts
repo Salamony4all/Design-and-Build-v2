@@ -24,6 +24,7 @@ import {
   type SheetMaterialNesting,
   type SheetPlacement,
   type SurfaceMaterialTakeoff,
+  type UnnestedSheetPart,
   type WorkshopStandards,
 } from './fabrication-types';
 import { buildProjectedViewsFromParts } from './hlr-projection';
@@ -169,6 +170,7 @@ export interface ScultaPartAnnotation {
   materialCode?: string;
   materialName?: string;
   stockLenMm?: number;
+  lengthMm?: number;
   allowedJoint?: boolean;
   notes?: string;
 }
@@ -239,6 +241,7 @@ export function parseScultaAnnotations(script: string): ScultaAssemblyAnnotation
           else if (k === 'material') ann.materialCode = v;
           else if (k === 'material_name') ann.materialName = v;
           else if (k === 'stock_len') ann.stockLenMm = Number(v);
+          else if (k === 'lengthMm' && Number.isFinite(Number(v)) && Number(v) > 0) ann.lengthMm = Number(v);
           else if (k === 'joint') ann.allowedJoint = v !== 'none';
           else if (k === 'note' || k === 'notes') ann.notes = v;
         }
@@ -415,6 +418,82 @@ function computeEdgeBanding(
   return {};
 }
 
+/** Strip extrusions consist of a forward edge followed by its reversed offset.
+ * Pair corresponding vertices to measure the physical centreline (including bends)
+ * and ribbon cross-section (extrusion width × ribbon depth) so curved LED strips
+ * report consistent workshop dimensions rather than 3D AABB arch heights or single facets. */
+interface StripProfileMetric {
+  lengthMm: number;
+  widthMm: number;
+  thicknessMm: number;
+}
+function stripMetrics(script: string): Map<string, StripProfileMetric> {
+  const metrics = new Map<string, StripProfileMetric>();
+  for (const line of script.split(/\r?\n/)) {
+    const m = line.match(
+      /^\s*(led_\d+|cove_led|curved_cove_led_\d+)\s*=\s*extrude2d\(\s*\[([^\]]+)\]\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/,
+    );
+    if (!m) continue;
+    const pts = Array.from(m[2]!.matchAll(/\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g), (p) => [+p[1]!, +p[2]!]);
+    if (pts.length < 4 || pts.length % 2) continue;
+    let length = 0;
+    let thicknessSum = 0;
+    let prevX = 0;
+    let prevY = 0;
+    const half = pts.length / 2;
+    for (let i = 0; i < half; i++) {
+      const a = pts[i]!;
+      const b = pts[pts.length - 1 - i]!;
+      const x = (a[0]! + b[0]!) / 2;
+      const y = (a[1]! + b[1]!) / 2;
+      thicknessSum += Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!);
+      if (i) length += Math.hypot(x - prevX, y - prevY);
+      prevX = x;
+      prevY = y;
+    }
+    const extrudeDepth = Math.abs(Number(m[4]) - Number(m[3]));
+    const ribbonThick = thicknessSum / half;
+    const widthMm = Math.max(extrudeDepth, ribbonThick);
+    const thicknessMm = Math.min(extrudeDepth, ribbonThick);
+    if (Number.isFinite(length) && length > 0) {
+      metrics.set(m[1]!, {
+        lengthMm: length,
+        widthMm: roundHalfMm(widthMm > 0 ? widthMm : 12),
+        thicknessMm: roundHalfMm(thicknessMm > 0 ? thicknessMm : 7),
+      });
+    }
+  }
+  return metrics;
+}
+
+/** Validate individual instances before the cutting list merges equal-sized parts.
+ * A branch touching a floating leaf is still unsupported. Only connected components
+ * rooted at the host wall (Y=0) or a fixed, non-botanical surface carry load. */
+function botanicalSupportWarnings(parts: readonly ScultaCompilePartPayload[], contacts: FabricationContact[]): string[] {
+  const detail = /^(branch|leaf)(?:_\d+)?$/;
+  const motifs = parts.filter(p => detail.test(p.name));
+  if (!motifs.length) return [];
+  const adjacent = new Map<string, string[]>();
+  for (const { a, b, kind } of contacts) {
+    if (kind !== 'FlushContact') continue;
+    for (const [from, to] of [[a, b], [b, a]] as const) {
+      if (!adjacent.has(from)) adjacent.set(from, []);
+      adjacent.get(from)!.push(to);
+    }
+  }
+  const reachable = new Set(parts.filter(p => Math.abs(p.invariants.bbox_max[1]) <= 0.05 ||
+    /^(medallion_disk|backing|panel|fluted_slat|custom_face|custom_slat|gypsum_sweep)(_|$)/.test(p.name)).map(p => p.name));
+  const queue = [...reachable];
+  for (const name of queue) {
+    for (const other of adjacent.get(name) ?? []) {
+      if (reachable.has(other) || !detail.test(other)) continue;
+      reachable.add(other);
+      queue.push(other);
+    }
+  }
+  return motifs.filter(p => !reachable.has(p.name)).map(p => 'Unsupported botanical piece ' + p.name + ' has no continuous backing contact.');
+}
+
 /**
  * Extracts a workshop-ready `FabricationAssemblyManifest` from Sculta part
  * invariants, compiled CAD features, contact graph, and `# @part` annotations.
@@ -438,6 +517,7 @@ export function extractFabricationManifestFromSculta(input: {
 }): FabricationAssemblyManifest {
   const standards: WorkshopStandards = { ...DEFAULT_WORKSHOP_STANDARDS, ...(input.standards ?? {}) };
   const ann = parseScultaAnnotations(input.sourceScript);
+  const strips = stripMetrics(input.sourceScript);
   const warnings = [...(input.warnings ?? [])];
 
   // Collapse instanced names (e.g. `back_channel_0`, `back_channel_1`) into deduplicated fabrication rows.
@@ -454,6 +534,8 @@ export function extractFabricationManifestFromSculta(input: {
     grainAxis: 'L' | 'W' | 'H' | 'N';
     cncOps: FabricationCncOp[];
     isCurved: boolean;
+    linearLengthMm?: number;
+    watertight: boolean;
     qty: number;
     bboxMinMm: [number, number, number];
     bboxMaxMm: [number, number, number];
@@ -490,7 +572,25 @@ export function extractFabricationManifestFromSculta(input: {
     let T = roundHalfMm(rawAxes[2]!);
 
     const feat = p.features;
-    if (feat?.planes?.length) {
+    const isLed = materialCode === 'LED_WARM_2700K';
+    const stripMetric = isLed ? strips.get(p.name) : undefined;
+    const linearLengthMm = isLed ? (stripMetric?.lengthMm ?? pAnn?.lengthMm) : undefined;
+    // An oblique facet is not a board face. Keep the complete profile envelope
+    // and extrusion width, even where a single steep segment dominates the mesh.
+    const profiled = isLed || /^(branch|leaf|rib|continuous_shell)$/.test(baseName);
+    if (isLed && linearLengthMm !== undefined) {
+      // Use true curved centerline arc length and consistent ribbon cross-section
+      // for curved LED strips (canopy strips, shell cove, oculus ring) so all
+      // strips report accurate, consistent dimensions instead of angled-facet spans.
+      L = roundHalfMm(linearLengthMm);
+      if (stripMetric) {
+        W = stripMetric.widthMm;
+        T = stripMetric.thicknessMm;
+      } else if (baseName === 'oculus_ring_led') {
+        W = 10;
+        T = 10;
+      }
+    } else if (!profiled && feat?.planes?.length) {
       const largest = feat.planes[0]!;
       const planeSpans = [largest.span[0], largest.span[1], largest.span[2]].filter((s) => s > 1).sort((a, b) => b - a);
       if (planeSpans.length >= 2 && feat.wall_thickness && feat.wall_thickness.median > 0.5) {
@@ -532,7 +632,7 @@ export function extractFabricationManifestFromSculta(input: {
         }
       }
     }
-    if (feat?.planes?.length) {
+    if (!profiled && feat?.planes?.length) {
       for (const pl of feat.planes) {
         if (pl.orientation === 'oblique') {
           const nz = Math.abs(pl.normal[2]);
@@ -564,6 +664,7 @@ export function extractFabricationManifestFromSculta(input: {
       role,
       materialCode,
       finishedMm.join('x'),
+      linearLengthMm?.toFixed(5) ?? '',
       JSON.stringify(edgeBanding),
       cncOps.map((o) => o.label).join(';'),
     ].join('|');
@@ -572,6 +673,7 @@ export function extractFabricationManifestFromSculta(input: {
     const incQty = Math.max(1, p.qty ?? 1);
     if (existing) {
       existing.qty += incQty;
+      existing.watertight &&= inv.watertight && inv.non_manifold_edges === 0;
     } else {
       buckets.set(sig, {
         rep: p,
@@ -586,6 +688,8 @@ export function extractFabricationManifestFromSculta(input: {
         grainAxis,
         cncOps,
         isCurved,
+        linearLengthMm,
+        watertight: inv.watertight && inv.non_manifold_edges === 0,
         qty: incQty,
         bboxMinMm: [...inv.bbox_min] as [number, number, number],
         bboxMaxMm: [...inv.bbox_max] as [number, number, number],
@@ -616,7 +720,8 @@ export function extractFabricationManifestFromSculta(input: {
       bboxMaxMm: b.bboxMaxMm,
       cncOps: b.cncOps,
       isCurved: b.isCurved,
-      watertight: b.rep.invariants.watertight && b.rep.invariants.non_manifold_edges === 0,
+      watertight: b.watertight,
+      ...(b.linearLengthMm !== undefined ? { linearLengthMm: b.linearLengthMm } : {}),
       ...(b.notes ? { notes: b.notes } : {}),
     };
   });
@@ -639,6 +744,17 @@ export function extractFabricationManifestFromSculta(input: {
     warnings.push(`${clashCount} unpermitted panel intersection(s) detected — review before workshop issue.`);
   }
   const lintFindings = input.lintFindings ? [...input.lintFindings] : [];
+  warnings.push(...botanicalSupportWarnings(input.parts, contacts));
+  const rail = input.parts.find(p => /^rail_\d+$/.test(p.name) && /canopy/.test(p.group ?? ann.groupByPart.get(p.name) ?? ''));
+  if (rail && rail.invariants.bbox_min[2] < 2100) {
+    warnings.push('Canopy clear headroom ' + Math.round(rail.invariants.bbox_min[2]) + ' mm is below 2100 mm.');
+  }
+  for (const c of contacts) {
+    if (c.kind !== 'NearGap' || c.allowedJoint) continue;
+    if (!lintFindings.some(f => f.code === 'GRAZING_GAP' && f.part.includes(c.a) && f.part.includes(c.b))) {
+      warnings.push('NearGap between ' + c.a + ' and ' + c.b + ' (' + c.minDistanceMm + ' mm).');
+    }
+  }
   if (input.booleanApproximate) {
     warnings.push('Sculta boolean fell back to approximate mesh evaluation — verify geometry before workshop issue.');
   }
@@ -647,7 +763,9 @@ export function extractFabricationManifestFromSculta(input: {
       warnings.push(`CAD lint (${f.part || f.code}): ${f.message}`);
     }
   }
+  if (input.lintClean === false && !lintFindings.some(f => f.severity === 'warn')) warnings.push('CAD lint did not pass.');
   const allWatertight = partsOut.length > 0 && partsOut.every((p) => p.watertight);
+  if (!allWatertight) warnings.push('No complete set of watertight parts.');
   const overallMm: [number, number, number] = Number.isFinite(minX)
     ? [Math.round(maxX - minX), Math.round(maxY - minY), Math.round(maxZ - minZ)]
     : [0, 0, 0];
@@ -667,7 +785,7 @@ export function extractFabricationManifestFromSculta(input: {
     ...(typeof input.lintClean === 'boolean' ? { lintClean: input.lintClean } : {}),
     ...(lintFindings.length ? { lintFindings } : {}),
     ...(input.booleanApproximate ? { booleanApproximate: true } : {}),
-    verified: allWatertight && clashCount === 0,
+    verified: allWatertight && clashCount === 0 && warnings.length === 0,
     sourceEngine: input.sourceEngine,
   };
 }
@@ -798,8 +916,10 @@ export function nestSheetParts(
   standards: WorkshopStandards,
 ): SheetMaterialNesting {
   const [sheetL, sheetW] = standards.sheetSizeMm;
-  const usableL = Math.max(100, sheetL - 2 * standards.sheetTrimMm);
-  const usableW = Math.max(100, sheetW - 2 * standards.sheetTrimMm);
+  const usableL = Math.max(0, sheetL - 2 * standards.sheetTrimMm);
+  const usableW = Math.max(0, sheetW - 2 * standards.sheetTrimMm);
+  const thicknessCode = materialCode.match(/(?:^|_)(\d+(?:\.\d+)?)MM(?:_|$)/i);
+  const nominalMm = thicknessCode ? Number(thicknessCode[1]) : undefined;
   const kerf = standards.kerfMm;
 
   const sorted = [...items].sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h) || b.w * b.h - a.w * a.h);
@@ -816,6 +936,7 @@ export function nestSheetParts(
 
   const sheets: Sheet[] = [];
   const placements: SheetPlacement[] = [];
+  const unnested: UnnestedSheetPart[] = [];
 
   for (const item of sorted) {
     // Allow 90-degree rotation only when grainLock is false
@@ -826,6 +947,20 @@ export function nestSheetParts(
           ...(item.w !== item.h ? [{ w: item.h, h: item.w, rotated: true }] : []),
         ];
 
+    const fitting = orientations.find((o) => o.w <= usableL && o.h <= usableW);
+    const reasons = [];
+    if (!fitting) reasons.push(`OVERSIZE for ${sheetL}×${sheetW} mm stock after trim`);
+    if (nominalMm != null && Math.abs(thicknessMm - nominalMm) > 0.001) {
+      reasons.push(`THICKNESS MISMATCH (${thicknessMm} mm cut vs ${nominalMm} mm stock)`);
+    }
+    if (!fitting || reasons.length) {
+      unnested.push({
+        assemblyId: item.assemblyId, partTag: item.partTag, partName: item.partName,
+        materialCode, thicknessMm, lengthMm: item.w, widthMm: item.h, qty: 1,
+        reason: reasons.join(' / '),
+      });
+      continue;
+    }
     let placed = false;
     for (let si = 0; si < sheets.length && !placed; si++) {
       const sh = sheets[si]!;
@@ -876,8 +1011,7 @@ export function nestSheetParts(
     }
 
     if (!placed) {
-      // Open a new sheet (if part exceeds standard sheet size, still allocate 1 oversized sheet and record it)
-      const ori = orientations.find((o) => o.w <= usableL && o.h <= usableW) ?? orientations[0]!;
+      const ori = fitting;
       const newSheet: Sheet = {
         shelves: [{ y: 0, height: ori.h, cursorX: ori.w + kerf }],
         usedY: ori.h + kerf,
@@ -897,7 +1031,7 @@ export function nestSheetParts(
     }
   }
 
-  const netAreaM2 = items.reduce((s, r) => s + (r.w * r.h) / 1e6, 0);
+  const netAreaM2 = placements.reduce((s, r) => s + (r.wMm * r.hMm) / 1e6, 0);
   const grossAreaM2 = sheets.length * ((sheetL * sheetW) / 1e6);
   const utilizationPct = grossAreaM2 > 0 ? Math.min(100, (netAreaM2 / grossAreaM2) * 100) : 0;
   const wastePct = Math.max(0, 100 - utilizationPct);
@@ -908,12 +1042,13 @@ export function nestSheetParts(
     thicknessMm,
     sheetSizeMm: [sheetL, sheetW],
     sheetsRequired: sheets.length,
-    partCount: items.length,
+    partCount: placements.length,
     netAreaM2: Number(netAreaM2.toFixed(2)),
     grossAreaM2: Number(grossAreaM2.toFixed(2)),
     utilizationPct: Number(utilizationPct.toFixed(1)),
     wastePct: Number(wastePct.toFixed(1)),
     placements,
+    unnested,
   };
 }
 
@@ -932,8 +1067,13 @@ export function nestLinearStock(
   const kerf = standards.kerfMm;
   const sorted = [...cuts].sort((a, b) => b.lengthMm - a.lengthMm);
   const bars: LinearBarCut[] = [];
+  const oversizeCuts: LinearBarCut['cuts'] = [];
 
   for (const cut of sorted) {
+    if (cut.lengthMm > stockLen) {
+      oversizeCuts.push(cut);
+      continue;
+    }
     let bestIdx = -1;
     let bestRem = Infinity;
     for (let i = 0; i < bars.length; i++) {
@@ -952,20 +1092,19 @@ export function nestLinearStock(
       b.offcutMm = Math.max(0, b.stockLengthMm - b.usedMm);
       b.cuts.push(cut);
     } else {
-      const len = Math.max(stockLen, cut.lengthMm);
       bars.push({
         barIndex: bars.length + 1,
-        stockLengthMm: len,
+        stockLengthMm: stockLen,
         usedMm: cut.lengthMm,
-        offcutMm: Math.max(0, len - cut.lengthMm),
+        offcutMm: stockLen - cut.lengthMm,
         cuts: [cut],
       });
     }
   }
 
   const totalNetMm = cuts.reduce((s, c) => s + c.lengthMm, 0);
+  const packedNetMm = totalNetMm - oversizeCuts.reduce((s, c) => s + c.lengthMm, 0);
   const totalGrossMm = bars.reduce((s, b) => s + b.stockLengthMm, 0);
-  const wastePct = totalGrossMm > 0 ? Math.max(0, ((totalGrossMm - totalNetMm) / totalGrossMm) * 100) : 0;
 
   return {
     materialCode,
@@ -973,8 +1112,10 @@ export function nestLinearStock(
     sectionMm,
     stockLengthMm: stockLen,
     barsRequired: bars.length,
-    totalLinearM: Number((totalGrossMm / 1000).toFixed(2)),
-    wastePct: Number(wastePct.toFixed(1)),
+    totalLinearM: totalNetMm / 1000,
+    stockLinearM: totalGrossMm / 1000,
+    wastePct: totalGrossMm > 0 ? Number((((totalGrossMm - packedNetMm) / totalGrossMm) * 100).toFixed(1)) : null,
+    oversizeCuts,
     bars,
   };
 }
@@ -987,34 +1128,58 @@ export function nestLinearStock(
 export function buildProjectCuttingList(
   assemblies: readonly FabricationAssemblyManifest[],
   standardsOverride?: Partial<WorkshopStandards>,
+  parity?: {
+    /** Expected BOQ LED linear meters keyed by assemblyId (triggers warning if > 1% mismatch). */
+    expectedBoqLedLmByAssembly?: ReadonlyMap<string, number>;
+  },
 ): ProjectCuttingListReport {
   const standards: WorkshopStandards = { ...DEFAULT_WORKSHOP_STANDARDS, ...(standardsOverride ?? {}) };
   const sheetGroups = new Map<string, { code: string; name: string; t: number; rects: NestRect[] }>();
   const linearGroups = new Map<string, { code: string; name: string; sec: [number, number]; cuts: { assemblyId: string; partTag: string; partName: string; lengthMm: number }[] }>();
   const surfaceGroups = new Map<string, SurfaceMaterialTakeoff>();
   const hardwareSchedule: HardwareScheduleRow[] = [];
+  const unnestedSheetParts: UnnestedSheetPart[] = [];
+  const reviewed = assemblies.map((asm) => ({ ...asm, warnings: [...asm.warnings] }));
+  const byAssembly = new Map(reviewed.map((asm) => [asm.assemblyId, asm]));
+  const warn = (assemblyId: string, message: string) => {
+    const asm = byAssembly.get(assemblyId);
+    if (!asm) return;
+    if (!asm.warnings.includes(message)) asm.warnings.push(message);
+    asm.verified = false;
+  };
 
   let totalParts = 0;
   let totalClashes = 0;
 
-  for (const asm of assemblies) {
+  for (const asm of reviewed) {
     totalClashes += asm.clashCount;
     let hingedDoors = 0;
     let maxDoorH = 0;
+    const ledRuns = new Map<string, { mm: number; pieces: number; estimated: boolean }>();
+    const postSupported = asm.parts.some((p) => /^canopy\//i.test(p.group) || /^(?:left_|right_)?post(?:_|$)/i.test(p.name));
     for (const part of asm.parts) {
       totalParts += part.qty;
       const [L, W, T] = part.cutMm;
 
       if (part.role === 'hardware') {
-        const isLinearLed = /led|strip/i.test(`${part.name} ${part.materialCode}`);
-        const isLinearUnit = isLinearLed || /rail/i.test(`${part.name} ${part.materialCode}`);
-        const linearMeters = isLinearLed ? Math.max(0.1, Number(((part.qty * L) / 1000).toFixed(2))) : part.qty;
+        if (/(?:^|[ _-])(?:led|strip)(?:[ _-]|$)/i.test(`${part.name} ${part.materialCode}`)) {
+          // Sum the modeled centerlines in mm, then round once per assembly and product.
+          const run = ledRuns.get(part.materialCode) ?? { mm: 0, pieces: 0, estimated: false };
+          const length = part.linearLengthMm;
+          const modeled = length != null && Number.isFinite(length) && length > 0;
+          run.mm += part.qty * (modeled ? length : L);
+          run.pieces += part.qty;
+          if (!modeled && (part.isCurved || /^(canopy|shell)\//i.test(part.group))) run.estimated = true;
+          ledRuns.set(part.materialCode, run);
+          continue;
+        }
+        const isLinearUnit = /rail/i.test(`${part.name} ${part.materialCode}`);
         hardwareSchedule.push({
           assemblyId: asm.assemblyId,
           assemblyName: asm.name,
           code: part.materialCode,
           description: `${part.name} (${Math.round(L)}×${Math.round(W)}×${Math.round(T)} mm)`,
-          qty: linearMeters,
+          qty: part.qty,
           unit: isLinearUnit ? 'lm' : 'Nos',
           notes: part.notes,
         });
@@ -1026,12 +1191,25 @@ export function buildProjectCuttingList(
         maxDoorH = Math.max(maxDoorH, L);
       }
 
+      // Irregular appliqués require a profile layout. Keep them out of both
+      // rectangular sheet utilization and linear-bar allocation.
+      if (part.materialCode === 'ALU_BRONZE_PVD' && (part.role === 'decor' || part.role === 'sheet' || (part.role === 'metal' && T <= 3))) {
+        const reason = 'UNNESTED PROFILE / CNC LAYOUT REQUIRED';
+        unnestedSheetParts.push({
+          assemblyId: asm.assemblyId, partTag: part.partTag, partName: part.name,
+          materialCode: part.materialCode, thicknessMm: T, lengthMm: L, widthMm: W,
+          qty: part.qty, reason,
+        });
+        warn(asm.assemblyId, `${part.materialCode} ${T} mm — ${reason}`);
+        continue;
+      }
+
       if (part.role === 'battens' || part.role === 'linear' || (part.role === 'metal' && W <= 80 && T <= 80)) {
-        const key = `${part.materialCode}|${Math.round(W)}x${Math.round(T)}`;
+        const key = `${part.materialCode}|${W}x${T}`;
         const g = linearGroups.get(key) ?? {
           code: part.materialCode,
           name: part.materialName,
-          sec: [Math.round(W), Math.round(T)] as [number, number],
+          sec: [W, T] as [number, number],
           cuts: [],
         };
         for (let q = 0; q < part.qty; q++) {
@@ -1041,13 +1219,13 @@ export function buildProjectCuttingList(
         continue;
       }
 
-      if (part.role === 'carcass' || part.role === 'fronts' || part.role === 'plinth' || part.role === 'sheet') {
-        const tKey = Math.round(T);
-        const key = `${part.materialCode}|${tKey}`;
+      if (part.role === 'carcass' || part.role === 'fronts' || part.role === 'plinth' || part.role === 'sheet' ||
+          (part.role === 'decor' && /medallion_dis[ck]/i.test(part.name))) {
+        const key = `${part.materialCode}|${T}`;
         const g = sheetGroups.get(key) ?? {
           code: part.materialCode,
           name: part.materialName,
-          t: tKey,
+          t: T,
           rects: [],
         };
         for (let q = 0; q < part.qty; q++) {
@@ -1085,7 +1263,32 @@ export function buildProjectCuttingList(
       }
     }
 
-    // Auto-derive concealed cup hinges from hinged doors (Blum standard: 2 <= 900mm, 3 <= 1600mm, 4 <= 2100mm, 5 > 2100mm)
+    let assemblyLedTotalLm = 0;
+    for (const [code, run] of ledRuns) {
+      const estimate = 'Missing LED centerline. Recompile before ordering.';
+      if (run.estimated) warn(asm.assemblyId, `${code} — ${estimate}`);
+      const roundedLm = Number((run.mm / 1000).toFixed(2));
+      assemblyLedTotalLm += roundedLm;
+      hardwareSchedule.push({
+        assemblyId: asm.assemblyId, assemblyName: asm.name, code,
+        description: `LED strip (${run.pieces} ${run.pieces === 1 ? 'run' : 'runs'})`,
+        qty: roundedLm, unit: 'lm',
+        ...(run.estimated ? { notes: estimate } : {}),
+      });
+    }
+    const expectedBoqLed = parity?.expectedBoqLedLmByAssembly?.get(asm.assemblyId);
+    if (expectedBoqLed !== undefined && (expectedBoqLed > 0 || assemblyLedTotalLm > 0)) {
+      const denom = Math.max(expectedBoqLed, assemblyLedTotalLm, 0.01);
+      const diffPct = (Math.abs(assemblyLedTotalLm - expectedBoqLed) / denom) * 100;
+      if (diffPct > 1.0) {
+        warn(
+          asm.assemblyId,
+          `BOQ vs Excel LED mismatch: BOQ ${expectedBoqLed.toFixed(2)} lm vs Excel ${assemblyLedTotalLm.toFixed(2)} lm (${diffPct.toFixed(1)}% diff).`,
+        );
+      }
+    }
+
+    // Auto-derive concealed cup hinges from hinged doors (Blum standard: 2 <= 900mm, 3 <= 1600mm, 4 <= 2100mm)
     if (hingedDoors > 0) {
       const hingesPerDoor = maxDoorH > 2100 ? 5 : maxDoorH > 1600 ? 4 : maxDoorH > 900 ? 3 : 2;
       hardwareSchedule.push({
@@ -1097,7 +1300,7 @@ export function buildProjectCuttingList(
         unit: 'Nos',
       });
     }
-    if (asm.category === 'wall-addon') {
+    if (asm.category === 'wall-addon' && !postSupported) {
       hardwareSchedule.push({
         assemblyId: asm.assemblyId,
         assemblyName: asm.name,
@@ -1109,21 +1312,34 @@ export function buildProjectCuttingList(
     }
   }
 
-  const sheetNesting = [...sheetGroups.values()]
+  const sheetPlans = [...sheetGroups.values()]
     .map((g) => nestSheetParts(g.code, g.name, g.t, g.rects, standards))
     .sort((a, b) => b.sheetsRequired - a.sheetsRequired);
+  for (const plan of sheetPlans) {
+    for (const item of plan.unnested) {
+      unnestedSheetParts.push(item);
+      warn(item.assemblyId, `${item.partTag} ${item.partName} — ${item.reason}`);
+    }
+  }
+  const sheetNesting = sheetPlans.filter((plan) => plan.sheetsRequired > 0);
 
   const linearNesting = [...linearGroups.values()]
     .map((g) => nestLinearStock(g.code, g.name, g.sec, g.cuts, standards))
     .sort((a, b) => b.barsRequired - a.barsRequired);
+  for (const plan of linearNesting) {
+    for (const cut of plan.oversizeCuts) {
+      warn(cut.assemblyId, `${cut.partTag} ${cut.partName} — OVERSIZE / SPLICE REQUIRED (${cut.lengthMm} mm vs ${plan.stockLengthMm} mm stock)`);
+    }
+  }
 
   return {
     standards,
     generatedAt: new Date().toISOString(),
-    assemblies: [...assemblies],
+    assemblies: reviewed,
     totalParts,
     totalClashes,
     sheetNesting,
+    unnestedSheetParts,
     linearNesting,
     surfaceTakeoffs: [...surfaceGroups.values()],
     hardwareSchedule,

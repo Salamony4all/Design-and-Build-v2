@@ -213,4 +213,55 @@ describe('polygon-clean (clipper2-ts repair, simplification & boolean ops)', () 
     // Individual UI details remain preserved for canvas selection even when CAD merges/compacts
     expect(cad.elevation.details.length).toBe(120);
   });
+
+  it('uses exact Clipper2 polygon intersection (not AABB overlap) when stacking botanical layers so non-overlapping leaves never float', () => {
+    // Diagonal branch spanning from bottom-left (0.35, 0.65) to top-right (0.55, 0.35)
+    // Its AABB covers x=[0.34..0.56], y=[0.34..0.66], including the top-left corner (0.37, 0.38)
+    // where a leaf sits INSIDE the branch's AABB without actually touching the branch polygon!
+    const diagonalBranch: WallShape = {
+      kind: 'branch',
+      motif: 0,
+      points: [
+        [0.35, 0.65],
+        [0.365, 0.65],
+        [0.555, 0.35],
+        [0.54, 0.35],
+      ],
+      color: [0.48, 0.36, 0.22],
+      depth: 0.6,
+    };
+    // Leaf inside the branch's AABB (top-left corner), clearly separated from the diagonal polygon
+    const separateLeafInAabb: WallShape = {
+      kind: 'leaf',
+      motif: 0,
+      points: makeCircleNorm(0.375, 0.385, 0.012, 0.01, 10),
+      color: [0.58, 0.44, 0.27],
+      depth: 0.5,
+    };
+    // Leaf truly overlapping the diagonal branch near its midpoint (0.45, 0.50)
+    const overlappingLeaf: WallShape = {
+      kind: 'leaf',
+      motif: 0,
+      points: makeCircleNorm(0.455, 0.5, 0.016, 0.012, 10),
+      color: [0.58, 0.44, 0.27],
+      depth: 0.5,
+    };
+
+    const photo: PhotoWall = {
+      version: 1,
+      preservePaint: true,
+      backing: [0.92, 0.9, 0.86],
+      panels: [],
+      circle: { x: 0.45, y: 0.5, rx: 0.2, ry: 0.26, color: [0.9, 0.88, 0.84], depth: 0.5 },
+      shapes: [diagonalBranch, separateLeafInAabb, overlappingLeaf],
+    };
+
+    const cad = photoWallCad(photo, hostWall, { diameter: 1400, discDepth: 26, motifDepth: 6 });
+    const leafLines = cad.script.split('\n').filter((line) => /^leaf_\d+=/.test(line));
+    expect(leafLines.length).toBe(2);
+    // Non-overlapping leaf inside branch AABB MUST mount flush on disc (y = -26), NOT floated on branch!
+    expect(leafLines[0]).toContain('move(0,-26,0)');
+    // Truly overlapping leaf mounts cleanly atop the 5 mm branch (depth=0.6 -> round(6 * 0.84) = 5) at y = -31
+    expect(leafLines[1]).toContain('move(0,-31,0)');
+  });
 });

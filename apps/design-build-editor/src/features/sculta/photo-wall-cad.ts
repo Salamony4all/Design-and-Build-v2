@@ -2,8 +2,10 @@ import { sampleShape, validShape } from './wall-shape';
 import { shapeSlats, swapAxes } from './wall-shape-cad';
 import {
   cleanAndSimplifyPolygon,
+  discPolygonMm,
   enforceMinStemWidthMm,
   polygonIntersectsDiscMm,
+  polygonsOverlapMm,
   unionPolygonsMm,
 } from './polygon-clean';
 import type { HostWallContextMm, ScultaParamSpec } from 'design-build-export-services';
@@ -31,6 +33,20 @@ const oak = 'SOLID_OAK_BATTEN';
 const light = 'LED_WARM_2700K';
 const warm: Rgb01 = [1, 0.89, 0.64];
 type Point = [number, number];
+
+interface Face extends RectXZMm {
+  outline: Point[];
+  front: number;
+}
+const rectOutline = ({ x0, x1, z0, z1 }: RectXZMm): Point[] =>
+  [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+function boundsOf(outline: Point[]): RectXZMm {
+  const xs = outline.map(([x]) => x), zs = outline.map(([, z]) => z);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+}
+function boxesOverlap(a: RectXZMm, b: RectXZMm) {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0;
+}
 
 /** Deterministic byte-budget ceiling safely below Sculta's 65,536-char script cap. */
 export const PHOTO_WALL_SCRIPT_BUDGET_CHARS = 58_000;
@@ -136,6 +152,24 @@ export function photoWallCad(
   const solids = subtractOpeningsFromRect(full, holes, 30, 30);
   if (!solids.length) throw new Error('No clear wall area remains around the openings.');
   const backingDepth = photo.preservePaint ? 0 : 15;
+  // A slat on the far side of the wall cannot carry a disc or a stem.
+  // Store the occupied faces so each detail can seat on its own local surface.
+  const faces: Face[] = [];
+  const addFace = (outline: Point[], front: number) => {
+    if (photo.circle || photo.shapes?.some((s) => s.kind)) {
+      faces.push({ ...boundsOf(outline), outline, front: mm(front) });
+    }
+  };
+  const mountingPlane = (outline: Point[]) => {
+    const bounds = boundsOf(outline);
+    let highest = backingDepth;
+    for (const face of faces) {
+      if (face.front > highest && boxesOverlap(bounds, face) && polygonsOverlapMm(outline, face.outline, holes)) {
+        highest = face.front;
+      }
+    }
+    return highest;
+  };
   if (backingDepth)
     for (const r of solids) {
       rectangles.push({ ...r, color: photo.backing });
@@ -215,6 +249,7 @@ export function photoWallCad(
           box(orient(r), backingDepth, d),
         );
         rectangles.push({ ...orient(r), panelIndex, color: base });
+        addFace(rectOutline(orient(r)), backingDepth + d);
         panels++;
         front = Math.max(front, backingDepth + d);
       }
@@ -246,6 +281,7 @@ export function photoWallCad(
           throw new Error('Too many individual slats. Reduce the slat count or use a tighter crop.');
         for (let i = first; i <= last; i++) {
           const x = bounds.x0 + (i + 0.5) * pitch;
+          addFace(rectOutline(orient({ ...r, x0: x - width / 2, x1: x + width / 2 })), backingDepth + d + slatD);
           rectangles.push({
             ...orient({ ...r, x0: x - width / 2, x1: x + width / 2 }),
             panelIndex,
@@ -330,6 +366,7 @@ export function photoWallCad(
     profiles.push({ points: outline, color: sweep.color });
     part('gypsum_sweep', 'sheet', plaster, sweep.color, extrude(outline, front, d));
     front += d;
+    addFace(outline, front);
     if (led > 0) {
       const extent = target
         ? sweep.horizontal
@@ -342,6 +379,7 @@ export function photoWallCad(
       profiles.push({ points: cove, color: warm });
       part('curved_cove_led', 'hardware', light, warm, extrude(cove, front, 6));
       front += 6;
+      addFace(cove, front);
     }
     notes.push('Fitted sweep');
   }
@@ -390,6 +428,7 @@ export function photoWallCad(
         extrude(outline, back, d, true),
       );
       let face = back + d;
+      addFace(outline, face);
       const pitch = count ? span / count : 0;
       for (let i = 0; i < count; i++) {
         const center = mm(start + (i + 0.5) * pitch),
@@ -410,6 +449,7 @@ export function photoWallCad(
             shapeIndex,
           });
           part('custom_slat', 'battens', oak, shape.color, box(r, back + d, 14));
+          addFace(rectOutline(r), back + d + 14);
           face = back + d + 14;
         }
       }
@@ -435,17 +475,18 @@ export function photoWallCad(
       if (blocked) notes.push('Disc omitted at opening');
       else {
         const d = knob('discDepth', 'Disc depth', 14 + 28 * depth, 6, 75);
+        const discBack = mountingPlane(discPolygonMm({ cx, cz, r }));
         part(
           'medallion_disk',
           'decor',
           plaster,
           color,
-          `cyl(${r}, ${d}, axis="y") | move(${cx}, 0, ${cz}) | align(y, max, ${-mm(front)})`,
+          `cyl(${r}, ${d}, axis="y") | move(${cx}, 0, ${cz}) | align(y, max, ${-discBack})`,
         );
         disc = { cx, cz, r, color };
         // Track the medallion's front plane separately instead of shifting `front`
         // globally so non-overlapping organic shapes remain flush on the host wall.
-        discFront = front + d;
+        discFront = mm(discBack + d);
         notes.push('Circular medallion');
       }
     } else notes.push('Disc omitted at wall edge');
@@ -459,39 +500,31 @@ export function photoWallCad(
     interface BotanicalItem {
       kind: 'branch' | 'leaf';
       motif?: number;
-      shapeIndex: number;
       outline: Point[];
       color: Rgb01;
       hostBack: number;
       thickness: number;
-      bbox: RectXZMm;
-      onDisc: boolean;
     }
 
+    const botanicalBack = (outline: Point[]) => {
+      const onDisc = disc && polygonIntersectsDiscMm(outline, disc);
+      return Math.max(onDisc ? discFront : 0, mountingPlane(outline));
+    };
     const items: BotanicalItem[] = [];
     for (const { shape, i } of botanical) {
       if (!validShape(shape)) throw new Error('A detail outline crosses itself.');
       const outline = detailOutline(shape, W, H);
-      const xs = outline.map((p) => p[0]);
-      const zs = outline.map((p) => p[1]);
-      const x0 = Math.min(...xs);
-      const x1 = Math.max(...xs);
-      const z0 = Math.min(...zs);
-      const z1 = Math.max(...zs);
-      if (holes.some((r) => r.x0 <= x0 && r.x1 >= x1 && r.z0 <= z0 && r.z1 >= z1)) continue;
-      const onDisc = !!disc && polygonIntersectsDiscMm(outline, disc);
-      const hostBack = onDisc ? discFront : front;
+      const bounds = boundsOf(outline);
+      if (holes.some((r) => boxesOverlap(bounds, r)) && !polygonsOverlapMm(outline, outline, holes)) continue;
+      const hostBack = botanicalBack(outline);
       const thickness = Math.max(1, Math.round(depth * (0.6 + 0.4 * shape.depth)));
       items.push({
         kind: shape.kind!,
         motif: shape.motif,
-        shapeIndex: i,
         outline,
         color: shape.color,
         hostBack,
         thickness,
-        bbox: { x0, x1, z0, z1 },
-        onDisc,
       });
       // Always preserve individual branches and leaves in UI elevation state.
       details.push({ points: outline, color: shape.color, shapeIndex: i });
@@ -508,30 +541,33 @@ export function photoWallCad(
       startSeq: number,
     ) => {
       const lines: string[] = [];
-      const layers: (RectXZMm & { front: number })[] = [];
+      const layers: (Face & { supported: boolean })[] = [];
+      const unsupported: string[] = [];
       let localSeq = startSeq;
       for (const entry of entries) {
-        const xs = entry.outline.map((p) => p[0]);
-        const zs = entry.outline.map((p) => p[1]);
-        const x0 = Math.min(...xs);
-        const x1 = Math.max(...xs);
-        const z0 = Math.min(...zs);
-        const z1 = Math.max(...zs);
-        const intersects = (r: RectXZMm) => r.x0 < x1 && r.x1 > x0 && r.z0 < z1 && r.z1 > z0;
-        const back = Math.max(entry.hostBack, ...layers.filter(intersects).map((r) => r.front));
+        const bounds = boundsOf(entry.outline);
+        const intersects = (r: RectXZMm) => boxesOverlap(bounds, r);
+        // AABB is just a broad-phase filter. Only shared solid area after
+        // cutting the wall openings can carry a piece onto a higher plane.
+        const contacts = layers.filter((layer) =>
+          intersects(layer) && polygonsOverlapMm(entry.outline, layer.outline, holes),
+        );
+        const back = mm(Math.max(entry.hostBack, ...contacts.map((layer) => layer.front)));
         if (back + entry.thickness > 400) {
           throw new Error('Reduce the depth or overlap of the organic details.');
         }
         const mask = holes.map((r, j) => (intersects(r) ? `|cut(_void_${j})` : '')).join('');
         const coords = entry.outline.map(([x, z]) => `(${mmStr(x)},${mmStr(z)})`).join(',');
         const name = `${entry.kind}_${++localSeq}`;
+        const supported = back === entry.hostBack || contacts.some((layer) => layer.front === back && layer.supported);
+        if (!supported) unsupported.push(name);
         lines.push(
           `# @part ${name} | role=decor | grain=N | edge=NONE | material=ALU_BRONZE_PVD`,
           `${name}=extrude2d([${coords}],0,${entry.thickness})|rot(90,0,0)|move(0,${mmStr(-back)},0)${mask}|mat("ALU_BRONZE_PVD",color=${rgbCompact(entry.color)})|group("wall/${entry.kind}")`,
         );
-        layers.push({ x0, x1, z0, z1, front: back + entry.thickness });
+        layers.push({ ...bounds, outline: entry.outline, front: mm(back + entry.thickness), supported });
       }
-      return { lines, endSeq: localSeq };
+      return { lines, endSeq: localSeq, unsupported };
     };
 
     const baseLen = script.join('\n').length + 1;
@@ -596,7 +632,7 @@ export function photoWallCad(
               kind: 'branch',
               outline: poly,
               color: rep.color,
-              hostBack: rep.hostBack,
+              hostBack: botanicalBack(poly),
               thickness: rep.thickness,
             });
           }
@@ -618,7 +654,7 @@ export function photoWallCad(
           tolerance: 0.45,
           decimalPlaces: 1,
         });
-        return simplified ? { ...entry, outline: simplified } : entry;
+        return simplified ? { ...entry, outline: simplified, hostBack: botanicalBack(simplified) } : entry;
       });
       rendered = measureEntries(cadEntries);
     }
@@ -656,6 +692,7 @@ export function photoWallCad(
     }
 
     script.push(...rendered.lines);
+    for (const name of rendered.unsupported) warnings.push(`Floating botanical part ${name} has no backing contact.`);
     seq = rendered.endSeq;
     notes.push(`${details.length} organic details`);
   }

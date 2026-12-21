@@ -661,12 +661,15 @@ function drawSideTitleBlock(pdf: jsPDF, sheet: CadSheetSpec, doc: ShopDrawingDoc
 
   const statRightX = isPlanSheet ? x1 - 24 : x1 - 3;
   const clashCount = sheet.sheetMeta?.clashCount ?? 0;
+  const warningCount = sheet.sheetMeta?.warningCount ?? 0;
   const clashLabel =
     clashCount > 0
       ? `${clashCount} CLASH(ES)`
       : sheet.sheetMeta?.verified === true
         ? 'VERIFIED · PASS'
-        : '0 CLASHES · READY';
+        : warningCount > 0
+          ? `REVIEW REQ (${warningCount}W)`
+          : 'REVIEW REQUIRED';
   const dataRows: [string, string][] = isJoinerySheet
     ? [
         ['SCALE', `1:${sheet.scaleDenominator} @ A3`],
@@ -709,6 +712,8 @@ function drawSideTitleBlock(pdf: jsPDF, sheet: CadSheetSpec, doc: ShopDrawingDoc
     if (label === 'CLASH CHECK' && (value.includes('PASS') || value.includes('READY'))) {
       pdf.setTextColor(22, 163, 74);
     } else if (label === 'CLASH CHECK' && value.includes('CLASH(ES)')) {
+      pdf.setTextColor(220, 38, 38);
+    } else if (label === 'CLASH CHECK' && value.includes('REVIEW')) {
       pdf.setTextColor(217, 119, 6);
     } else {
       pdf.setTextColor(...TB_NAVY);

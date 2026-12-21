@@ -17,6 +17,7 @@ import { WALL_IMAGE_ACCEPT } from './wall-image';
 import styles from './StructureAddonStudio.module.css';
 
 type PreviewView = 'front' | 'side' | 'top';
+type PhotoFitMode = 'selected' | 'auto';
 type PreviewStatus =
   | { state: 'idle' }
   | { state: 'loading' }
@@ -24,18 +25,16 @@ type PreviewStatus =
       state: 'ready';
       parts: number;
       clashes: number;
+      verified: boolean;
       engine: string;
       overallMm: [number, number, number];
       booleanApproximate: boolean;
       lintFindings: ScultaLintFinding[];
+      warnings: string[];
     }
   | { state: 'error'; message: string };
 
-const isActionableLintFinding = (f: ScultaLintFinding) =>
-  f.severity === 'warn' &&
-  !(f.code === 'THIN_WALL' && /led/i.test(f.part)) &&
-  !(f.code === 'EXTREME_ASPECT' && /rail/i.test(f.part));
-
+const MIN_CLEAR_HEADROOM_MM = 2100;
 const SHARED_PARAM_KEYS = ['W', 'D', 'H', 'WAVE', 'PEAK', 'RADIUS', 'LED'] as const;
 
 function defaultParamsForHost(
@@ -105,6 +104,7 @@ export function StructureAddonStudio({
   };
 
   const [kind, setKind] = useState<StructureKind>(() => initialAddon?.design.kind ?? 'canopy');
+  const [photoFitMode, setPhotoFitMode] = useState<PhotoFitMode>('selected');
   const [mount, setMount] = useState<StructureMount>(() => ({ ...initialMount }));
   const [params, setParams] = useState<Record<string, number>>(() =>
     initialAddon
@@ -164,10 +164,12 @@ export function StructureAddonStudio({
             state: 'ready',
             parts: compiled.manifest.parts.reduce((acc, p) => acc + p.qty, 0),
             clashes: compiled.manifest.clashCount,
+            verified: Boolean(compiled.manifest.verified),
             engine: compiled.engine,
             overallMm: compiled.manifest.overallMm,
             booleanApproximate: Boolean(compiled.booleanApproximate || compiled.manifest.booleanApproximate),
             lintFindings: compiled.lintFindings ?? compiled.manifest.lintFindings ?? [],
+            warnings: compiled.manifest.warnings ?? [],
           });
         })
         .catch((err) => {
@@ -232,15 +234,17 @@ export function StructureAddonStudio({
     setNote('');
     try {
       // Keep metric scale strictly anchored to the current host/editable dimensions.
+      // Respect the explicit user mode (Canopy/Shell) unless Auto-detect is chosen.
       const scale = { width: cad.params.W, height: cad.params.H, depth: cad.params.D };
-      const fit = await estimateStructureFromPhoto(file, 'auto', scale, controller.signal);
+      const preferred: 'auto' | StructureKind = photoFitMode === 'auto' ? 'auto' : kind;
+      const fit = await estimateStructureFromPhoto(file, preferred, scale, controller.signal);
       if (controller.signal.aborted) return;
       const nextParams = structureCad({ kind: fit.kind, params: fit.params }).params;
       setKind(fit.kind);
       setParams(nextParams);
       setDirty(true);
       setNote(
-        `Estimated ${fit.kind === 'canopy' ? 'Parametric Ribbed Canopy' : 'Biomorphic Monolithic Shell'} from photo (${fit.coverage}% silhouette match). All millimeter controls remain editable.`,
+        `Estimated ${fit.kind === 'canopy' ? 'Parametric Ribbed Canopy' : 'Biomorphic Monolithic Shell'} from photo (${fit.coverage}% edge-column coverage). All millimeter controls remain editable.`,
       );
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -317,6 +321,36 @@ export function StructureAddonStudio({
   const activePaths = cad.paths[view];
   const hasRibOverrides = cad.ribs.some((r) => r.value !== 0);
   const totalSavedPieces = savedManifest?.parts.reduce((acc, p) => acc + p.qty, 0) ?? 0;
+  const lowHeadroomWarning =
+    kind === 'canopy' && typeof cad.headroomMm === 'number' && cad.headroomMm < MIN_CLEAR_HEADROOM_MM
+      ? `Low clear headroom (${Math.round(cad.headroomMm)} mm < ${MIN_CLEAR_HEADROOM_MM} mm minimum). Increase Height or reduce Wave, Radius, or Rib thickness.`
+      : null;
+
+  const previewWarnings: string[] = [];
+  if (lowHeadroomWarning) previewWarnings.push(lowHeadroomWarning);
+  for (const w of placement.warnings) {
+    if (!previewWarnings.includes(w)) previewWarnings.push(w);
+  }
+  if (preview.state === 'ready') {
+    for (const w of preview.warnings) {
+      if (!previewWarnings.includes(w)) previewWarnings.push(w);
+    }
+    if (preview.warnings.length === 0) {
+      if (preview.booleanApproximate) {
+        previewWarnings.push(
+          'CAD boolean used an approximate fallback; review geometry or adjust thickness/profile before fabrication.',
+        );
+      }
+      for (const f of preview.lintFindings) {
+        if (f.severity !== 'warn') continue;
+        const msg = `CAD lint (${f.part || f.code}): ${f.message}`;
+        if (!previewWarnings.includes(msg)) previewWarnings.push(msg);
+      }
+    }
+  }
+  const previewNeedsReview =
+    preview.state === 'ready' && (preview.clashes > 0 || !preview.verified || previewWarnings.length > 0);
+  const reviewWarningCount = Math.max(previewWarnings.length, preview.state === 'ready' && !preview.verified ? 1 : 0);
 
   return (
     <section className={styles.studio} aria-label="Parametric Structure Add-on Studio">
@@ -329,29 +363,13 @@ export function StructureAddonStudio({
           </span>
         )}
         {preview.state === 'ready' && (
-          <span
-            className={`${styles.badge} ${
-              preview.clashes > 0 ||
-              preview.booleanApproximate ||
-              preview.lintFindings.some(isActionableLintFinding)
-                ? styles.badgeWarn
-                : ''
-            }`}
-          >
-            {preview.clashes === 0 &&
-            !preview.booleanApproximate &&
-            !preview.lintFindings.some(isActionableLintFinding) ? (
-              <CheckCircle2 size={11} />
-            ) : (
-              <AlertTriangle size={11} />
-            )}
+          <span className={`${styles.badge} ${previewNeedsReview ? styles.badgeWarn : ''}`}>
+            {!previewNeedsReview ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
             {preview.clashes > 0
-              ? `${preview.clashes} Clash`
-              : preview.booleanApproximate
-                ? `Approx bool · ${preview.parts} pcs`
-                : preview.lintFindings.some(isActionableLintFinding)
-                  ? `Lint warn · ${preview.parts} pcs`
-                  : `3D OK · ${preview.parts} pcs`}
+              ? `${preview.clashes} Clash${preview.clashes === 1 ? '' : 'es'}`
+              : previewNeedsReview
+                ? `Review required (${reviewWarningCount} ${reviewWarningCount === 1 ? 'warning' : 'warnings'})`
+                : `3D Verified · ${preview.parts} pcs`}
           </span>
         )}
         {preview.state === 'error' && (
@@ -409,7 +427,13 @@ export function StructureAddonStudio({
         </svg>
         <div className={styles.dims}>
           <span>{view === 'front' ? `Width ${W} mm` : view === 'side' ? `Projection ${D} mm` : `Width ${W} mm`}</span>
-          <span>{view === 'top' ? `Projection ${D} mm` : `Height ${H} mm`}</span>
+          <span>
+            {view === 'top'
+              ? `Projection ${D} mm`
+              : kind === 'canopy' && typeof cad.headroomMm === 'number'
+                ? `Height ${H} mm · Clear ${Math.round(cad.headroomMm)} mm`
+                : `Height ${H} mm`}
+          </span>
         </div>
       </div>
 
@@ -486,6 +510,15 @@ export function StructureAddonStudio({
               void handleEstimateFromPhoto(file);
             }}
           />
+          <select
+            aria-label="Photo estimation mode"
+            className={styles.photoModeSelect}
+            value={photoFitMode}
+            onChange={(e) => setPhotoFitMode(e.target.value as PhotoFitMode)}
+          >
+            <option value="selected">Keep {kind === 'canopy' ? 'Canopy' : 'Shell'}</option>
+            <option value="auto">Auto-detect</option>
+          </select>
           <button
             type="button"
             className={styles.secondaryBtn}
@@ -508,6 +541,21 @@ export function StructureAddonStudio({
                     onChange={(e) => updateParam('LED', e.target.checked ? 1 : 0)}
                   />
                   Warm LED lighting (2700K)
+                </label>
+              );
+            }
+            if (spec.name === 'RING_LED') {
+              if ((cad.params.OCULUS ?? 0) < 20) return null;
+              const disabled = spec.max === 0;
+              return (
+                <label key={spec.name} className={styles.toggle} style={disabled ? { opacity: 0.55 } : undefined}>
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={!disabled && spec.value === 1}
+                    onChange={(e) => updateParam('RING_LED', e.target.checked ? 1 : 0)}
+                  />
+                  Luminous oculus ring LED{disabled ? ' (enable Warm LED)' : ''}
                 </label>
               );
             }
@@ -629,25 +677,14 @@ export function StructureAddonStudio({
           {msg}
         </p>
       ))}
-      {placement.warnings.map((msg, i) => (
+      {previewWarnings.slice(0, 5).map((msg, i) => (
         <p key={`warn-${i}`} className={styles.warn}>
           {msg}
         </p>
       ))}
-      {preview.state === 'ready' && preview.booleanApproximate && (
-        <p className={styles.warn}>
-          CAD boolean used an approximate fallback; review geometry or adjust thickness/profile before fabrication.
-        </p>
+      {previewWarnings.length > 5 && (
+        <p className={styles.warn}>+{previewWarnings.length - 5} more workshop review warnings in fabrication exports.</p>
       )}
-      {preview.state === 'ready' &&
-        preview.lintFindings
-          .filter(isActionableLintFinding)
-          .slice(0, 3)
-          .map((f, i) => (
-            <p key={`lint-${i}`} className={styles.warn}>
-              CAD lint ({f.part || f.code}): {f.message}
-            </p>
-          ))}
       {note && <p className={styles.info}>{note}</p>}
       {error && (
         <p className={styles.error} role="alert">

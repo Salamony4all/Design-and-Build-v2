@@ -246,7 +246,14 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Shop Dra
         data.manifest.clashCount,
         `Template ${tpl.id} had clashes: ${JSON.stringify(data.manifest.contacts.filter((c: { kind: string }) => c.kind === 'Intersecting'))}`,
       ).toBe(0);
-      expect(data.manifest.verified, `Template ${tpl.id} not verified`).toBe(true);
+      expect(
+        data.manifest.parts.every((p: { watertight: boolean }) => p.watertight),
+        `Template ${tpl.id} had non-watertight parts`,
+      ).toBe(true);
+      expect(
+        data.manifest.verified,
+        `Template ${tpl.id} verified flag mismatch (warnings: ${JSON.stringify(data.manifest.warnings)})`,
+      ).toBe((data.manifest.warnings?.length ?? 0) === 0);
       if (!CURVED_TEMPLATES.has(tpl.id)) {
         expect(
           data.manifest.parts.filter((p: { isCurved: boolean }) => p.isCurved).map((p: { name: string }) => p.name),

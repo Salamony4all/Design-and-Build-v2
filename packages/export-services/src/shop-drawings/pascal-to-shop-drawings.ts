@@ -15,10 +15,12 @@ import {
   extractSchematicManifestFromItem,
 } from './cutting-list';
 import {
+  buildPhotoWallProjectedViews,
   buildStructureAddonBoqRows,
   buildStructureAddonProjectedViews,
   buildStructureAddonSpecLines,
   extractStructureAddonMetadata,
+  resolveStructureMetrics,
 } from './structure-addon-export';
 import { analyzeEnclosedFloorGeometry, type DetectedRoom } from './enclosed-area';
 import { buildProjectedViewsFromParts } from './hlr-projection';
@@ -1635,13 +1637,27 @@ function emitItemElevationDetails(
   const h = z1 - z0;
   if (span < 80 || h < 80) return out;
 
-  // Tier 1: Project Sculta HLR front edges (or deterministic Structure Add-on paths) scaled into [u0..u1, z0..z1]
+  // Tier 1: Project Photo wall silhouette (medallion/botanical/panels), Sculta HLR front edges,
+  // deterministic Structure Add-on paths, or part-AABB fallback scaled into [u0..u1, z0..z1].
+  const photoWallViews =
+    it.scultaAssembly?.photoWall
+      ? buildPhotoWallProjectedViews(
+          it.scultaAssembly.photoWall,
+          it.scultaAssembly.hostWallContext,
+          it.scultaAssembly.manifest,
+          it.scultaAssembly.params,
+        )
+      : undefined;
   const scultaFront =
-    it.scultaAssembly?.manifest?.projectedViews?.front?.length
-      ? it.scultaAssembly.manifest.projectedViews.front
-      : it.structureAddon
-        ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly?.manifest).front
-        : undefined;
+    photoWallViews?.front?.length
+      ? photoWallViews.front
+      : it.scultaAssembly?.manifest?.projectedViews?.front?.length
+        ? it.scultaAssembly.manifest.projectedViews.front
+        : it.structureAddon
+          ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly?.manifest).front
+          : it.scultaAssembly?.manifest?.parts?.length
+            ? buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts).front
+            : undefined;
   if (scultaFront && scultaFront.length > 0 && !hidden) {
     const [ow, , oh] = it.scultaAssembly?.manifest?.overallMm ?? [it.wMm, it.dMm, it.hMm];
     const sx = ow > 1 ? span / ow : 1;
@@ -2154,6 +2170,14 @@ function buildInteriorWallElevations(scene: SceneGeometry): { title: string; ent
       );
       // Part balloon tags (P01..P10) directly on IE-10x elevation with collision spacing
       const pv =
+        (addon.scultaAssembly?.photoWall
+          ? buildPhotoWallProjectedViews(
+              addon.scultaAssembly.photoWall,
+              addon.scultaAssembly.hostWallContext,
+              addon.scultaAssembly.manifest,
+              addon.scultaAssembly.params,
+            )
+          : undefined) ??
         addon.scultaAssembly?.manifest?.projectedViews ??
         (addon.structureAddon ? buildStructureAddonProjectedViews(addon.structureAddon, addon.scultaAssembly?.manifest) : undefined);
       const [ow, od, oh] = addon.scultaAssembly?.manifest?.overallMm ?? [aW, addon.dMm, aH];
@@ -2161,7 +2185,7 @@ function buildInteriorWallElevations(scene: SceneGeometry): { title: string; ent
         const sx = ow > 1 ? (au1 - au0) / ow : 1;
         const sz = oh > 1 ? (az1 - az0) / oh : 1;
         const placedBalloons: Point2D[] = [];
-        for (const anc of pv.anchors.slice(0, 10)) {
+        for (const anc of pv.anchors.slice(0, addon.scultaAssembly?.photoWall ? 6 : 10)) {
           if (!anc.front) continue;
           const px = au0 + anc.front.x * sx;
           let py = az0 + anc.front.y * sz;
@@ -2180,6 +2204,7 @@ function buildInteriorWallElevations(scene: SceneGeometry): { title: string; ent
       }
       if (addon.structureAddon) {
         const specLines = buildStructureAddonSpecLines(addon.structureAddon, addon.scultaAssembly?.manifest);
+        const warningLine = specLines.find((l) => l.startsWith('WARNING:'));
         if (specLines[1]) {
           out.push({
             kind: 'text',
@@ -2187,6 +2212,17 @@ function buildInteriorWallElevations(scene: SceneGeometry): { title: string; ent
             position: { x: (au0 + au1) / 2, y: az1 + 290 },
             height: 78,
             text: specLines[1],
+            hAlign: 'center',
+            vAlign: 'middle',
+          });
+        }
+        if (warningLine) {
+          out.push({
+            kind: 'text',
+            layer: 'A-ANNO-TAGS',
+            position: { x: (au0 + au1) / 2, y: az1 + 430 },
+            height: 82,
+            text: warningLine,
             hAlign: 'center',
             vAlign: 'middle',
           });
@@ -2546,9 +2582,14 @@ interface JoinerySheetEntry {
  *   3) Side Cross-Section A-A (true board section slices + ANSI31/ANSI37 poché + D/H dims)
  *   4) Balloon part tags (`P01..Pn`) keyed 1:1 to the embedded Cutting List schedule!
  */
-function buildJoinerySheets(items: readonly ParsedItem[]): {
+function buildJoinerySheets(
+  items: readonly ParsedItem[],
+  workshopStandards?: Partial<WorkshopStandards>,
+  expectedBoqLedLmByAssembly?: ReadonlyMap<string, number>,
+): {
   entries: JoinerySheetEntry[];
   pages: { title: string; entities: CadEntity[]; meta?: CadSheetSpec['sheetMeta'] }[];
+  cuttingList?: ReturnType<typeof buildProjectCuttingList>;
 } {
   const joinery = items.filter((it) => it.isJoinery || Boolean(it.scultaAssembly));
   if (!joinery.length) return { entries: [], pages: [] };
@@ -2562,19 +2603,42 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
   }
   const uniqueItems = [...seen.values()];
 
-  const entries: JoinerySheetEntry[] = uniqueItems
+  const rawEntries: JoinerySheetEntry[] = uniqueItems
     .map((it) => {
       if (it.scultaAssembly?.manifest) {
         const rawViews = it.scultaAssembly.manifest.projectedViews;
         const hasViews = Boolean(rawViews && (rawViews.plan.length > 0 || rawViews.front.length > 0));
+        const photoSilhouette =
+          it.scultaAssembly.photoWall
+            ? buildPhotoWallProjectedViews(
+                it.scultaAssembly.photoWall,
+                it.scultaAssembly.hostWallContext,
+                it.scultaAssembly.manifest,
+                it.scultaAssembly.params,
+              )
+            : undefined;
         const resolvedViews = hasViews
           ? rawViews
-          : it.structureAddon
-            ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly.manifest)
-            : buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts);
+          : photoSilhouette
+            ? photoSilhouette
+            : it.structureAddon
+              ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly.manifest)
+              : buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts);
+        const existingWarnings = [...(it.scultaAssembly.manifest.warnings ?? [])];
+        let verified = it.scultaAssembly.manifest.verified;
+        if (it.structureAddon?.design.kind === 'canopy') {
+          const metrics = resolveStructureMetrics(it.structureAddon);
+          if (metrics.kind === 'canopy' && metrics.upright < 2100) {
+            const msg = `Canopy clear headroom ${Math.round(metrics.upright)} mm is below 2100 mm minimum`;
+            if (!existingWarnings.includes(msg)) existingWarnings.push(msg);
+            verified = false;
+          }
+        }
         const m: FabricationAssemblyManifest = {
           ...it.scultaAssembly.manifest,
           nodeId: it.id,
+          verified,
+          ...(existingWarnings.length ? { warnings: existingWarnings } : {}),
           ...(it.refSn ? { boqRef: it.refSn } : {}),
           projectedViews: resolvedViews,
         };
@@ -2583,6 +2647,16 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
       if (it.structureAddon) {
         const m = extractSchematicManifestFromItem(it);
         m.projectedViews = buildStructureAddonProjectedViews(it.structureAddon, m);
+        if (it.structureAddon.design.kind === 'canopy') {
+          const metrics = resolveStructureMetrics(it.structureAddon);
+          if (metrics.kind === 'canopy' && metrics.upright < 2100) {
+            m.warnings = [
+              ...(m.warnings ?? []),
+              `Canopy clear headroom ${Math.round(metrics.upright)} mm is below 2100 mm minimum`,
+            ];
+            m.verified = false;
+          }
+        }
         return { item: it, manifest: m };
       }
       return {
@@ -2596,6 +2670,21 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
       const bTier = b.manifest.sourceEngine !== 'schematic' ? 0 : 1;
       return aTier - bTier;
     });
+
+  // Run the full cutting-list, stock-nesting, and BOQ parity review BEFORE laying
+  // out J-10x pages so every sheet banner & title block reflects honest verification.
+  const cuttingList = rawEntries.length > 0
+    ? buildProjectCuttingList(
+        rawEntries.map((e) => e.manifest),
+        workshopStandards,
+        expectedBoqLedLmByAssembly ? { expectedBoqLedLmByAssembly } : undefined,
+      )
+    : undefined;
+  const reviewedById = new Map(cuttingList?.assemblies.map((a) => [a.assemblyId, a]) ?? []);
+  const entries: JoinerySheetEntry[] = rawEntries.map((e) => ({
+    ...e,
+    manifest: reviewedById.get(e.manifest.assemblyId) ?? e.manifest,
+  }));
 
   // Paginate cleanly: 1 complex Sculta assembly per sheet, or up to 2 schematic assemblies per sheet.
   const pageGroups: JoinerySheetEntry[][] = [];
@@ -2702,23 +2791,65 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         { kind: 'dimLinear', layer: 'A-ANNO-DIMS', p1: { x: cursorX + w, y: ey }, p2: { x: cursorX + w, y: ey + h }, dimLinePoint: { x: cursorX + w + 280, y: ey + h / 2 }, textOverride: `${Math.round(h)}` },
       );
 
-      // Balloon part callouts (P01..Pn) on Front Elevation with collision avoidance
+      // Balloon part callouts (P01..Pn) on Front Elevation with perimeter leader layout
+      // for dense multi-part assemblies (e.g. botanical medallions) so callouts never stack
+      // on top of the artwork silhouette.
       if (pv?.anchors?.length) {
-        const placedBalloons: Point2D[] = [];
-        for (const anc of pv.anchors.slice(0, 12)) {
-          if (!anc.front) continue;
-          const bx = cursorX + anc.front.x;
-          let by = ey + anc.front.y;
-          let tries = 0;
-          while (tries < 4 && placedBalloons.some((p) => Math.hypot(p.x - bx, p.y - by) < 135)) {
-            by += 145;
-            tries++;
+        const frontAnchors = pv.anchors.filter((a) => Boolean(a.front));
+        const dense = manifest.parts.length > 12 || frontAnchors.length > 8;
+        if (dense) {
+          const shownAnchors = frontAnchors.slice(0, 10);
+          const leftSide: typeof shownAnchors = [];
+          const rightSide: typeof shownAnchors = [];
+          for (const anc of shownAnchors) {
+            if (anc.front!.x <= w * 0.5) leftSide.push(anc);
+            else rightSide.push(anc);
           }
-          placedBalloons.push({ x: bx, y: by });
-          out.push(
-            { kind: 'circle', layer: 'A-MILL-PART', center: { x: bx, y: by }, radius: 55 },
-            { kind: 'text', layer: 'A-MILL-PART', position: { x: bx, y: by }, height: 48, text: anc.partTag, hAlign: 'center', vAlign: 'middle' },
-          );
+          const emitPerimeterSide = (list: typeof shownAnchors, isLeft: boolean) => {
+            list.sort((a, b) => b.front!.y - a.front!.y);
+            const n = list.length;
+            const slotGap = Math.max(165, h / Math.max(n + 1, 2));
+            const topY = ey + h - 80;
+            const bx = isLeft ? cursorX - 210 : cursorX + w + 210;
+            list.forEach((anc, idx) => {
+              const ax = cursorX + anc.front!.x;
+              const ay = ey + anc.front!.y;
+              const by = Math.max(ey + 60, topY - idx * slotGap);
+              const edgeX = isLeft ? bx + 55 : bx - 55;
+              out.push(
+                { kind: 'line', layer: 'A-MILL-PART', a: { x: edgeX, y: by }, b: { x: ax, y: ay } },
+                { kind: 'circle', layer: 'A-MILL-PART', center: { x: bx, y: by }, radius: 52 },
+                { kind: 'text', layer: 'A-MILL-PART', position: { x: bx, y: by }, height: 44, text: anc.partTag, hAlign: 'center', vAlign: 'middle' },
+              );
+            });
+          };
+          emitPerimeterSide(leftSide, true);
+          emitPerimeterSide(rightSide, false);
+          if (manifest.parts.length > shownAnchors.length) {
+            out.push({
+              kind: 'text',
+              layer: 'A-ANNO-TAGS',
+              position: { x: cursorX, y: ey - 335 },
+              height: 52,
+              text: `CALLOUTS: ${shownAnchors.length} KEY OF ${manifest.parts.length} PARTS (SEE CUT LIST BELOW / XLSX)`,
+            });
+          }
+        } else {
+          const placedBalloons: Point2D[] = [];
+          for (const anc of frontAnchors.slice(0, 12)) {
+            const bx = cursorX + anc.front!.x;
+            let by = ey + anc.front!.y;
+            let tries = 0;
+            while (tries < 4 && placedBalloons.some((p) => Math.hypot(p.x - bx, p.y - by) < 135)) {
+              by += 145;
+              tries++;
+            }
+            placedBalloons.push({ x: bx, y: by });
+            out.push(
+              { kind: 'circle', layer: 'A-MILL-PART', center: { x: bx, y: by }, radius: 55 },
+              { kind: 'text', layer: 'A-MILL-PART', position: { x: bx, y: by }, height: 48, text: anc.partTag, hAlign: 'center', vAlign: 'middle' },
+            );
+          }
         }
       }
 
@@ -2750,18 +2881,28 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         { kind: 'dimLinear', layer: 'A-ANNO-DIMS', p1: { x: sx, y: ey + h }, p2: { x: sx + sideSpanD, y: ey + h }, dimLinePoint: { x: sx + sideSpanD / 2, y: ey + h + 260 }, textOverride: `${Math.round(d)}` },
       );
 
-      // Dedicated Structure Add-on Specification Callout block placed cleanly in the open
-      // zone below Side Section A-A (to the right of Plan View, well above the cut list).
+      // Dedicated Structure Add-on Specification Callout & Review Warnings block
+      // placed cleanly in the open zone below Side Section A-A.
+      const calloutLines: string[] = [];
       if (j.structureAddon) {
-        const specLines = buildStructureAddonSpecLines(j.structureAddon, manifest);
-        const specTopY = Math.max(planSpanY, 480);
-        const lineStep = 125;
-        specLines.forEach((line, idx) => {
+        calloutLines.push(...buildStructureAddonSpecLines(j.structureAddon, manifest));
+      }
+      if (!manifest.verified && manifest.warnings.length > 0) {
+        const existingSet = new Set(calloutLines);
+        for (const wMsg of manifest.warnings.slice(0, 3)) {
+          const formatted = `REVIEW: ${wMsg.slice(0, 88)}`;
+          if (!existingSet.has(formatted)) calloutLines.push(formatted);
+        }
+      }
+      if (calloutLines.length > 0) {
+        const specTopY = Math.max(planSpanY, 560);
+        const lineStep = 120;
+        calloutLines.forEach((line, idx) => {
           out.push({
             kind: 'text',
             layer: 'A-ANNO-TAGS',
             position: { x: sx, y: specTopY - idx * lineStep },
-            height: 54,
+            height: 52,
             text: line,
           });
         });
@@ -2780,7 +2921,9 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         ? 'WORKSHOP VERIFIED - 0 CLASHES'
         : manifest.clashCount > 0
           ? `WARNING: ${manifest.clashCount} CLASHES`
-          : 'SCHEMATIC ESTIMATE';
+          : manifest.sourceEngine === 'schematic'
+            ? 'SCHEMATIC ESTIMATE'
+            : `REVIEW REQUIRED (${manifest.warnings.length} ${manifest.warnings.length === 1 ? 'WARNING' : 'WARNINGS'})`;
 
       const emitCutTable = (originX: number, rows: typeof manifest.parts, titleText: string) => {
         const totalRows = 1 + rows.length;
@@ -2821,10 +2964,10 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         return tableBotY;
       };
 
-      const useTwoColTable = group.length === 1 && manifest.parts.length > 14 && w >= tableW * 1.25;
+      const useTwoColTable = group.length === 1 && manifest.parts.length > 14;
       const twoColGap = 420;
-      const firstBatch = manifest.parts.slice(0, useTwoColTable ? 14 : (group.length === 1 ? 20 : 14));
-      const secondBatch = useTwoColTable ? manifest.parts.slice(14, 28) : [];
+      const firstBatch = manifest.parts.slice(0, useTwoColTable ? 20 : (group.length === 1 ? 20 : 14));
+      const secondBatch = useTwoColTable ? manifest.parts.slice(20, 40) : [];
       const firstBotY = emitCutTable(
         cursorX,
         firstBatch,
@@ -2844,7 +2987,7 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
           layer: 'A-ANNO-TAGS',
           position: { x: cursorX, y: firstBotY - 120 },
           height: 58,
-          text: `+ ${manifest.parts.length - shownCount} MORE PARTS IN CUTTING LIST XLSX (${manifest.parts.length} TOTAL)`,
+          text: `TRUNCATED: SHOWING ${shownCount} OF ${manifest.parts.length} PARTS — FULL SCHEDULE IN CUTTING LIST XLSX`,
         });
       }
 
@@ -2872,12 +3015,13 @@ function buildJoinerySheets(items: readonly ParsedItem[]): {
         assemblyId: first.manifest.assemblyId,
         previewPngDataUrl: first.previewPngDataUrl,
         clashCount: group.reduce((s, g) => s + g.manifest.clashCount, 0),
+        warningCount: group.reduce((s, g) => s + g.manifest.warnings.length, 0),
         verified: group.every((g) => g.manifest.verified),
       },
     };
   });
 
-  return { entries, pages };
+  return { entries, pages, cuttingList };
 }
 
 function buildSheetSpec(
@@ -3292,8 +3436,20 @@ export function buildShopDrawingDocument(
     );
   }
 
+  // Build Structure Add-on BOQ first so LED quantities can be cross-checked
+  // against the cutting-list hardware schedule (>1% mismatch triggers review).
+  const structureBoq = buildStructureAddonBoqRows(rawNodes);
+  const expectedBoqLedLmByAssembly = new Map<string, number>();
+  for (const row of structureBoq) {
+    if (row.code !== 'FAB-LED') continue;
+    const rawNode = rawNodes[row.nodeId] as Record<string, unknown> | undefined;
+    const sculta = (rawNode?.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined)?.scultaAssembly;
+    const asmId = sculta?.manifest?.assemblyId ?? row.nodeId;
+    expectedBoqLedLmByAssembly.set(asmId, (expectedBoqLedLmByAssembly.get(asmId) ?? 0) + row.qty);
+  }
+
   // Row 3: Paginated Joinery & Custom Fabrication Sheets (J-101..J-10n)
-  const joineryBuilt = buildJoinerySheets(scene.items);
+  const joineryBuilt = buildJoinerySheets(scene.items, opts.workshopStandards, expectedBoqLedLmByAssembly);
   const joineryLayers = ['A-MILL', 'A-MILL-DETL', 'A-MILL-HID', 'A-MILL-CUT', 'A-MILL-PART', 'A-SECT-PATT', 'A-ANNO-DIMS', 'A-ANNO-TAGS'];
   joineryBuilt.pages.forEach((page, idx) => {
     registerRegion(
@@ -3309,10 +3465,7 @@ export function buildShopDrawingDocument(
   });
 
   const fabricationAssemblies = joineryBuilt.entries.map((e) => e.manifest);
-  const cuttingList = fabricationAssemblies.length > 0
-    ? buildProjectCuttingList(fabricationAssemblies, opts.workshopStandards)
-    : undefined;
-  const structureBoq = buildStructureAddonBoqRows(rawNodes);
+  const cuttingList = joineryBuilt.cuttingList;
 
   const blocks: CadBlockDef[] = [
     {

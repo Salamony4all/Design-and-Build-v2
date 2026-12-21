@@ -8,6 +8,7 @@ import {
   FillRule,
   JoinType,
   area,
+  difference,
   inflatePaths,
   intersect,
   ramerDouglasPeucker,
@@ -513,6 +514,23 @@ export function discPolygonMm(
     const theta = (i * 2 * Math.PI) / n;
     return [disc.cx + disc.r * Math.cos(theta), disc.cz + disc.r * Math.sin(theta)];
   });
+}
+
+/** Positive face contact, excluding any openings cut out of both solids. */
+export function polygonsOverlapMm(
+  a: readonly Point2D[],
+  b: readonly Point2D[],
+  openings: readonly { x0: number; x1: number; z0: number; z1: number }[] = [],
+): boolean {
+  const scale = DEFAULT_MM_SCALE;
+  let shared = intersect([toPath64(a, scale)], [toPath64(b, scale)], FillRule.NonZero);
+  if (shared.length && openings.length) {
+    const voids = openings.map(({ x0, x1, z0, z1 }) =>
+      toPath64([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], scale),
+    );
+    shared = difference(shared, voids, FillRule.NonZero);
+  }
+  return Math.abs(shared.reduce((sum, path) => sum + area(path), 0)) > 0;
 }
 
 /**

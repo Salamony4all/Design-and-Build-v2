@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   buildProjectCuttingList,
   parseGlbMeshesMm,
+  resolveStructureMetrics,
 } from 'design-build-export-services';
 import { compileScultaServerRequest } from './compile-sculta-server';
 import { structureCad } from './structure-cad';
@@ -94,7 +95,10 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Structur
     expect(compiled.engine).toBe('sculta-worker');
     expect(compiled.manifest.clashCount).toBe(0);
     expect(compiled.booleanApproximate).toBe(false);
-    expect(compiled.manifest.verified).toBe(true);
+    // Honest verification gate: Sculta Layer-A warns on thin 7 mm LED strips & 4.2 m slender rails,
+    // so manifest.verified MUST stay false while warnings are surfaced instead of suppressed.
+    expect(compiled.manifest.warnings.length).toBeGreaterThan(0);
+    expect(compiled.manifest.verified).toBe(false);
     expect(compiled.manifest.parts.every((p) => p.watertight)).toBe(true);
     // All contacts are clean flush seats (zero Intersecting clashes) and all lint findings
     // are forwarded without dropping (only slender LED THIN_WALL / long rail EXTREME_ASPECT heuristics).
@@ -140,13 +144,34 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Structur
     expect(postParts.every((p) => p.role === 'linear')).toBe(true);
     expect(ribParts.every((p) => p.role === 'battens')).toBe(true);
     expect(ledParts.every((p) => p.role === 'hardware')).toBe(true);
+    // All curved canopy LED strips have consistent ribbon cross-section (12x7 mm) and modeled arc lengths
+    for (const lp of ledParts) {
+      expect(lp.cutMm[1]).toBe(12);
+      expect(lp.cutMm[2]).toBe(7);
+      expect(lp.linearLengthMm).toBeGreaterThan(500);
+      expect(lp.cncOps.some((op) => op.kind === 'miter')).toBe(false);
+    }
+    // Curved timber ribs never generate false MITER CNC ops
+    expect(ribParts.every((p) => p.cncOps.every((op) => op.kind !== 'miter'))).toBe(true);
 
     const cutReport = buildProjectCuttingList([compiled.manifest]);
     expect(cutReport.linearNesting.length).toBeGreaterThan(0);
     expect(cutReport.sheetNesting).toHaveLength(0);
+    // Freestanding / 4-post canopy must NOT receive wall-hung French cleats (HW-ZCLIP-ALU)
+    expect(cutReport.hardwareSchedule.some((h) => h.code === 'HW-ZCLIP-ALU')).toBe(false);
+    // Curved LED schedule lm matches BOQ centerline arc length within 0.02 m
     const ledHw = cutReport.hardwareSchedule.filter((r) => r.code === 'LED_WARM_2700K');
     expect(ledHw.length).toBeGreaterThan(0);
-    expect(ledHw.every((r) => r.unit === 'lm' && r.qty > 0)).toBe(true);
+    const totalExcelLedLm = ledHw.reduce((s, r) => s + r.qty, 0);
+    const canopyMetrics = resolveStructureMetrics({
+      hostId: 'wall_test',
+      design,
+      mount: { face: 'front', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    });
+    expect(canopyMetrics.kind).toBe('canopy');
+    if (canopyMetrics.kind === 'canopy') {
+      expect(Math.abs(totalExcelLedLm - canopyMetrics.ledLinearM)).toBeLessThanOrEqual(0.02);
+    }
   });
 
   it('compiles a Biomorphic Monolithic Shell with oculus skylight & cove LED to watertight GLB, STEP AP214, and 3-view SVG with 0 clashes', async () => {
@@ -193,16 +218,21 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Structur
     expect(compiled!.engine).toBe('sculta-worker');
     expect(compiled!.manifest.clashCount).toBe(0);
     expect(compiled!.booleanApproximate).toBe(false);
-    expect(compiled!.manifest.verified).toBe(true);
-    expect(compiled!.manifest.parts.every((p) => p.watertight)).toBe(true);
+    // Soffit-seated cove_led eliminates GRAZING_GAP / NearGap cleanly!
     expect(compiled!.manifest.contacts.some((c) => c.kind === 'Intersecting')).toBe(false);
-    // continuous_shell itself has zero lint findings (only thin cove_led strip may trigger THIN_WALL)
+    expect(compiled!.manifest.contacts.some((c) => c.kind === 'NearGap')).toBe(false);
+    expect((compiled!.lintFindings ?? []).some((f) => f.code === 'GRAZING_GAP')).toBe(false);
+    expect(compiled!.manifest.parts.every((p) => p.watertight)).toBe(true);
+    // Honest verification gate: cove_led THIN_WALL warning keeps verified=false while warnings are surfaced
+    expect(compiled!.manifest.warnings.length).toBeGreaterThan(0);
+    expect(compiled!.manifest.verified).toBe(false);
+    // continuous_shell itself has zero lint findings (only thin cove_led strip triggers THIN_WALL)
     const unexpectedShellLint = (compiled!.lintFindings ?? []).filter(
       (f) => !(f.code === 'THIN_WALL' && /led/i.test(f.part)),
     );
     expect(unexpectedShellLint).toEqual([]);
 
-    // Without the thin LED strip, Sculta Layer-A lint reports strictly lintClean === true
+    // Without the thin LED strip, Sculta Layer-A lint reports strictly lintClean === true AND verified === true!
     const bareShell = await compileScultaServerRequest(
       {
         assemblyId: 'live_shell_no_led',
@@ -218,6 +248,45 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Structur
     expect(bareShell.lintClean).toBe(true);
     expect(bareShell.lintFindings).toEqual([]);
     expect(bareShell.booleanApproximate).toBe(false);
+    expect(bareShell.manifest.verified).toBe(true);
+
+    // Optional luminous oculus ring LED (RING_LED: 1) compiles watertight with 0 clashes and BOQ LED parity
+    const ringDesign = { kind: 'shell' as const, params: { ...design.params, RING_LED: 1 } };
+    const ringShell = await compileScultaServerRequest(
+      {
+        assemblyId: 'live_shell_ring_led',
+        name: 'Sculpted shell with oculus ring',
+        category: 'joinery',
+        script: structureCad(ringDesign).script,
+        includeStep: false,
+        includePng: false,
+        includeSvg: false,
+      },
+      { requireSculta: true },
+    );
+    expect(ringShell.manifest.clashCount).toBe(0);
+    expect(ringShell.booleanApproximate).toBe(false);
+    expect(ringShell.manifest.parts.every((p) => p.watertight)).toBe(true);
+    expect(ringShell.manifest.contacts.some((c) => c.kind === 'NearGap')).toBe(false);
+    expect((ringShell.lintFindings ?? []).some((f) => f.code === 'GRAZING_GAP')).toBe(false);
+    const ringPart = ringShell.manifest.parts.find((p) => p.name === 'oculus_ring_led');
+    expect(ringPart).toBeDefined();
+    expect(ringPart!.linearLengthMm).toBeGreaterThan(1100);
+    const ringCutReport = buildProjectCuttingList([ringShell.manifest]);
+    const ringExcelLedLm = ringCutReport.hardwareSchedule
+      .filter((r) => r.code === 'LED_WARM_2700K')
+      .reduce((s, r) => s + r.qty, 0);
+    const ringMetrics = resolveStructureMetrics({
+      hostId: 'item_test',
+      design: ringDesign,
+      mount: { face: 'surround', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    });
+    expect(ringMetrics.kind).toBe('shell');
+    if (ringMetrics.kind === 'shell') {
+      expect(ringMetrics.ringLed).toBe(true);
+      expect(ringMetrics.oculusRingLedLinearM).toBeGreaterThan(1.1);
+      expect(Math.abs(ringExcelLedLm - ringMetrics.totalLedLinearM)).toBeLessThanOrEqual(0.02);
+    }
 
     expect(compiled!.manifest.overallMm[0]).toBeCloseTo(3600, -1);
     expect(compiled!.manifest.overallMm[1]).toBeCloseTo(1600, -1);

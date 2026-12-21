@@ -135,22 +135,44 @@ export async function makeCuttingListExcelBuffer(
   const avgSheetYieldPct = totalSheetGrossM2 > 0 ? (totalSheetNetM2 / totalSheetGrossM2) * 100 : 0;
   const totalLinearBars = report.linearNesting.reduce((s, m) => s + m.barsRequired, 0);
   const totalLinearNetM = report.linearNesting.reduce((s, m) => s + m.totalLinearM, 0);
+  const totalLinearStockM = report.linearNesting.reduce((s, m) => s + m.stockLinearM, 0);
+  const totalOversizeLinear = report.linearNesting.reduce((s, m) => s + m.oversizeCuts.length, 0);
+  const totalUnnestedSheets = (report.unnestedSheetParts ?? []).length;
   const totalEdgeBandM = report.assemblies.reduce(
     (sum, a) => sum + a.parts.reduce((ps, p) => ps + edgeBandingLinearM(p.cutMm, p.edgeBanding, p.qty), 0),
     0,
   );
   const verifiedCount = report.assemblies.filter((a) => a.verified).length;
+  const schematicCount = report.assemblies.filter((a) => a.sourceEngine === 'schematic').length;
+  const reviewCount = report.assemblies.length - verifiedCount - schematicCount;
+  const totalWarnings = report.assemblies.reduce((s, a) => s + a.warnings.length, 0);
 
   const kpiRows: [string, string | number, string][] = [
     ['Standard Sheet Format', `${report.standards.sheetSizeMm[0]} × ${report.standards.sheetSizeMm[1]} mm`, 'Default board stock'],
     ['Saw Kerf / Sheet Trim', `${report.standards.kerfMm} mm / ${report.standards.sheetTrimMm} mm`, 'Deducted in 2D guillotine nesting'],
     ['Linear Timber / Metal Stock', `${report.standards.linearStockMm} mm`, '1D Best-Fit Decreasing bar packing'],
     ['Edge-Banding Deduction', report.standards.deductEdgeBanding ? `Enabled (${report.standards.defaultEdgeBandMm} mm default)` : 'Disabled', 'Saw-cut dims = finished - EB'],
-    ['Total Joinery / Wall Assemblies', report.assemblies.length, `${verifiedCount} CAD-verified, ${report.assemblies.length - verifiedCount} schematic`],
+    ['Total Joinery / Wall Assemblies', report.assemblies.length, `${verifiedCount} verified, ${reviewCount} review required, ${schematicCount} schematic`],
     ['Total Individual Cut Pieces', report.totalParts, 'Sum across all assemblies & quantities'],
-    ['Assembly Clash Check', report.totalClashes === 0 ? 'CLEAN (0 clashes)' : `${report.totalClashes} CLASH(ES) FLAGGED`, 'Sculta Layer-A contact verification'],
-    ['Sheet Stock Required', `${totalSheets} sheets`, `${avgSheetYieldPct.toFixed(1)}% average sheet yield`],
-    ['Linear Stock Required', `${totalLinearBars} bars`, `${totalLinearNetM.toFixed(1)} lm net cut length`],
+    [
+      'Assembly Verification Gate',
+      report.totalClashes > 0
+        ? `${report.totalClashes} CLASH(ES) FLAGGED`
+        : totalWarnings > 0
+          ? `REVIEW REQUIRED (${totalWarnings} WARNINGS)`
+          : 'VERIFIED CLEAN (0 CLASHES)',
+      'Watertight + contact continuity + lint + stock + BOQ parity',
+    ],
+    [
+      'Sheet Stock Required',
+      `${totalSheets} sheets`,
+      `${avgSheetYieldPct.toFixed(1)}% avg yield${totalUnnestedSheets > 0 ? ` · ${totalUnnestedSheets} unnested/oversize row(s)` : ''}`,
+    ],
+    [
+      'Linear Stock Required',
+      `${totalLinearBars} bars`,
+      `${totalLinearStockM.toFixed(2)} lm stock allocated / ${totalLinearNetM.toFixed(2)} lm net cut${totalOversizeLinear > 0 ? ` · ${totalOversizeLinear} OVERSIZE` : ''}`,
+    ],
     ['Edge Banding Linear Total', `${totalEdgeBandM.toFixed(1)} lm`, 'Add +15% workshop lead-in allowance'],
   ];
 
@@ -163,8 +185,12 @@ export async function makeCuttingListExcelBuffer(
     r.eachCell((cell, col) => {
       cell.font = { name: 'Calibri', size: 10, bold: col === 1 || col === 2 };
       cell.border = thinBorder;
-      if (k === 'Assembly Clash Check') {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: report.totalClashes === 0 ? OK_BG : WARN_BG } };
+      if (k === 'Assembly Verification Gate') {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: report.totalClashes === 0 && totalWarnings === 0 ? OK_BG : WARN_BG },
+        };
       } else if (idx % 2 === 1) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
       }
@@ -176,6 +202,13 @@ export async function makeCuttingListExcelBuffer(
   styleTableHeader(hdrAsm, ACCENT);
   report.assemblies.forEach((asm, idx) => {
     const [w, d, h] = asm.overallMm.map((n) => Math.round(n));
+    const asmStatus = asm.verified
+      ? 'VERIFIED'
+      : asm.clashCount > 0
+        ? `CLASH (${asm.clashCount})`
+        : asm.sourceEngine === 'schematic'
+          ? 'SCHEMATIC'
+          : `REVIEW REQUIRED (${asm.warnings.length}W)`;
     const r = wsSum.addRow([
       asm.assemblyId,
       asm.name,
@@ -183,7 +216,7 @@ export async function makeCuttingListExcelBuffer(
       `${w} × ${d} × ${h}`,
       asm.parts.length,
       asm.sourceEngine,
-      asm.verified ? 'VERIFIED' : asm.clashCount > 0 ? `CLASH (${asm.clashCount})` : 'SCHEMATIC',
+      asmStatus,
     ]);
     r.height = 19;
     r.eachCell((cell, col) => {
@@ -197,8 +230,27 @@ export async function makeCuttingListExcelBuffer(
       }
     });
   });
+
+  if (totalWarnings > 0) {
+    wsSum.addRow([]);
+    const warnHdr = wsSum.addRow(['Assembly', 'Review Warning / Action Required', '', '', '', '', '']);
+    wsSum.mergeCells(warnHdr.number, 2, warnHdr.number, 7);
+    styleTableHeader(warnHdr, NAVY);
+    for (const asm of report.assemblies) {
+      for (const msg of asm.warnings) {
+        const wr = wsSum.addRow([asm.name, msg, '', '', '', '', '']);
+        wsSum.mergeCells(wr.number, 2, wr.number, 7);
+        wr.height = 19;
+        wr.eachCell((cell) => {
+          cell.font = { name: 'Calibri', size: 9.5 };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: WARN_BG } };
+          cell.border = thinBorder;
+        });
+      }
+    }
+  }
   wsSum.columns = [
-    { width: 28 }, { width: 32 }, { width: 18 }, { width: 22 }, { width: 12 }, { width: 16 }, { width: 16 },
+    { width: 28 }, { width: 32 }, { width: 18 }, { width: 22 }, { width: 12 }, { width: 16 }, { width: 26 },
   ];
 
   // =========================================================================
@@ -237,6 +289,7 @@ export async function makeCuttingListExcelBuffer(
     for (const p of asm.parts) {
       const cncText = [
         ...p.cncOps.map((c) => c.label),
+        p.linearLengthMm ? `CURVED CENTERLINE ${Math.round(p.linearLengthMm)} mm` : '',
         p.isCurved ? 'CURVED/CNC TEMPLATE' : '',
         p.schematic ? 'SCHEMATIC EST.' : '',
         p.notes ?? '',
@@ -389,9 +442,45 @@ export async function makeCuttingListExcelBuffer(
       }
     }
   }
+  const unnestedParts = report.unnestedSheetParts ?? [];
+  if (unnestedParts.length > 0) {
+    wsSheet.addRow([]);
+    const unHdr = wsSheet.addRow([
+      'UNNESTED / OVERSIZE / PROFILE PARTS',
+      'Material Code',
+      'Thk (mm)',
+      'Assembly',
+      'Part Tag',
+      'Part Name',
+      'Cut L × W (mm)',
+      'Qty',
+      'Reason / Action Required',
+    ]);
+    styleTableHeader(unHdr, NAVY);
+    for (const u of unnestedParts) {
+      const r = wsSheet.addRow([
+        'REVIEW REQUIRED',
+        u.materialCode,
+        Number(u.thicknessMm.toFixed(1)),
+        u.assemblyId,
+        u.partTag,
+        u.partName,
+        `${Math.round(u.lengthMm)} × ${Math.round(u.widthMm)}`,
+        u.qty,
+        u.reason,
+      ]);
+      r.height = 19;
+      r.eachCell((cell, col) => {
+        cell.font = { name: 'Calibri', size: 9.5, bold: col === 1 || col === 9 };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: WARN_BG } };
+        cell.border = thinBorder;
+        if (col === 3 || col === 8) cell.alignment = { horizontal: 'right' };
+      });
+    }
+  }
   wsSheet.columns = [
-    { width: 24 }, { width: 28 }, { width: 12 }, { width: 16 }, { width: 20 },
-    { width: 13 }, { width: 14 }, { width: 16 }, { width: 16 },
+    { width: 24 }, { width: 28 }, { width: 12 }, { width: 18 }, { width: 14 },
+    { width: 20 }, { width: 16 }, { width: 10 }, { width: 42 },
   ];
 
   // =========================================================================
@@ -401,8 +490,8 @@ export async function makeCuttingListExcelBuffer(
   styleBanner(
     wsLin,
     '1D LINEAR STOCK CUTTING PLAN (TIMBER BATTENS & METAL PROFILES)',
-    `Best-Fit Decreasing packing into ${report.standards.linearStockMm} mm standard lengths with ${report.standards.kerfMm} mm saw kerf.`,
-    8,
+    `Best-Fit Decreasing packing into ${report.standards.linearStockMm} mm standard lengths with ${report.standards.kerfMm} mm saw kerf. Oversize cuts require splice approval or longer stock.`,
+    9,
   );
   wsLin.addRow([]);
   const linHdr = wsLin.addRow([
@@ -411,36 +500,48 @@ export async function makeCuttingListExcelBuffer(
     'Section W×T (mm)',
     'Stock Len (mm)',
     'Bars Req.',
-    'Net Length (lm)',
+    'Stock Alloc (lm)',
+    'Net Cut (lm)',
     'Waste (%)',
-    'Sample Bar Cut Breakdown',
+    'Bar Cut Breakdown / Oversize Flags',
   ]);
   styleTableHeader(linHdr, ACCENT);
   report.linearNesting.forEach((ln, idx) => {
     const sampleBars = ln.bars
       .slice(0, 4)
-      .map((b) => `#${b.barIndex + 1}: [${b.cuts.map((c) => Math.round(c.lengthMm)).join('+')}] off ${Math.round(b.offcutMm)}mm`)
+      .map((b) => `#${b.barIndex}: [${b.cuts.map((c) => Math.round(c.lengthMm)).join('+')}] off ${Math.round(b.offcutMm)}mm`)
       .join(' | ');
+    const oversizeNote = ln.oversizeCuts.length > 0
+      ? `OVERSIZE / SPLICE REQUIRED (${ln.oversizeCuts.length} cut${ln.oversizeCuts.length === 1 ? '' : 's'}: ${ln.oversizeCuts.slice(0, 4).map((c) => `${c.partTag} ${Math.round(c.lengthMm)}mm`).join(', ')})`
+      : '';
+    const breakdown = [oversizeNote, sampleBars].filter(Boolean).join(' | ');
     const r = wsLin.addRow([
       ln.materialCode,
       ln.materialName,
       `${ln.sectionMm[0]}×${ln.sectionMm[1]}`,
       ln.stockLengthMm,
       ln.barsRequired,
+      Number(ln.stockLinearM.toFixed(2)),
       Number(ln.totalLinearM.toFixed(2)),
-      Number(ln.wastePct.toFixed(1)),
-      sampleBars || '—',
+      ln.wastePct !== null ? Number(ln.wastePct.toFixed(1)) : 'N/A',
+      breakdown || '—',
     ]);
     r.height = 20;
+    const isOversize = ln.oversizeCuts.length > 0;
     r.eachCell((cell, col) => {
-      cell.font = { name: 'Calibri', size: 9.5, bold: col === 5 };
+      cell.font = { name: 'Calibri', size: 9.5, bold: col === 5 || (isOversize && col === 9) };
       cell.border = thinBorder;
-      if (col >= 4 && col <= 7) cell.alignment = { horizontal: 'right' };
-      if (idx % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+      if (col >= 4 && col <= 8) cell.alignment = { horizontal: 'right' };
+      if (isOversize) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: WARN_BG } };
+      } else if (idx % 2 === 1) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+      }
     });
   });
   wsLin.columns = [
-    { width: 24 }, { width: 28 }, { width: 16 }, { width: 14 }, { width: 11 }, { width: 14 }, { width: 11 }, { width: 52 },
+    { width: 24 }, { width: 28 }, { width: 16 }, { width: 14 }, { width: 11 },
+    { width: 15 }, { width: 13 }, { width: 11 }, { width: 58 },
   ];
 
   // =========================================================================

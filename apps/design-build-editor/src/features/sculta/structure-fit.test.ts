@@ -147,4 +147,67 @@ describe('structure-fit', () => {
     expect(fit.params.W).toBe(scale.width);
     expect(fit.params.WAVE).toBeGreaterThan(0);
   });
+
+  it('suppresses floating overhead signage/wordmarks in the top band so canopy crown peak stays on the real arch', () => {
+    const w = 320;
+    const h = 240;
+    const crownRow = (x: number) => {
+      const u = x / (w - 1);
+      // Real canopy crests near u = 0.50 (y ~ 34) and slopes down to y ~ 92 at the right edge
+      return Math.round(92 - 58 * Math.sin(Math.PI * u));
+    };
+
+    const photo = makePhoto(w, h, (x, y) => {
+      // Bright floating overhead wordmark/signage bars in top-right dark ceiling void
+      if (x >= 210 && x <= 305 && y >= 14 && y <= 24) {
+        const letterStroke = (x - 210) % 10 < 5;
+        if (letterStroke) return { r: 245, g: 245, b: 248, depth: 0 };
+      }
+      if (y < crownRow(x)) return { r: 16, g: 18, b: 22, depth: 0 };
+      return { r: 210, g: 205, b: 196, depth: 0 };
+    });
+
+    const fit = fitStructure(photo, 'canopy', scale);
+    expect(fit.kind).toBe('canopy');
+    // Peak stays near the true center arch (~50%), never pulled to the 75-95% signage band
+    expect(fit.params.PEAK).toBeGreaterThanOrEqual(40);
+    expect(fit.params.PEAK).toBeLessThanOrEqual(62);
+  });
+
+  it('does not misclassify a smooth shell with lower-interior vertical slats as a canopy and respects explicit Shell mode', () => {
+    const w = 320;
+    const h = 240;
+    const crownRow = (x: number) => {
+      const u = x / (w - 1);
+      return Math.round(58 - 22 * Math.sin(Math.PI * u));
+    };
+
+    const shellWithLowerSlats = makePhoto(w, h, (x, y) => {
+      if (y < crownRow(x)) return { r: 14, g: 16, b: 20, depth: 0 };
+      // Smooth monolithic shell upper body (y < 58% of h)
+      if (y < h * 0.58) return { r: 215, g: 206, b: 190, depth: 0 };
+      // Vertical decorative wood slats strictly in the lower interior opening (y >= 58% of h)
+      if (x >= 40 && x <= 280 && y < h * 0.9) {
+        const stripe = (x % 14) < 6 ? 210 : 62;
+        return { r: stripe, g: Math.round(stripe * 0.85), b: Math.round(stripe * 0.65), depth: 0 };
+      }
+      return { r: 190, g: 182, b: 170, depth: 0 };
+    });
+
+    const autoFit = fitStructure(shellWithLowerSlats, 'auto', scale);
+    expect(autoFit.detected).toBe('shell');
+    expect(autoFit.kind).toBe('shell');
+
+    // Even on a strongly ribbed image, explicit preferred='shell' keeps kind='shell'
+    const ribbedCanopy = makePhoto(w, h, (x, y) => {
+      if (y < crownRow(x)) return { r: 16, g: 18, b: 22, depth: 0 };
+      const phase = ((x % 22) / 22) * Math.PI * 2;
+      const hi = Math.max(0, Math.cos(phase)) ** 4;
+      const v = Math.round(78 + 155 * hi);
+      return { r: v, g: Math.round(v * 0.9), b: Math.round(v * 0.78), depth: 0 };
+    });
+    const forcedShell = fitStructure(ribbedCanopy, 'shell', scale);
+    expect(forcedShell.detected).toBe('canopy');
+    expect(forcedShell.kind).toBe('shell');
+  });
 });

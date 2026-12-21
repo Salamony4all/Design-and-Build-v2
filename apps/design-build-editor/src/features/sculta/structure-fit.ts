@@ -29,7 +29,9 @@ export function traceStructureCrown(img: PhotoSamples, gray: Float32Array) {
   const { width: w, height: h, depth } = img;
   const start = Math.max(4, Math.round(h * 0.034));
   const stop = Math.floor(h * 0.57);
-  const stride = Math.max(2, Math.round(h * 0.009)) * w;
+  const strideY = Math.max(2, Math.round(h * 0.009));
+  const stride = strideY * w;
+  const headerBandY = Math.round(h * 0.26);
 
   let depthMin = Infinity;
   let depthMax = -Infinity;
@@ -62,6 +64,53 @@ export function traceStructureCrown(img: PhotoSamples, gray: Float32Array) {
       } else {
         // Without a depth channel, allow both bright-on-dark and dark-on-bright silhouettes.
         power = clamp(Math.abs(edge) / 75) * 0.68 + clamp(edge / 120) * 0.22;
+      }
+
+      // Suppress floating overhead headers, signage/wordmarks, and thin ceiling trusses:
+      // a true canopy/shell crown stays backed by solid structure below the edge, whereas
+      // floating text or ceiling bars quickly revert back to background tone underneath.
+      const absEdge = Math.abs(edge);
+      if (absEdge > 18 && power > 0.08) {
+        const bg = gray[i - stride];
+        const sign = edge >= 0 ? 1 : -1;
+        const inHeaderBand = y < headerBandY;
+        const minDy = strideY * 2;
+        const maxDy = Math.min(
+          h - 1 - y,
+          Math.max(minDy + 4, Math.round(h * (inHeaderBand ? 0.11 : 0.075))),
+        );
+        const stepDy = Math.max(1, Math.floor((maxDy - minDy) / 10));
+        let samples = 0;
+        let reverted = 0;
+        for (let dy = minDy; dy <= maxDy; dy += stepDy) {
+          samples++;
+          const delta = (gray[(y + dy) * w + x] - bg) * sign;
+          if (delta < absEdge * 0.32) reverted++;
+        }
+        const revertFrac = samples > 0 ? reverted / samples : 0;
+        if (inHeaderBand) {
+          if (revertFrac > 0.18) {
+            power *= clamp(1 - (revertFrac - 0.12) * 2.1, 0.04, 1);
+          }
+          // Wordmarks / overhead signage also have rapid horizontal dark-light stroke flips.
+          const spanX = Math.max(6, Math.round(w * 0.035));
+          const x0 = Math.max(1, x - spanX);
+          const x1 = Math.min(w - 2, x + spanX);
+          let flips = 0;
+          let prevSide = 0;
+          const rowBase = Math.min(h - 1, y + strideY) * w;
+          const thresh = bg + edge * 0.45;
+          for (let rx = x0; rx <= x1; rx += 2) {
+            const side = (gray[rowBase + rx] - thresh) * sign >= 0 ? 1 : -1;
+            if (prevSide !== 0 && side !== prevSide) flips++;
+            prevSide = side;
+          }
+          if (flips >= 3) {
+            power *= clamp(1 - (flips - 2) * 0.28, 0.08, 1);
+          }
+        } else if (revertFrac > 0.42) {
+          power *= clamp(1 - (revertFrac - 0.35) * 1.4, 0.15, 1);
+        }
       }
       const index = x * stop + y;
       confidence[index] = power;
@@ -136,7 +185,9 @@ function ridges(gray: Float32Array, w: number, h: number, vertical: boolean) {
   const bright: number[] = [];
   const centres: number[] = [];
 
-  for (let i = 5; i < 76; i++) {
+  const iStart = vertical ? 5 : 10;
+  const iStop = vertical ? 76 : 45;
+  for (let i = iStart; i < iStop; i++) {
     const offset = Math.floor((i * (vertical ? w : h)) / 80) * (vertical ? 1 : w);
     const peaks: number[] = [];
     for (let j = Math.max(reach, Math.round(n * (vertical ? 0.14 : 0.02))); j < n * (vertical ? 0.57 : 0.96); j++) {

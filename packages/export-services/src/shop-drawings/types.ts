@@ -189,6 +189,7 @@ export interface CadSheetSpec {
     assemblyId?: string;
     previewPngDataUrl?: string;
     clashCount?: number;
+    warningCount?: number;
     verified?: boolean;
     netFloorAreaM2?: number;
     roomCount?: number;

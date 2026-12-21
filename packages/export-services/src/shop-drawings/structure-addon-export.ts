@@ -31,6 +31,22 @@ function polylineLengthMm(pts: readonly Point2[]): number {
   return len;
 }
 
+/** Follow the annular strip's midline on the piecewise linear soffit, in mm. */
+export function oculusRingLengthMm(diameter: number, roof: readonly (readonly [number, number])[]): number {
+  if (diameter < 20 || roof.length < 2) return 0;
+  const radius = diameter / 2 + 5;
+  const heights = sample(256, (u) => {
+    const x = radius * Math.cos(2 * Math.PI * u);
+    const i = roof.findIndex(([rx]) => rx >= x);
+    if (i <= 0) return [x, roof[i === 0 ? 0 : roof.length - 1]![1]];
+    const [x0, z0] = roof[i - 1]!;
+    const [x1, z1] = roof[i]!;
+    return [x, z0 + (z1 - z0) * (x - x0) / (x1 - x0)];
+  });
+  const chord = 2 * radius * Math.sin(Math.PI / 256);
+  return mm(heights.slice(1).reduce((sum, [, z], i) => sum + Math.hypot(chord, z - heights[i]![1]), 0));
+}
+
 function closedPolyEdges(pts: readonly Point2[], partTag?: string, hidden = false): ProjectedEdge2D[] {
   const out: ProjectedEdge2D[] = [];
   if (pts.length < 2) return out;
@@ -115,10 +131,13 @@ export interface ResolvedShellMetrics {
   taper: number;
   oculusDiameterMm: number;
   oculusCenterY: number;
+  ringLed: boolean;
   troughHeadroomMm: number;
   footprintAreaM2: number;
   surfaceAreaM2: number;
   coveLedLinearM: number;
+  oculusRingLedLinearM: number;
+  totalLedLinearM: number;
 }
 
 export type ResolvedStructureMetrics = ResolvedCanopyMetrics | ResolvedShellMetrics;
@@ -172,12 +191,13 @@ export function resolveStructureMetrics(
       ribBows.push(bow);
       const lower: Path2 = [
         [-D, railTop],
-        ...sample(8, (u) => [-D + post + (D - 2 * post) * u, mm(railTop + bow * Math.sin(Math.PI * u) ** 2)]),
+        ...sample(8, (u) => [mm(-D + post + (D - 2 * post) * u), mm(railTop + bow * Math.sin(Math.PI * u) ** 2)]),
         [0, railTop],
       ];
       ribLenMm += polylineLengthMm(lower);
       if (led) {
-        ledLenMm += polylineLengthMm(lower.slice(3, -3));
+        const run = lower.slice(3, -3).map(([y, z]): Point2 => [mm(y), mm(z - 3.5)]);
+        ledLenMm += polylineLengthMm(run);
       }
     }
 
@@ -215,6 +235,7 @@ export function resolveStructureMetrics(
   const taper = Math.min(D * 0.28, wave);
   const openingRaw = clampInt(input.OCULUS, 0, 0, Math.min(a * 1.5, D * 0.3));
   const oculusDiameterMm = openingRaw >= 20 ? openingRaw : 0;
+  const ringLed = led && oculusDiameterMm > 0 && clampInt(input.RING_LED, 0, 0, 1) === 1;
   const oculusCenterY = mm(D * 0.31);
   const depthAt = (u: number) => D - taper * (1 - crest(u));
 
@@ -229,17 +250,20 @@ export function resolveStructureMetrics(
   const oculusAreaMm2 = oculusDiameterMm > 0 ? Math.PI * (oculusDiameterMm / 2) ** 2 : 0;
   const footprintAreaM2 = r2(Math.max(0.05, (planAreaMm2 - oculusAreaMm2) / 1e6));
 
-  // Roof polyline helper (matches structure-cad.ts exactly)
+  // Roof polyline helper (matches structure-cad.ts exactly, including 0.1 mm rounding)
   const roof = (offset: number): Path2 => {
     const arc = (side: number) =>
       sample(12, (u) => {
         const angle = Math.PI * (side < 0 ? 1 - u / 2 : (1 - u) / 2);
-        return [side * a + (r + offset) * Math.cos(angle), shoulder + (r + offset) * Math.sin(angle)];
+        return [mm(side * a + (r + offset) * Math.cos(angle)), mm(shoulder + (r + offset) * Math.sin(angle))];
       });
-    const middle = sample(8, (u) => [-a + 2 * a * peak * u, H - wave - T + offset + wave * crest(peak * u)]);
+    const middle = sample(8, (u) => [
+      mm(-a + 2 * a * peak * u),
+      mm(H - wave - T + offset + wave * crest(peak * u)),
+    ]);
     const end = sample(8, (u) => [
-      -a + 2 * a * (peak + (1 - peak) * u),
-      H - wave - T + offset + wave * crest(peak + (1 - peak) * u),
+      mm(-a + 2 * a * (peak + (1 - peak) * u)),
+      mm(H - wave - T + offset + wave * crest(peak + (1 - peak) * u)),
     ]);
     return [...arc(-1), ...middle.slice(1), ...end.slice(1), ...arc(1).slice(1)];
   };
@@ -252,7 +276,17 @@ export function resolveStructureMetrics(
   const surfaceAreaM2 = r2(
     shellPart && shellPart.surfaceAreaMm2 > 0 ? shellPart.surfaceAreaMm2 / 1e6 : Math.max(footprintAreaM2, analyticalSurfM2),
   );
-  const coveLedLinearM = led ? r2(polylineLengthMm(roof(-7)) / 1000) : 0;
+  const roofSoffit = roof(0);
+  const roofInnerLed = roof(-14);
+  const coveMidline: Path2 = roofSoffit.map((p, idx) => [
+    (p[0] + roofInnerLed[idx]![0]) * 0.5,
+    (p[1] + roofInnerLed[idx]![1]) * 0.5,
+  ]);
+  const coveMm = led ? polylineLengthMm(coveMidline) : 0;
+  const ringMm = ringLed ? oculusRingLengthMm(oculusDiameterMm, roofSoffit) : 0;
+  const coveLedLinearM = r2(coveMm / 1000);
+  const oculusRingLedLinearM = r2(ringMm / 1000);
+  const totalLedLinearM = r2((coveMm + ringMm) / 1000);
 
   return {
     kind: 'shell',
@@ -269,10 +303,13 @@ export function resolveStructureMetrics(
     taper,
     oculusDiameterMm,
     oculusCenterY,
+    ringLed,
     troughHeadroomMm: Math.round(H - wave - T),
     footprintAreaM2,
     surfaceAreaM2,
     coveLedLinearM,
+    oculusRingLedLinearM,
+    totalLedLinearM,
   };
 }
 
@@ -423,6 +460,13 @@ export function buildStructureAddonProjectedViews(
       oculusPlanY + oculusR * Math.sin(u * Math.PI * 2),
     ]).slice(0, -1);
     plan.push(...closedPolyEdges(oculusPts, shellTag));
+    if (m.ringLed) {
+      const ringOuterPts = sample(24, (u) => [
+        m.W / 2 + (oculusR + 10) * Math.cos(u * Math.PI * 2),
+        oculusPlanY + (oculusR + 10) * Math.sin(u * Math.PI * 2),
+      ]).slice(0, -1);
+      plan.push(...closedPolyEdges(ringOuterPts, ledTag));
+    }
   }
 
   side.push(...rectEdges(0, 0, m.D, m.H, shellTag));
@@ -440,10 +484,10 @@ export function buildStructureAddonProjectedViews(
   });
 
   if (m.led) {
-    const strip: Path2 = [...roof(-12), ...roof(-2).reverse()];
+    const strip: Path2 = [...roof(-14), ...roof(0).reverse()];
     front.push(...closedPolyEdges(strip, ledTag));
     const setBack = mm(depthAt(0) - 60);
-    side.push(...rectEdges(setBack, m.shoulder, 16, m.H - m.T - m.shoulder, ledTag));
+    side.push(...rectEdges(setBack - 16, m.shoulder, 16, m.H - m.T - m.shoulder, ledTag));
   }
 
   anchors.push({ partTag: shellTag, label: 'continuous_shell', front: { x: m.W * 0.25, y: m.H - m.T * 0.5 }, plan: { x: m.W * 0.5, y: m.D * 0.5 } });
@@ -464,11 +508,16 @@ export function buildStructureAddonSpecLines(
 
   if (m.kind === 'canopy') {
     const supLabel = m.support === 2 ? 'BOTH SIDES (4 POSTS)' : m.support === 0 ? 'LEFT ONLY (2 POSTS)' : 'RIGHT ONLY (2 POSTS)';
+    const ribCrownMm = Math.round(m.H - m.railTop);
     const lines = [
       `CANOPY SPEC: ${m.W}x${m.H}x${m.D} mm | ${mountStr}`,
       `RIBS: ${m.ribs} PCS GLULAM OAK (${m.T}mm THK, ${m.ribSpacingMm}mm O.C.) | CLEAR HEADROOM: ${Math.round(m.upright)}mm`,
-      `FRAME: 2 RAILS (${m.W}mm) + ${supLabel} (${m.post}x${m.post}mm) | LED: ${m.led ? `${m.ledLinearM.toFixed(1)} lm (2700K)` : 'NONE'}`,
+      `FRAME: 2 RAILS (${m.W}mm L x ${m.post}mm D x ${m.T}mm H) + ${supLabel} (${m.post}x${m.post}mm) | LED: ${m.led ? `${m.ledLinearM.toFixed(2)} lm (2700K)` : 'NONE'}`,
+      `HEIGHT STACK: ${Math.round(m.upright)}mm CLR + ${m.T}mm RAIL H + ${ribCrownMm}mm RIB CROWN = ${m.H}mm`,
     ];
+    if (m.upright < 2100) {
+      lines.push(`WARNING: CLEAR HEADROOM ${Math.round(m.upright)}mm IS BELOW 2100mm MINIMUM`);
+    }
     if (manifest?.booleanApproximate) {
       lines.push('ADVISORY: APPROXIMATE BOOLEAN FALLBACK REPORTED BY CAD WORKER');
     }
@@ -478,7 +527,7 @@ export function buildStructureAddonSpecLines(
   const lines = [
     `SHELL SPEC: ${m.W}x${m.H}x${m.D} mm | ${mountStr}`,
     `PROFILE: ${m.T}mm SOLID SURFACE | WAVE: ${m.wave}mm | SHOULDER R${m.radius}mm | TROUGH CLR: ${m.troughHeadroomMm}mm`,
-    `AREA: ${m.footprintAreaM2.toFixed(2)}m2 PLAN / ${m.surfaceAreaM2.toFixed(2)}m2 SURF | OCULUS: ${m.oculusDiameterMm > 0 ? `DIA ${m.oculusDiameterMm}mm` : 'NONE'} | LED: ${m.led ? `${m.coveLedLinearM.toFixed(1)} lm` : 'NONE'}`,
+    `AREA: ${m.footprintAreaM2.toFixed(2)}m2 PLAN / ${m.surfaceAreaM2.toFixed(2)}m2 SURF | OCULUS: ${m.oculusDiameterMm > 0 ? `DIA ${m.oculusDiameterMm}mm${m.ringLed ? ' + RING LED' : ''}` : 'NONE'} | LED: ${m.led ? `${m.totalLedLinearM.toFixed(2)} lm` : 'NONE'}`,
   ];
   if (manifest?.booleanApproximate) {
     lines.push('ADVISORY: APPROXIMATE BOOLEAN FALLBACK REPORTED BY CAD WORKER');
@@ -545,7 +594,7 @@ export function buildStructureAddonBoqRows(
         category: 'Architectural Timber Canopy',
         brand: 'Custom Fabrication',
         model: nodeName,
-        description: `${nodeName} (${m.W}×${m.D}×${m.H} mm): ${m.ribs} curved Glulam White Oak ribs (${m.T} mm thick, ${m.ribSpacingMm} mm o.c., ${m.ribLinearM.toFixed(1)} lm), 2 rails (${m.W} mm) & ${m.postCount} posts (${m.post}×${m.post}×${Math.round(m.upright)} mm, ${m.frameLinearM.toFixed(1)} lm), ${addon.mount.face}-mounted.`,
+        description: `${nodeName} (${m.W}×${m.D}×${m.H} mm): ${m.ribs} curved Glulam White Oak ribs (${m.T} mm thick, ${m.ribSpacingMm} mm o.c., ${m.ribLinearM.toFixed(1)} lm), 2 rails (${m.W} mm L × ${m.post} mm D × ${m.T} mm H) & ${m.postCount} posts (${m.post}×${m.post}×${Math.round(m.upright)} mm, ${m.frameLinearM.toFixed(1)} lm), ${addon.mount.face}-mounted${m.upright < 2100 ? ` [LOW HEADROOM: ${Math.round(m.upright)} mm < 2100 mm]` : ''}.`,
         qty: 1,
         unit: 'Nos',
         rate,
@@ -639,8 +688,11 @@ export function buildStructureAddonBoqRows(
       });
     }
 
-    if (m.led && m.coveLedLinearM > 0) {
+    if (m.led && m.totalLedLinearM > 0) {
       const ledRate = 42;
+      const ringNote = m.ringLed && m.oculusRingLedLinearM > 0
+        ? ` + Ø${m.oculusDiameterMm} mm luminous oculus ring (${m.oculusRingLedLinearM.toFixed(2)} lm)`
+        : '';
       rows.push({
         id: `std_FAB-LED_${nodeId}`,
         nodeId,
@@ -649,14 +701,14 @@ export function buildStructureAddonBoqRows(
         division: 'joinery',
         category: 'Integrated Architectural Lighting',
         brand: 'Custom Fabrication',
-        model: `${nodeName} — Interior Cove LED Strip`,
-        description: `2700K flexible warm architectural cove LED strip & recessed channel following interior shell arch contour (${m.coveLedLinearM.toFixed(2)} lm).`,
-        qty: m.coveLedLinearM,
+        model: `${nodeName} — ${m.ringLed ? 'Interior Cove & Oculus Ring LED' : 'Interior Cove LED Strip'}`,
+        description: `2700K flexible warm architectural cove LED strip & recessed channel following interior shell arch contour (${m.coveLedLinearM.toFixed(2)} lm)${ringNote} — ${m.totalLedLinearM.toFixed(2)} lm total.`,
+        qty: m.totalLedLinearM,
         unit: 'Lm',
         rate: ledRate,
-        amount: r2(m.coveLedLinearM * ledRate),
-        basis: `Curved interior arch cove run ${m.coveLedLinearM.toFixed(2)} lm`,
-        dimensionsMm: `16x10mm cove`,
+        amount: r2(m.totalLedLinearM * ledRate),
+        basis: `Curved interior arch cove run ${m.coveLedLinearM.toFixed(2)} lm${ringNote}`,
+        dimensionsMm: `16x14mm cove`,
         leadTimeDays: 14,
         finishes: [{ role: 'Cove Lighting', code: 'LED_WARM_2700K', name: '2700K Warm Flexible Cove LED', hex: '#FFE094' }],
         tagKeys: [`node:${nodeId}`],
@@ -803,4 +855,144 @@ export function buildBotanicalFeatureWallBoqRows(
   }
 
   return rows;
+}
+
+/**
+ * Projects a saved Sculta `photoWall` recipe (medallion disc, botanical branch/leaf
+ * silhouettes, fluted panels, custom outlines) into clean 2D front/plan/side CAD
+ * edges so IE-10x and J-10x sheets display the actual artwork silhouette instead of
+ * a blank bounding box.
+ */
+export function buildPhotoWallProjectedViews(
+  photoWall: Record<string, unknown>,
+  hostWall?: { wallLengthMm?: number; wallHeightMm?: number } | null,
+  manifest?: FabricationAssemblyManifest,
+  params?: Record<string, number>,
+): AssemblyProjectedViews | undefined {
+  const pw = photoWall as {
+    panels?: { left: number; right: number; top: number; bottom: number; slats?: number; horizontal?: boolean }[];
+    circle?: { x: number; y: number; rx: number; ry: number };
+    shapes?: { kind?: 'branch' | 'leaf'; points?: [number, number][] }[];
+  };
+  const W = hostWall?.wallLengthMm && hostWall.wallLengthMm > 0
+    ? hostWall.wallLengthMm
+    : (manifest?.overallMm?.[0] ?? 3000);
+  const H = hostWall?.wallHeightMm && hostWall.wallHeightMm > 0
+    ? hostWall.wallHeightMm
+    : (manifest?.overallMm?.[2] ?? 2800);
+  const D = Math.max(20, manifest?.overallMm?.[1] ?? 40);
+
+  const rawEdges: { ax: number; ay: number; bx: number; by: number; partTag?: string }[] = [];
+  const rawAnchors: { partTag: string; label: string; x: number; y: number }[] = [];
+
+  const tagFor = (match: RegExp, fallback: string) =>
+    manifest?.parts.find((p) => match.test(p.name) || match.test(p.role))?.partTag ?? fallback;
+
+  const pushClosed = (pts: readonly Point2[], partTag?: string) => {
+    if (pts.length < 3) return;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.25) continue;
+      rawEdges.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], partTag });
+    }
+  };
+
+  if (Array.isArray(pw.panels)) {
+    const panelTag = tagFor(/panel|slat/i, 'P01');
+    for (const p of pw.panels) {
+      if (![p.left, p.right, p.top, p.bottom].every(Number.isFinite)) continue;
+      const x0 = p.left * W;
+      const x1 = p.right * W;
+      const z0 = (1 - p.bottom) * H;
+      const z1 = (1 - p.top) * H;
+      pushClosed([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], panelTag);
+      const slats = Math.min(40, Math.max(0, Math.round(p.slats ?? 0)));
+      if (slats > 1) {
+        const step = (p.horizontal ? z1 - z0 : x1 - x0) / slats;
+        for (let k = 1; k < slats; k++) {
+          if (p.horizontal) {
+            rawEdges.push({ ax: x0, ay: z0 + k * step, bx: x1, by: z0 + k * step, partTag: panelTag });
+          } else {
+            rawEdges.push({ ax: x0 + k * step, ay: z0, bx: x0 + k * step, by: z1, partTag: panelTag });
+          }
+        }
+      }
+    }
+  }
+
+  if (pw.circle && [pw.circle.x, pw.circle.y, pw.circle.rx, pw.circle.ry].every(Number.isFinite)) {
+    const discTag = tagFor(/medallion/i, 'P01');
+    const cx = pw.circle.x * W;
+    const cz = (1 - pw.circle.y) * H;
+    const r =
+      params && Number.isFinite(params.diameter) && params.diameter > 0
+        ? params.diameter / 2
+        : Math.min(pw.circle.rx * W, pw.circle.ry * H);
+    const circlePts = sample(48, (u) => [
+      cx + r * Math.cos(u * Math.PI * 2),
+      cz + r * Math.sin(u * Math.PI * 2),
+    ]).slice(0, -1);
+    pushClosed(circlePts, discTag);
+    rawAnchors.push({ partTag: discTag, label: 'medallion_disk', x: cx, y: cz });
+  }
+
+  if (Array.isArray(pw.shapes)) {
+    const branchParts = manifest?.parts.filter((p) => /branch/i.test(p.name)) ?? [];
+    const leafParts = manifest?.parts.filter((p) => /leaf/i.test(p.name)) ?? [];
+    const customTag = tagFor(/custom/i, 'P01');
+    let bIdx = 0;
+    let lIdx = 0;
+    for (const s of pw.shapes) {
+      if (!Array.isArray(s.points) || s.points.length < 3) continue;
+      const pts: Point2[] = s.points.map(([u, v]) => [u * W, (1 - v) * H]);
+      const tag =
+        s.kind === 'branch'
+          ? (branchParts[bIdx++]?.partTag ?? branchParts[0]?.partTag ?? customTag)
+          : s.kind === 'leaf'
+            ? (leafParts[lIdx++]?.partTag ?? leafParts[0]?.partTag ?? customTag)
+            : customTag;
+      pushClosed(pts, tag);
+      if (rawAnchors.length < 16) {
+        const cx = pts.reduce((acc, p) => acc + p[0], 0) / pts.length;
+        const cz = pts.reduce((acc, p) => acc + p[1], 0) / pts.length;
+        if (!rawAnchors.some((a) => a.partTag === tag)) {
+          rawAnchors.push({ partTag: tag, label: s.kind ?? 'custom', x: cx, y: cz });
+        }
+      }
+    }
+  }
+
+  if (!rawEdges.length) return undefined;
+
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const e of rawEdges) {
+    minX = Math.min(minX, e.ax, e.bx);
+    maxX = Math.max(maxX, e.ax, e.bx);
+    minZ = Math.min(minZ, e.ay, e.by);
+    maxZ = Math.max(maxZ, e.ay, e.by);
+  }
+  const spanX = Math.max(1, maxX - minX);
+  const spanZ = Math.max(1, maxZ - minZ);
+  const targetW = manifest?.overallMm?.[0] && manifest.overallMm[0] > 10 ? manifest.overallMm[0] : spanX;
+  const targetH = manifest?.overallMm?.[2] && manifest.overallMm[2] > 10 ? manifest.overallMm[2] : spanZ;
+  const sx = targetW / spanX;
+  const sz = targetH / spanZ;
+
+  const front: ProjectedEdge2D[] = rawEdges.map((e) => ({
+    ax: mm((e.ax - minX) * sx),
+    ay: mm((e.ay - minZ) * sz),
+    bx: mm((e.bx - minX) * sx),
+    by: mm((e.by - minZ) * sz),
+    hidden: false,
+    ...(e.partTag ? { partTag: e.partTag } : {}),
+  }));
+  const plan = rectEdges(0, 0, targetW, D);
+  const side = rectEdges(0, 0, D, targetH);
+  const anchors: ProjectedPartAnchor2D[] = rawAnchors.map((a) => ({
+    partTag: a.partTag,
+    label: a.label,
+    front: { x: mm((a.x - minX) * sx), y: mm((a.y - minZ) * sz) },
+  }));
+  return { plan, front, side, sectionLoops: [], anchors };
 }

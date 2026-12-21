@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildProjectCuttingList,
   buildShopDrawingDocument,
   buildStructureAddonBoqRows,
   buildStructureAddonProjectedViews,
+  extractFabricationManifestFromSculta,
   resolveStructureMetrics,
   writeShopDrawingsDxf,
+  type FabricationAssemblyManifest,
   type StructureAddonMetadata,
 } from '../src/index';
 
@@ -312,5 +315,214 @@ describe('packages/export-services -> Structure Add-on shop drawings, DXF & BOQ'
     expect(shellLedRow).toBeDefined();
     expect(shellLedRow.unit).toBe('Lm');
     expect(shellLedRow.qty).toBeGreaterThan(2.5);
+  });
+
+  it('flags oversize linear stock, mismatched/oversize sheet nesting, floating botanical parts, low canopy headroom, and BOQ LED mismatch honestly', () => {
+    // 1. Oversize 9,447 mm canopy with low clear headroom (1,697 mm < 2,100 mm)
+    const largeCanopy: StructureAddonMetadata = {
+      hostId: 'wall_north',
+      design: {
+        kind: 'canopy',
+        params: { W: 9447, D: 1800, H: 3000, T: 109, WAVE: 748, PEAK: 50, RADIUS: 562, RIBS: 13, SUPPORT: 2, LED: 1 },
+      },
+      mount: { face: 'front', offsetXmm: 0, offsetYmm: 0, offsetZmm: 0 },
+    };
+    const nodes = buildTestSceneWithStructures();
+    const canopyNode = nodes.item_canopy as Record<string, unknown>;
+    const canopyMeta = canopyNode.metadata as Record<string, unknown>;
+    canopyMeta.structureAddon = largeCanopy;
+    const sculta = canopyMeta.scultaAssembly as { manifest: FabricationAssemblyManifest };
+    sculta.manifest.overallMm = [9447, 1800, 3000];
+    sculta.manifest.parts[0]!.cutMm = [9447, 218, 109];
+    sculta.manifest.parts[0]!.finishedMm = [9447, 218, 109];
+    sculta.manifest.parts.push({
+      partTag: 'P04',
+      name: 'left_post_0',
+      group: 'canopy/post',
+      role: 'linear',
+      materialCode: 'GLULAM_OAK',
+      materialName: 'Glulam White Oak Structural Timber',
+      qty: 4,
+      finishedMm: [1697, 218, 218],
+      cutMm: [1697, 218, 218],
+      edgeBanding: {},
+      grainLock: true,
+      volumeMm3: 80648228,
+      surfaceAreaMm2: 1574824,
+      bboxMinMm: [-4723.5, -1800, 0],
+      bboxMaxMm: [4723.5, 0, 1697],
+      cncOps: [],
+      isCurved: false,
+      watertight: true,
+    });
+    // Intentionally supply a short LED cut (1.0 m) vs BOQ (~13.07 m) to verify >1% parity check
+    sculta.manifest.parts[2]!.qty = 1;
+    sculta.manifest.parts[2]!.cutMm = [1000, 12, 7];
+    sculta.manifest.parts[2]!.linearLengthMm = 1000;
+
+    // 2. Add a photo-wall item with a medallion & botanical silhouette + oversize disc (1294 > 1220) + 3mm ALU_BRONZE_PVD
+    nodes.item_photowall = {
+      id: 'item_photowall',
+      type: 'item',
+      parentId: 'level_0',
+      wallId: 'wall_east',
+      side: 'front',
+      wallT: 0.5,
+      name: 'Photo wall',
+      position: [7.9, 0, 3.0],
+      rotation: [0, -Math.PI / 2, 0],
+      asset: { id: 'sculta-photo', category: 'decor', name: 'Photo wall', dimensions: [4.0, 3.0, 0.04], attachTo: 'wall-side' },
+      metadata: {
+        source: 'sculta-parametric',
+        kind: 'joinery',
+        subtype: 'wall-addon',
+        scultaAssembly: {
+          engineVersion: 'sculta-0.4.6',
+          sourceScript: '# photo wall',
+          params: { diameter: 1294, discDepth: 22, motifDepth: 3 },
+          paramSchema: [],
+          hostWallContext: {
+            wallId: 'wall_east',
+            side: 'interior',
+            wallLengthMm: 6000,
+            wallHeightMm: 3200,
+            wallThicknessMm: 200,
+            openingsMm: [],
+          },
+          photoWall: {
+            version: 1,
+            preservePaint: true,
+            backing: [0.92, 0.9, 0.86],
+            panels: [],
+            circle: { x: 0.5, y: 0.5, rx: 0.14, ry: 0.2, color: [0.9, 0.88, 0.84], depth: 0.5 },
+            shapes: [
+              {
+                kind: 'branch',
+                motif: 0,
+                points: [[0.49, 0.65], [0.51, 0.65], [0.505, 0.38], [0.495, 0.38]],
+                color: [0.5, 0.38, 0.22],
+                depth: 0.6,
+              },
+            ],
+          },
+          manifest: extractFabricationManifestFromSculta({
+            assemblyId: 'item_photowall',
+            name: 'Photo wall',
+            category: 'wall-addon',
+            hostWallId: 'wall_east',
+            sourceScript: '# photo wall\nunits("mm")',
+            sourceEngine: 'sculta-worker',
+            contacts: [
+              // leaf_0 has NO contact with medallion_disk or wall -> floating botanical part!
+            ],
+            parts: [
+              {
+                name: 'medallion_disk',
+                group: 'wall/medallion',
+                materialCode: 'PLASTER_MEDALLION',
+                invariants: {
+                  verts: 64,
+                  faces: 124,
+                  watertight: true,
+                  non_manifold_edges: 0,
+                  volume: 28900000,
+                  surface_area: 2700000,
+                  bbox_min: [-647, -22, 953],
+                  bbox_max: [647, 0, 2247],
+                  size: [1294, 22, 1294],
+                },
+              },
+              {
+                name: 'leaf_0',
+                group: 'wall/leaf',
+                materialCode: 'ALU_BRONZE_PVD',
+                invariants: {
+                  verts: 24,
+                  faces: 44,
+                  watertight: true,
+                  non_manifold_edges: 0,
+                  volume: 15000,
+                  surface_area: 11000,
+                  bbox_min: [-120, -28, 1500],
+                  bbox_max: [-40, -25, 1590],
+                  size: [80, 3, 90],
+                },
+              },
+            ],
+          }),
+        },
+      },
+    };
+
+    const doc = buildShopDrawingDocument(nodes, { projectMeta: { projectName: 'Honest Review Gate Test' } });
+    const dxf = writeShopDrawingsDxf(doc);
+
+    // Explicit rail depth x vertical height + height stack + low headroom callout in DXF
+    expect(dxf).toContain('2 RAILS (9447mm L x 218mm D x 109mm H)');
+    expect(dxf).toContain('HEIGHT STACK: 1697mm CLR + 109mm RAIL H + 1194mm RIB CROWN = 3000mm');
+    expect(dxf).toContain('WARNING: CLEAR HEADROOM 1697mm IS BELOW 2100mm MINIMUM');
+    // Honest J-10x status banner: REVIEW REQUIRED instead of WORKSHOP VERIFIED
+    expect(dxf).toContain('REVIEW REQUIRED');
+
+    // Linear Stock Plan groups by section: rails (218x109) flag 9,447 mm oversize with stockLinearM=0 & wastePct=null;
+    // posts (218x218) allocate 1-based stock bars (#1..) with stockLinearM > totalLinearM.
+    const glulamRows = doc.cuttingList!.linearNesting.filter((l) => l.materialCode === 'GLULAM_OAK');
+    const railRow = glulamRows.find((l) => l.oversizeCuts.some((o) => o.lengthMm >= 9447));
+    const postRow = glulamRows.find((l) => l.bars.length > 0);
+    expect(railRow).toBeDefined();
+    expect(railRow!.stockLinearM).toBe(0);
+    expect(railRow!.totalLinearM).toBeCloseTo(18.89, 1);
+    expect(railRow!.wastePct).toBeNull();
+    expect(postRow).toBeDefined();
+    expect(postRow!.bars[0]!.barIndex).toBe(1);
+    expect(postRow!.stockLinearM).toBeGreaterThan(postRow!.totalLinearM);
+    // 4-post canopy does NOT get French cleats
+    expect(
+      doc.cuttingList!.hardwareSchedule.some(
+        (h) => h.code === 'HW-ZCLIP-ALU' && h.assemblyName === 'Slatted Timber Canopy',
+      ),
+    ).toBe(false);
+
+    // Sheet Nesting Plan: oversize 1,294 mm medallion & 3 mm ALU_BRONZE_PVD go to unnestedSheetParts (never packed into 18 mm sheets!)
+    expect(doc.cuttingList!.sheetNesting.some((s) => s.materialCode === 'PLASTER_MEDALLION' || s.materialCode === 'ALU_BRONZE_PVD')).toBe(false);
+    expect(doc.cuttingList!.unnestedSheetParts.some((u) => u.partName === 'medallion_disk' && /1220|oversize|sheet|thick/i.test(u.reason))).toBe(true);
+    expect(doc.cuttingList!.unnestedSheetParts.some((u) => u.materialCode === 'ALU_BRONZE_PVD')).toBe(true);
+
+    // Floating leaf_0 & BOQ-vs-Excel LED mismatch both downgrade verified=false with explicit review warnings
+    const photoAsm = doc.cuttingList!.assemblies.find((a) => a.assemblyId === 'item_photowall')!;
+    expect(photoAsm.verified).toBe(false);
+    expect(photoAsm.warnings.some((w) => /floating|unsupported|contact/i.test(w))).toBe(true);
+    expect(photoAsm.parts.find((p) => p.name.startsWith('leaf'))!.cncOps.some((op) => op.kind === 'miter')).toBe(false);
+
+    const canopyAsm = doc.cuttingList!.assemblies.find((a) => a.assemblyId === 'item_canopy')!;
+    expect(canopyAsm.verified).toBe(false);
+    expect(canopyAsm.warnings.some((w) => /headroom/i.test(w))).toBe(true);
+    expect(canopyAsm.warnings.some((w) => /LED mismatch/i.test(w))).toBe(true);
+
+    // Photo wall renders real silhouette detail lines on IE-101 (not a blank rectangle!)
+    const ieSheet = doc.sheets.find((s) => s.discipline === 'InteriorElevations')!;
+    const ieDetailLines = doc.modelEntities.filter(
+      (e) =>
+        e.layer === 'A-MILL-DETL' &&
+        e.kind === 'line' &&
+        e.a.x >= ieSheet.modelBounds.minX - 100 &&
+        e.a.x <= ieSheet.modelBounds.maxX + 100 &&
+        e.a.y >= ieSheet.modelBounds.minY - 100 &&
+        e.a.y <= ieSheet.modelBounds.maxY + 100,
+    );
+    expect(ieDetailLines.length).toBeGreaterThan(20);
+
+    // Direct parity check helper on buildProjectCuttingList
+    const cleanCanopyManifest: FabricationAssemblyManifest = {
+      ...sculta.manifest,
+      assemblyId: 'parity_test',
+      warnings: [],
+      verified: true,
+    };
+    const report = buildProjectCuttingList([cleanCanopyManifest], undefined, {
+      expectedBoqLedLmByAssembly: new Map([['parity_test', 13.07]]),
+    });
+    expect(report.assemblies[0]!.verified).toBe(false);
+    expect(report.assemblies[0]!.warnings.some((w) => /LED mismatch/i.test(w))).toBe(true);
   });
 });

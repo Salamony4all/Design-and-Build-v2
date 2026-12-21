@@ -35,6 +35,15 @@ const nextConfig = {
   // that package, but the `import * as mupdf from 'mupdf'` edge inside it now
   // resolves to a runtime external instead of being inlined.
   serverExternalPackages: ['mupdf', '@visioncortex/vtracer'],
+  // Resolve the actual pnpm package path so the function carries the WASM
+  // beside its external Node loader, even if automatic tracing misses it.
+  outputFileTracingIncludes: {
+    '/api/models/sculta/photo-wall': [
+      path.relative(__dirname, createRequire(import.meta.url).resolve(
+        '@visioncortex/vtracer/pkg/vtracer_wasm_bg.wasm',
+      )).split(path.sep).join('/'),
+    ],
+  },
   transpilePackages: [
     '@pascal-app/core',
     '@pascal-app/viewer',

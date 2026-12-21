@@ -914,6 +914,72 @@ export interface FineOrganicExtractOptions {
   motifStart?: number;
 }
 
+// A thin stem may cross a backlit disc and continue onto the bare wall.
+// Follow narrow, high-contrast runs on both sides of the lower arc, keeping
+// the exterior portion separate so it has its own flush mounting plane.
+function lowerStemContours(
+  img: PhotoSamples,
+  cx: number, cy: number, rx: number, ry: number,
+  signedContrast: (luma: number) => number, threshold: number,
+): Point2D[][] {
+  const { width: w, height: h, rgb } = img;
+  const seedRow = Math.ceil(cy + ry);
+  if (seedRow >= h - 3) return [];
+  const active = (x: number, y: number) => {
+    if (x < 0 || x >= w || y < 0 || y >= h) return false;
+    const k = 3 * (y * w + x);
+    return signedContrast(0.299 * rgb[k] + 0.587 * rgb[k + 1] + 0.114 * rgb[k + 2]) >= threshold;
+  };
+  const maxWidth = Math.max(4, Math.ceil(rx * 0.14));
+  const drift = Math.max(1, Math.ceil(rx * 0.02));
+  function run(x: number, y: number) {
+    let left = x, right = x + 1;
+    while (active(left - 1, y) && right - left <= maxWidth) left--;
+    while (active(right, y) && right - left <= maxWidth) right++;
+    return { left, right, y };
+  }
+  const contours: Point2D[][] = [];
+  for (let x = Math.max(0, Math.floor(cx - rx * 0.7)); x < Math.min(w, cx + rx * 0.7); x++) {
+    if (!active(x, seedRow)) continue;
+    const seed = run(x, seedRow);
+    x = seed.right - 1;
+    if (seed.right - seed.left > maxWidth) continue;
+    const follow = (dir: 1 | -1) => {
+      const rows = [];
+      let center = Math.floor((seed.left + seed.right) / 2);
+      for (let y = seedRow + dir; y >= Math.max(0, cy) && y < h; y += dir) {
+        let candidate: number | undefined;
+        for (let d = 0; d <= drift && candidate === undefined; d++) {
+          if (active(center - d, y)) candidate = center - d;
+          else if (active(center + d, y)) candidate = center + d;
+        }
+        if (candidate === undefined) break;
+        const next = run(candidate, y);
+        if (next.right - next.left > maxWidth) break;
+        center = Math.floor((next.left + next.right) / 2);
+        rows.push(next);
+        if (dir < 0 && Math.hypot((center - cx) / rx, (y - cy) / ry) < 0.88) break;
+      }
+      return rows;
+    };
+    const inside = follow(-1), outside = follow(1);
+    const top = inside.at(-1);
+    if (!top || Math.hypot(((top.left + top.right) / 2 - cx) / rx, (top.y - cy) / ry) > 0.9) continue;
+    if (outside.length < Math.max(5, ry * 0.16)) continue;
+    const rows = [...inside.reverse(), seed, ...outside].filter(({ left, right, y }) => {
+      const nearX = clamp(cx, left, right);
+      return Math.hypot((nearX - cx) / rx, (y - cy) / ry) >= 1;
+    });
+    if (rows.length >= 3) {
+      contours.push([
+        ...rows.map(({ left, y }): Point2D => [left, y]),
+        ...rows.reverse().map(({ right, y }): Point2D => [right, y]),
+      ]);
+    }
+  }
+  return contours;
+}
+
 /**
  * High-resolution regional organic botanical tracer (`Fine` / `Ultra` modes).
  * Runs `@visioncortex/vtracer` (when injected via `traceRgba`, or full-resolution
@@ -972,7 +1038,7 @@ export function extractFineOrganicShapes(
       const gy = roiY0 + y;
       if (circle) {
         const nr = Math.hypot((gx - cxPx) / Math.max(1, rxPx), (gy - cyPx) / Math.max(1, ryPx));
-        if (nr > 0.9) continue;
+        if (nr > 0.82) continue;
       }
       const idx = (gy * w + gx) * 3;
       const r = rgb[idx];
@@ -990,11 +1056,12 @@ export function extractFineOrganicShapes(
   const bgR = median(sampleR);
   const bgG = median(sampleG);
   const bgB = median(sampleB);
-  const p05 = sortedL[Math.floor(sortedL.length * 0.05)] ?? bgL;
-  const p95 = sortedL[Math.floor(sortedL.length * 0.95)] ?? bgL;
-  const darkContrast = bgL - p05;
-  const lightContrast = p95 - bgL;
+  const tail = circle ? 0.02 : 0.05;
+  const darkContrast = bgL - sortedL[Math.floor(sortedL.length * tail)];
+  const lightContrast = sortedL[Math.floor(sortedL.length * (1 - tail))] - bgL;
   const preferBright = lightContrast > darkContrast * 1.15;
+  const signedContrast = (l: number) => preferBright ? l - bgL : bgL - l;
+  const peak = preferBright ? lightContrast : darkContrast;
 
   // Build contrast-enhanced, polarity-normalized full-res RGBA8 buffer for vtracer.
   // Foreground motifs become dark (low luminance) against clean white (255) background
@@ -1007,7 +1074,7 @@ export function extractFineOrganicShapes(
       const out = (y * roiW + x) * 4;
       if (circle) {
         const nr = Math.hypot((gx - cxPx) / Math.max(1, rxPx), (gy - cyPx) / Math.max(1, ryPx));
-        if (nr >= 0.93) {
+        if (nr >= 1) {
           rgba[out] = 255;
           rgba[out + 1] = 255;
           rgba[out + 2] = 255;
@@ -1020,9 +1087,14 @@ export function extractFineOrganicShapes(
       const g = rgb[idx + 1];
       const b = rgb[idx + 2];
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-      const lumaDiff = preferBright ? Math.max(0, luma - bgL) : Math.max(0, bgL - luma);
+      const lumaDiff = Math.max(0, signedContrast(luma));
       const colorDist = Math.hypot(r - bgR, g - bgG, b - bgB) * 0.65;
-      const fgStrength = Math.max(lumaDiff, colorDist);
+      // Unsigned RGB distance also boosts the opposite-polarity light halo,
+      // turning it into a dark branch. Restrict disc detail to the selected
+      // polarity, with a small noise floor to keep plaster gradients white.
+      const fgStrength = circle
+        ? Math.max(0, lumaDiff - clamp(peak * 0.09, 6, 15))
+        : Math.max(lumaDiff, colorDist);
       const v = Math.round(clamp(255 - fgStrength * 2.2, 0, 255));
       rgba[out] = v;
       rgba[out + 1] = v;
@@ -1035,6 +1107,14 @@ export function extractFineOrganicShapes(
   const rawPolys = options.traceRgba
     ? parseSvgPathsToPolygons(options.traceRgba(rgba, roiW, roiH, detail))
     : fallbackTraceBinaryRgba(rgba, roiW, roiH, detail);
+  const exterior = new Set<Point2D[]>();
+  if (circle && peak >= 22) {
+    for (const path of lowerStemContours(img, cxPx, cyPx, rxPx, ryPx, signedContrast, Math.max(18, peak * 0.55))) {
+      const poly = path.map(([x, y]): Point2D => [x - roiX0, y - roiY0]);
+      exterior.add(poly);
+      rawPolys.push(poly);
+    }
+  }
 
   if (!rawPolys.length) return [];
 
@@ -1107,7 +1187,7 @@ export function extractFineOrganicShapes(
     // Keep components centered inside the medallion when tracing a medallion disc
     const centX = (minX + maxX) * 0.5;
     const centY = (minY + maxY) * 0.5;
-    if (circle) {
+    if (circle && !exterior.has(poly)) {
       const nr = Math.hypot((centX - cxPx) / Math.max(1, rxPx), (centY - cyPx) / Math.max(1, ryPx));
       if (nr > 0.96) continue;
     }
@@ -1158,6 +1238,7 @@ export function extractFineOrganicShapes(
     // Reject washed-out background artifacts with negligible color/luma separation from host surface
     const sep = Math.hypot(rMed - bgR, gMed - bgG, bMed - bgB);
     if (sep < 16) continue;
+    if (circle && signedContrast(0.299 * rMed + 0.587 * gMed + 0.114 * bMed) < 8) continue;
 
     const areaPx = Math.abs(signedArea(pxPoly));
     const perimPx = polygonPerimeter(pxPoly);
