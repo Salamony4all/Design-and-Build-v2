@@ -13,9 +13,6 @@ import { convertModel, families, modelTypes, suggestModel } from '../furniture/m
 import { useScene } from '@pascal-app/core';
 import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './scene-history';
 import { selectNodes } from './selection-context';
-import type { ExtractionResult } from 'design-build-extraction-contracts';
-import { SCULTA_TEMPLATE_CATALOG } from '../sculta/sculta-templates';
-import { installScultaFloorAssembly, resizeReferenceImageFile } from '../sculta/compile-sculta-client';
 import { BoothJsonStudio } from '../sculta/BoothJsonStudio';
 import { authConfigured, currentUser, openSignIn } from '../auth/auth-session';
 import {
@@ -49,7 +46,6 @@ import {
   Undo2,
   Upload,
   View,
-  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -76,7 +72,6 @@ interface Props {
   proEnabled?: boolean;
   mode?: 'standard' | 'pro';
   onToggleMode?: () => void;
-  onInstallBoothExtraction?: (extraction: ExtractionResult, fileName: string) => Promise<void>;
   onInvalidate?: () => void;
   orientation?: 'vertical' | 'horizontal';
 }
@@ -112,7 +107,6 @@ export function ViewerToolbar({
   proEnabled,
   mode,
   onToggleMode,
-  onInstallBoothExtraction,
   onInvalidate,
   orientation = 'vertical',
 }: Props) {
@@ -130,14 +124,11 @@ export function ViewerToolbar({
   const { canUndo, canRedo } = useSceneHistoryState();
   const isPro = mode === 'pro';
   const [addOpen, setAddOpen] = useState(false);
-  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'sculta' | 'booth-json'>('workspace');
+  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'ai-booth'>('workspace');
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [addBusy, setAddBusy] = useState(false);
-  const [addPrompt, setAddPrompt] = useState('');
-  const [addRefImg, setAddRefImg] = useState<{ dataUrl: string; title: string } | null>(null);
   const [addStatus, setAddStatus] = useState<string | null>(null);
-  const addRefInput = useRef<HTMLInputElement | null>(null);
 
   // Enriched Supabase GLB catalog + "Import 3D" form state
   const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
@@ -348,17 +339,10 @@ export function ViewerToolbar({
                   </button>
                   <button
                     type="button"
-                    className={`db-model-popover__tab ${addTab === 'sculta' ? 'is-active' : ''}`}
-                    onClick={() => setAddTab('sculta')}
+                    className={`db-model-popover__tab ${addTab === 'ai-booth' ? 'is-active' : ''}`}
+                    onClick={() => setAddTab('ai-booth')}
                   >
-                    Sculta AI
-                  </button>
-                  <button
-                    type="button"
-                    className={`db-model-popover__tab ${addTab === 'booth-json' ? 'is-active' : ''}`}
-                    onClick={() => setAddTab('booth-json')}
-                  >
-                    Booth JSON
+                    AI Booth
                   </button>
                 </div>
 
@@ -783,147 +767,13 @@ export function ViewerToolbar({
                       )}
                     </div>
                   </div>
-                ) : addTab === 'booth-json' ? (
+                ) : (
                   <BoothJsonStudio
-                    onInstallBoothExtraction={onInstallBoothExtraction}
                     onInvalidate={onInvalidate}
-                    onBuilt={() => {
-                      onFitProject();
-                      setAddOpen(false);
+                    onBuilt={(res) => {
+                      if (res.scultaItemIds.length > 0) selectNodes([res.scultaItemIds[0]!]);
                     }}
                   />
-                ) : (
-                  <div>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                      1. Reference Photo (Booth, Kiosk, Stand or Custom Item)
-                    </div>
-                    <div style={{ marginBottom: 8 }}>
-                      <button
-                        type="button"
-                        className="db-btn-quiet"
-                        disabled={addBusy}
-                        onClick={() => addRefInput.current?.click()}
-                        style={{ width: '100%', justifyContent: 'center' }}
-                      >
-                        <Upload size={12} /> {addRefImg ? `Ref: ${addRefImg.title}` : 'Upload Reference Image / Sketch'}
-                      </button>
-                      {addRefImg && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5 }}>
-                          <img
-                            src={addRefImg.dataUrl}
-                            alt={addRefImg.title}
-                            style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(148,163,184,0.4)' }}
-                          />
-                          <span style={{ fontSize: 10.5, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {addRefImg.title}
-                          </span>
-                          <button type="button" className="db-wall-reset" onClick={() => setAddRefImg(null)}>Clear</button>
-                        </div>
-                      )}
-                      <input
-                        ref={addRefInput}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        hidden
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          if (!file) return;
-                          try {
-                            const resized = await resizeReferenceImageFile(file);
-                            setAddRefImg(resized);
-                            setAddStatus(null);
-                          } catch {
-                            setAddStatus('Could not read reference image');
-                          }
-                        }}
-                      />
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-                      <input
-                        type="text"
-                        value={addPrompt}
-                        onChange={(e) => setAddPrompt(e.target.value)}
-                        placeholder="Describe stand, kiosk, ribbed booth or size (e.g. 4x3m)..."
-                        disabled={addBusy}
-                        style={{
-                          flex: 1,
-                          fontSize: 11,
-                          padding: '5px 8px',
-                          borderRadius: 6,
-                          border: '1px solid rgba(148,163,184,0.35)',
-                          background: '#ffffff',
-                          color: '#0f172a',
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="db-wall-btn"
-                        disabled={addBusy || (!addPrompt.trim() && !addRefImg)}
-                        onClick={async () => {
-                          setAddBusy(true);
-                          setAddStatus(addRefImg ? 'Analyzing photo & space scale with AI + Sculta...' : 'Building custom 3D model...');
-                          try {
-                            const res = await installScultaFloorAssembly({
-                              prompt: addPrompt.trim() || undefined,
-                              referenceImageDataUrl: addRefImg?.dataUrl,
-                              referenceImageTitle: addRefImg?.title,
-                            });
-                            if (res) {
-                              setAddPrompt('');
-                              setAddRefImg(null);
-                              setAddStatus(null);
-                              selectNodes([res.nodeId]);
-                              setAddOpen(false);
-                            }
-                          } catch (err) {
-                            setAddStatus(err instanceof Error ? err.message : 'Build failed');
-                          } finally {
-                            setAddBusy(false);
-                          }
-                        }}
-                      >
-                        {addBusy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} Build
-                      </button>
-                    </div>
-                    {addStatus && (
-                      <div style={{ fontSize: 10.5, color: '#0f766e', marginBottom: 8 }}>{addStatus}</div>
-                    )}
-
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#475569', marginBottom: 5 }}>
-                      2. Or Start from Fabrication Template (Shop Drawing Ready)
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                      {SCULTA_TEMPLATE_CATALOG.filter((t) => t.placement === 'floor').map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          className="db-wall-chip"
-                          disabled={addBusy}
-                          title={tpl.description}
-                          onClick={async () => {
-                            setAddBusy(true);
-                            try {
-                              const res = await installScultaFloorAssembly({
-                                templateId: tpl.id,
-                                referenceImageDataUrl: addRefImg?.dataUrl,
-                                referenceImageTitle: addRefImg?.title,
-                              });
-                              if (res) {
-                                setAddRefImg(null);
-                                selectNodes([res.nodeId]);
-                                setAddOpen(false);
-                              }
-                            } finally {
-                              setAddBusy(false);
-                            }
-                          }}
-                        >
-                          {tpl.shortLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 )}
               </div>
             )}

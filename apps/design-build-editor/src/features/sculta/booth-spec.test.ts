@@ -152,6 +152,25 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     expect(body.summary.wallCount).toBe(4); // back + left + 2 storage partitions
     expect(body.summary.doorCount).toBe(1);
     expect(body.summary.scultaCount).toBeGreaterThanOrEqual(2);
+
+    // Without preferDeterministic and without an API key, the route MUST NOT silently return a mock booth
+    vi.stubEnv('GEMINI_API_KEY', '');
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+    vi.stubEnv('GOOGLE_API_KEY', '');
+    try {
+      const noKeyReq = new NextRequest('http://localhost/api/models/booth/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: '6x4m exhibition booth' }),
+      });
+      const noKeyRes = await generateBoothPost(noKeyReq);
+      expect(noKeyRes.status).toBe(400);
+      const noKeyBody = (await noKeyRes.json()) as { ok: boolean; error?: string };
+      expect(noKeyBody.ok).toBe(false);
+      expect(noKeyBody.error).toMatch(/AI Studio|API key/i);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('enforces single Sculta platform owner (Policy A), strips duplicate PLATFORM_H/baseDeck, keeps Pascal slab fixed, and handles orphan platform', () => {

@@ -1,12 +1,28 @@
 // apps/design-build-editor/src/features/sculta/booth-builder-client.ts
-// Client orchestrator for the experimental AI Booth Builder (JSON -> Pascal + Sculta).
-// Calls `/api/models/booth/generate` for AI/deterministic `BoothSpec` JSON, then
-// deterministically builds the Pascal room (slab, walls, storage room, doors, furniture)
-// and compiles/mounts every Sculta canopy, shell, counter, and feature wall.
+// Unified client orchestrator for AI Booth & CAD building INSIDE the currently
+// open Pascal 3D model (never wiping or replacing the user's existing building).
+//
+// Pipeline:
+//   1. Inspect live scene anchor (selected wall OR open floor of active level)
+//   2. Send reference photo + optional brief + live host scale to `/api/models/booth/generate`
+//      using the user's configured AI Studio provider (`extraction` or `chat` slot)
+//   3. Append booth partition walls, storage door, deck-elevated furniture, and
+//      compiled Sculta CAD assemblies directly into the active Pascal level with
+//      a shared `metadata.boothGroupId` for non-destructive refine/remove.
 
-import type { ExtractionResult } from 'design-build-extraction-contracts';
+import { BuildingNode, LevelNode, SiteNode } from '@pascal-app/core';
+import type { AnyNode } from '@pascal-app/core';
+import type { DoorContract, WallContract } from 'design-build-extraction-contracts';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
-import { resolveHostWall } from '@/harness/ai-scene-install/helpers';
+import {
+  buildRuntimeWallMap,
+  installDoors,
+  installFurniture,
+  installSlab,
+  installWalls,
+  uid,
+  type SceneInstallContext,
+} from '@/harness/ai-scene-install';
 import { providerRequestHeaders } from '../providers/browser-provider-store';
 import {
   compileBoothScultaPlan,
@@ -21,6 +37,19 @@ import {
   installScultaWallAddon,
   saveStructureAddon,
 } from './compile-sculta-client';
+
+export interface SceneAnchorContext {
+  mode: 'selected-wall' | 'open-floor';
+  label: string;
+  selectedWallId?: string;
+  selectedWallLengthMm?: number;
+  selectedWallHeightMm?: number;
+  ceilingHeightMm: number;
+  availableFloorMm: [number, number];
+  centerM: [number, number];
+  existingWallCount: number;
+  hasSlab: boolean;
+}
 
 export interface BoothGenerateResponse {
   ok: true;
@@ -38,19 +67,160 @@ export interface BoothGenerateResponse {
   warnings: string[];
 }
 
+export interface BuildBoothInSceneResult {
+  boothGroupId: string;
+  spec: BoothSpec;
+  anchorMode: 'selected-wall' | 'open-floor';
+  addedWallCount: number;
+  addedDoorCount: number;
+  addedFurnitureCount: number;
+  scultaItemIds: string[];
+  allCreatedNodeIds: string[];
+  warnings: string[];
+}
+
+type SceneStoreLike = {
+  nodes: Record<string, Record<string, unknown>>;
+  createNodes: (ops: { node: unknown; parentId?: string }[]) => void;
+  updateNode: (id: string, data: Record<string, unknown>) => void;
+  updateNodes?: (updates: { id: string; data: Record<string, unknown> }[]) => void;
+  deleteNodes: (ids: string[]) => void;
+  setScene?: (nodes: Record<string, unknown>, rootIds: string[]) => void;
+};
+
+function getSceneStore(): SceneStoreLike {
+  return getPascalStores().useScene.getState() as unknown as SceneStoreLike;
+}
+
+function getSelectedNodeIds(): string[] {
+  try {
+    const stores = getPascalStores() as unknown as {
+      useViewer?: { getState: () => { selection?: { selectedIds?: string[] } } };
+    };
+    return stores.useViewer?.getState()?.selection?.selectedIds ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves the user's configured AI Studio headers, checking the `extraction`
+ * slot first and falling back cleanly to the `chat` slot so any configured key works.
+ */
+function resolveAiHeaders(): Record<string, string> {
+  for (const slot of ['extraction', 'chat'] as const) {
+    try {
+      const h = providerRequestHeaders(slot);
+      if (h && Object.keys(h).length > 0) return h;
+    } catch {
+      // ignore and try next slot
+    }
+  }
+  return {};
+}
+
+/**
+ * Inspects the currently open Pascal 3D model so the booth anchors cleanly
+ * inside it (either flush to the selected wall or centered on the open floor).
+ */
+export function inspectBoothPlacementContext(): SceneAnchorContext {
+  const nodes = getSceneStore().nodes ?? {};
+  const selectedIds = getSelectedNodeIds();
+
+  let wallCount = 0;
+  let hasSlab = false;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const heights: number[] = [];
+
+  for (const nd of Object.values(nodes)) {
+    if (!nd) continue;
+    if (nd.type === 'slab') {
+      hasSlab = true;
+      const poly = nd.polygon as [number, number][] | undefined;
+      if (Array.isArray(poly)) {
+        for (const pt of poly) {
+          if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+            minX = Math.min(minX, pt[0]);
+            maxX = Math.max(maxX, pt[0]);
+            minZ = Math.min(minZ, pt[1]);
+            maxZ = Math.max(maxZ, pt[1]);
+          }
+        }
+      }
+    } else if (nd.type === 'wall') {
+      wallCount++;
+      const s = nd.start as [number, number] | undefined;
+      const e = nd.end as [number, number] | undefined;
+      if (Array.isArray(s) && Array.isArray(e)) {
+        minX = Math.min(minX, s[0], e[0]);
+        maxX = Math.max(maxX, s[0], e[0]);
+        minZ = Math.min(minZ, s[1], e[1]);
+        maxZ = Math.max(maxZ, s[1], e[1]);
+      }
+      if (typeof nd.height === 'number' && Number.isFinite(nd.height) && nd.height >= 2) {
+        heights.push(nd.height * 1000);
+      }
+    }
+  }
+
+  heights.sort((a, b) => a - b);
+  const ceilingHeightMm = heights.length ? Math.round(heights[Math.floor(heights.length / 2)]!) : 3000;
+  const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX && maxZ > minZ;
+  const centerM: [number, number] = hasBounds ? [(minX + maxX) / 2, (minZ + maxZ) / 2] : [0, 0];
+  const availableFloorMm: [number, number] = hasBounds
+    ? [Math.max(3000, Math.round((maxX - minX) * 1000)), Math.max(3000, Math.round((maxZ - minZ) * 1000))]
+    : [10000, 8000];
+
+  // If the user has a wall selected, anchor directly against that existing wall!
+  if (selectedIds.length === 1) {
+    const selId = selectedIds[0]!;
+    const selNode = nodes[selId];
+    if (selNode?.type === 'wall') {
+      const geom = extractHostWallContext(selId, nodes, 'front');
+      if (geom) {
+        const lenM = (geom.context.wallLengthMm / 1000).toFixed(2);
+        const hM = (geom.context.wallHeightMm / 1000).toFixed(2);
+        return {
+          mode: 'selected-wall',
+          label: `Anchoring inside current model · Selected wall (${lenM} × ${hM} m)`,
+          selectedWallId: selId,
+          selectedWallLengthMm: geom.context.wallLengthMm,
+          selectedWallHeightMm: geom.context.wallHeightMm,
+          ceilingHeightMm: geom.context.wallHeightMm,
+          availableFloorMm,
+          centerM: [geom.midX, geom.midZ],
+          existingWallCount: wallCount,
+          hasSlab,
+        };
+      }
+    }
+  }
+
+  return {
+    mode: 'open-floor',
+    label:
+      wallCount > 0
+        ? `Placing inside current model (${wallCount} walls · ${(ceilingHeightMm / 1000).toFixed(2)} m ceiling)`
+        : 'Placing in current workspace (select any wall first to anchor against it)',
+    ceilingHeightMm,
+    availableFloorMm,
+    centerM,
+    existingWallCount: wallCount,
+    hasSlab,
+  };
+}
+
 export async function generateBoothSpecViaApi(opts: {
   prompt?: string;
   referenceImageDataUrl?: string;
   currentSpec?: BoothSpec | null;
-  preferDeterministic?: boolean;
+  sceneAnchor?: SceneAnchorContext;
   signal?: AbortSignal;
 }): Promise<BoothGenerateResponse> {
-  let aiHeaders: Record<string, string> = {};
-  try {
-    if (!opts.preferDeterministic) aiHeaders = providerRequestHeaders('extraction');
-  } catch {
-    aiHeaders = {};
-  }
+  const aiHeaders = resolveAiHeaders();
 
   const res = await fetch('/api/models/booth/generate', {
     method: 'POST',
@@ -59,16 +229,27 @@ export async function generateBoothSpecViaApi(opts: {
       prompt: opts.prompt,
       referenceImageDataUrl: opts.referenceImageDataUrl,
       currentSpec: opts.currentSpec ?? undefined,
-      preferDeterministic: opts.preferDeterministic === true,
+      sceneAnchor: opts.sceneAnchor
+        ? {
+            ceilingHeightMm: opts.sceneAnchor.ceilingHeightMm,
+            selectedWallLengthMm: opts.sceneAnchor.selectedWallLengthMm,
+            selectedWallHeightMm: opts.sceneAnchor.selectedWallHeightMm,
+            availableFloorMm: opts.sceneAnchor.availableFloorMm,
+          }
+        : undefined,
     }),
     signal: opts.signal,
   });
+
   const data = (await res.json().catch(() => null)) as
     | (BoothGenerateResponse & { error?: string })
     | { ok: false; error?: string }
     | null;
   if (!res.ok || !data?.ok || !('spec' in data)) {
-    throw new Error((data && 'error' in data && data.error) || `Booth JSON generation failed (HTTP ${res.status}).`);
+    throw new Error(
+      (data && 'error' in data && data.error) ||
+        `AI booth analysis failed (HTTP ${res.status}). Check your key in AI Studio.`,
+    );
   }
   return {
     ...data,
@@ -76,110 +257,290 @@ export async function generateBoothSpecViaApi(opts: {
   };
 }
 
-export interface BuildBoothResult {
-  spec: BoothSpec;
-  wallCount: number;
-  doorCount: number;
-  furnitureCount: number;
-  scultaItemIds: string[];
-  warnings: string[];
-}
-
-async function waitForSceneWalls(expectedMinWalls: number, timeoutMs = 10_000): Promise<Record<string, Record<string, unknown>>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const nodes = (getPascalStores().useScene.getState().nodes ?? {}) as Record<string, Record<string, unknown>>;
-    const wallCount = Object.values(nodes).filter((n) => n?.type === 'wall').length;
-    if (wallCount >= expectedMinWalls) return nodes;
-    await new Promise((r) => setTimeout(r, 120));
+/**
+ * Deletes ONLY the nodes belonging to a previously added booth group without
+ * touching any walls, doors, windows, slabs, or furniture of the host building.
+ */
+export function removeBoothFromScene(boothGroupId: string, onInvalidate?: () => void): number {
+  const store = getSceneStore();
+  const nodes = store.nodes ?? {};
+  const toDelete: string[] = [];
+  for (const [id, nd] of Object.entries(nodes)) {
+    const meta = (nd?.metadata ?? {}) as Record<string, unknown>;
+    if (meta.boothGroupId === boothGroupId) toDelete.push(id);
   }
-  return (getPascalStores().useScene.getState().nodes ?? {}) as Record<string, Record<string, unknown>>;
+  if (toDelete.length > 0) {
+    store.deleteNodes(toDelete);
+    onInvalidate?.();
+  }
+  return toDelete.length;
 }
 
-function findLiveWallId(
-  nodes: Record<string, Record<string, unknown>>,
-  semanticWallId: string | undefined,
-): string | null {
-  if (semanticWallId) {
-    const exact = resolveHostWall(nodes, semanticWallId);
-    if (exact) return exact;
+function ensureActiveLevelId(store: SceneStoreLike): string {
+  const nodes = store.nodes ?? {};
+  for (const nd of Object.values(nodes)) {
+    if (nd?.type === 'wall' && typeof nd.parentId === 'string' && nodes[nd.parentId]?.type === 'level') {
+      return nd.parentId;
+    }
   }
   for (const [id, nd] of Object.entries(nodes)) {
-    if (nd?.type === 'wall') return id;
+    if (nd?.type === 'level') return id;
   }
-  return null;
+  // Empty workspace fallback: initialize minimal site -> building -> level cleanly
+  const siteId = uid('site');
+  const buildingId = uid('building');
+  const levelId = uid('level');
+  const site = SiteNode.parse({ id: siteId, name: 'Site', parentId: null });
+  const building = BuildingNode.parse({ id: buildingId, name: 'Building 1', parentId: siteId });
+  const level = LevelNode.parse({ id: levelId, name: 'Level 1', parentId: buildingId });
+  if (store.setScene) {
+    store.setScene(
+      {
+        [siteId]: { ...site, children: [buildingId] },
+        [buildingId]: { ...building, children: [levelId] },
+        [levelId]: { ...level, children: [] },
+      },
+      [siteId],
+    );
+  } else {
+    store.createNodes([
+      { node: site as AnyNode },
+      { node: building as AnyNode, parentId: siteId },
+      { node: level as AnyNode, parentId: buildingId },
+    ]);
+  }
+  return levelId;
 }
 
 /**
- * Installs a validated `BoothSpec` JSON into the live Pascal 3D scene and
- * compiles/mounts all declared Sculta parametric assemblies.
+ * Appends a validated `BoothSpec` directly INSIDE the currently open Pascal 3D
+ * model (preserving all existing walls, slabs, openings, and furniture), then
+ * compiles and mounts every Sculta CAD assembly with Policy (A) precision.
  */
-export async function buildBoothFromSpecInScene(
+export async function buildBoothInCurrentScene(
   rawSpec: BoothSpec,
   opts: {
-    installPascalExtraction: (extraction: ExtractionResult, fileName: string) => Promise<void>;
+    anchor?: SceneAnchorContext;
+    replaceBoothGroupId?: string | null;
     onProgress?: (msg: string) => void;
     onInvalidate?: () => void;
     signal?: AbortSignal;
-  },
-): Promise<BuildBoothResult> {
+  } = {},
+): Promise<BuildBoothInSceneResult> {
   opts.signal?.throwIfAborted();
+  const store = getSceneStore();
+
+  // If refining an existing booth, cleanly replace ONLY that booth's nodes
+  if (opts.replaceBoothGroupId) {
+    removeBoothFromScene(opts.replaceBoothGroupId, opts.onInvalidate);
+  }
+
+  const anchor = opts.anchor ?? inspectBoothPlacementContext();
+  const levelId = ensureActiveLevelId(store);
+  const boothGroupId = opts.replaceBoothGroupId ?? uid('booth');
+
+  // If anchoring to a selected existing wall, clamp booth width/height cleanly to that wall
+  const preSpec: BoothSpec =
+    anchor.mode === 'selected-wall' && anchor.selectedWallLengthMm
+      ? {
+          ...rawSpec,
+          footprintMm: {
+            width: Math.min(rawSpec.footprintMm.width, Math.max(2500, Math.round(anchor.selectedWallLengthMm))),
+            depth: rawSpec.footprintMm.depth,
+            height: Math.min(
+              rawSpec.footprintMm.height,
+              Math.max(2400, Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm)),
+            ),
+          },
+        }
+      : {
+          ...rawSpec,
+          footprintMm: {
+            ...rawSpec.footprintMm,
+            height: Math.min(rawSpec.footprintMm.height, Math.max(2400, Math.round(anchor.ceilingHeightMm))),
+          },
+        };
+
   const { spec, extraction, wallRoleToId, furnitureElevationsM, normalizationNotes } =
-    compileBoothSpecToPascalExtraction(rawSpec);
+    compileBoothSpecToPascalExtraction(preSpec);
   const warnings: string[] = [...normalizationNotes];
 
-  opts.onProgress?.(`Building Pascal booth (${(spec.footprintMm.width / 1000).toFixed(1)}×${(spec.footprintMm.depth / 1000).toFixed(1)} m, ${extraction.walls.length} walls)…`);
-  const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'exhibition-booth';
-  await opts.installPascalExtraction(extraction, `${slug}.json`);
-  opts.signal?.throwIfAborted();
+  // Compute local-to-world 2D transform placing the booth INSIDE the existing model
+  const W_m = spec.footprintMm.width / 1000;
+  const D_m = spec.footprintMm.depth / 1000;
+  let originX = anchor.centerM[0] - W_m / 2;
+  let originZ = anchor.centerM[1] - D_m / 2;
+  let cosA = 1;
+  let sinA = 0;
+  let nx = 0;
+  let nz = 1;
+  let wallAngleRad = 0;
+  let reusedBackWallId: string | null = null;
 
-  // Let Pascal commit its WallNodes so Sculta wall anchors resolve exact live IDs
-  const liveNodes = await waitForSceneWalls(Math.max(1, extraction.walls.length));
-
-  // Apply Policy (A) deck-aware vertical elevation to Pascal furniture sitting inside a raised Sculta deck
-  const sceneStore = getPascalStores().useScene.getState() as unknown as {
-    nodes?: Record<string, Record<string, unknown>>;
-    updateNode?: (id: string, patch: Record<string, unknown>) => void;
-  };
-  if (sceneStore.updateNode) {
-    for (const [nodeId, nd] of Object.entries(liveNodes)) {
-      if (nd?.type !== 'item') continue;
-      const meta = (nd.metadata ?? {}) as Record<string, unknown>;
-      const srcId = typeof meta.sourceRecordId === 'string' ? meta.sourceRecordId : undefined;
-      const elevM = srcId ? furnitureElevationsM[srcId] : undefined;
-      if (typeof elevM === 'number' && elevM > 0 && Array.isArray(nd.position) && nd.position.length >= 3) {
-        sceneStore.updateNode(nodeId, {
-          position: [Number(nd.position[0]) || 0, elevM, Number(nd.position[2]) || 0],
-        });
-      }
+  if (anchor.mode === 'selected-wall' && anchor.selectedWallId) {
+    const wallGeom = extractHostWallContext(anchor.selectedWallId, getSceneStore().nodes, 'front');
+    if (wallGeom) {
+      wallAngleRad = wallGeom.angle;
+      cosA = Math.cos(wallAngleRad);
+      sinA = Math.sin(wallAngleRad);
+      nx = wallGeom.nx;
+      nz = wallGeom.nz;
+      // Flush against the selected wall's front face, centered along its span
+      originX = wallGeom.midX - (W_m / 2) * cosA + nx * wallGeom.halfThicknessM;
+      originZ = wallGeom.midZ - (W_m / 2) * sinA + nz * wallGeom.halfThicknessM;
+      reusedBackWallId = anchor.selectedWallId;
     }
   }
 
-  // Build live hostWall contexts for wall-feature compilation
-  const liveWallIdByRole: Partial<Record<BoothWallRole, string>> = {};
-  const liveHostCtxByRole: Partial<Record<BoothWallRole, NonNullable<ReturnType<typeof extractHostWallContext>>['context']>> = {};
-  for (const [role, semanticId] of Object.entries(wallRoleToId)) {
-    const liveId = findLiveWallId(liveNodes, semanticId);
-    if (liveId) {
-      liveWallIdByRole[role as BoothWallRole] = liveId;
-      const geom = extractHostWallContext(liveId, liveNodes, 'front');
-      if (geom) liveHostCtxByRole[role as BoothWallRole] = geom.context;
+  const toWorld = (lx: number, ly: number): { x: number; y: number } => ({
+    x: Number((originX + lx * cosA + ly * nx).toFixed(4)),
+    y: Number((originZ + lx * sinA + ly * nz).toFixed(4)),
+  });
+  const wallAngleDeg = (wallAngleRad * 180) / Math.PI;
+  const toWorldRotDeg = (localDeg: number) => Math.round((((localDeg - wallAngleDeg) % 360) + 360) % 360);
+
+  opts.onProgress?.(
+    `Placing booth layout inside current model (${(W_m).toFixed(1)}×${(D_m).toFixed(1)} m)…`,
+  );
+
+  // Build SceneInstallContext targeting the EXISTING active levelId (strictly append-only)
+  const installCtx: SceneInstallContext = {
+    get nodes() {
+      return getSceneStore().nodes as Record<string, unknown>;
+    },
+    createNodes: (ops) => getSceneStore().createNodes(ops as { node: unknown; parentId?: string }[]),
+    levelId,
+  };
+
+  const tagMeta = { boothGroupId, boothTitle: spec.title };
+  const allCreatedNodeIds: string[] = [];
+
+  // 1. Only add a floor slab if the existing level has NO slab yet (empty scratch workspace)
+  if (!anchor.hasSlab && extraction.slab) {
+    const beforeSlabIds = new Set(
+      Object.entries(getSceneStore().nodes)
+        .filter(([, n]) => n?.type === 'slab')
+        .map(([id]) => id),
+    );
+    const worldSlab = {
+      ...extraction.slab,
+      polygonM: extraction.slab.polygonM.map((p) => toWorld(p.x, p.y)),
+    };
+    installSlab(installCtx, worldSlab, [], tagMeta);
+    for (const [id, n] of Object.entries(getSceneStore().nodes)) {
+      if (n?.type === 'slab' && !beforeSlabIds.has(id)) allCreatedNodeIds.push(id);
     }
+  }
+
+  // 2. Append booth partition walls (skipping duplicate back wall when anchored to an existing selected wall!)
+  const wallsToCreate: WallContract[] = extraction.walls
+    .filter((w) => !(reusedBackWallId && w.id === wallRoleToId['back']))
+    .map((w) => ({
+      ...w,
+      id: `${boothGroupId}_${w.id}`,
+      startM: toWorld(w.startM.x, w.startM.y),
+      endM: toWorld(w.endM.x, w.endM.y),
+    }));
+
+  const wallInstall = installWalls(installCtx, wallsToCreate, tagMeta);
+  const runtimeWallIdBySemantic = new Map<string, string>();
+  for (const entry of wallInstall.entries) {
+    runtimeWallIdBySemantic.set(entry.semanticWallId, entry.runtimeWallId);
+    allCreatedNodeIds.push(entry.runtimeWallId);
+  }
+
+  // Map booth wall roles ('back', 'left', 'right', 'spine') -> live Pascal WallNode IDs
+  const liveWallIdByRole: Partial<Record<BoothWallRole, string>> = {};
+  for (const [role, semId] of Object.entries(wallRoleToId)) {
+    if (role === 'back' && reusedBackWallId) {
+      liveWallIdByRole.back = reusedBackWallId;
+    } else {
+      const prefixed = `${boothGroupId}_${semId}`;
+      const runtimeId = runtimeWallIdBySemantic.get(prefixed);
+      if (runtimeId) liveWallIdByRole[role as BoothWallRole] = runtimeId;
+    }
+  }
+
+  // 3. Append booth storage door(s) onto the newly created booth partition walls
+  let addedDoorCount = 0;
+  if (extraction.doors.length > 0 && wallsToCreate.length > 0) {
+    const worldDoors: DoorContract[] = extraction.doors.map((d) => ({
+      ...d,
+      id: `${boothGroupId}_${d.id}`,
+      wallId: `${boothGroupId}_${d.wallId}`,
+      startM: toWorld(d.startM.x, d.startM.y),
+      endM: toWorld(d.endM.x, d.endM.y),
+    }));
+    const wallMap = buildRuntimeWallMap(boothGroupId, wallInstall, wallsToCreate);
+    const doorLedger = installDoors(installCtx, worldDoors, tagMeta, wallMap);
+    addedDoorCount = doorLedger.installed;
+  }
+
+  // 4. Append booth furniture into the existing level + apply Policy (A) deck-aware elevation
+  const beforeItemIds = new Set(
+    Object.entries(getSceneStore().nodes)
+      .filter(([, n]) => n?.type === 'item')
+      .map(([id]) => id),
+  );
+  const worldFurniture = extraction.furniture.map((f) => ({
+    ...f,
+    id: `${boothGroupId}_${f.id}`,
+    positionM: toWorld(f.positionM.x, f.positionM.y),
+    rotationDeg: toWorldRotDeg(f.rotationDeg),
+  }));
+  const addedFurnitureCount = installFurniture(installCtx, worldFurniture, {
+    progressive: false,
+    metaExtras: tagMeta,
+  });
+
+  // Apply Policy (A) vertical deck elevation to newly installed booth furniture nodes
+  const afterNodes = getSceneStore().nodes;
+  for (const [nodeId, nd] of Object.entries(afterNodes)) {
+    if (nd?.type !== 'item' || beforeItemIds.has(nodeId)) continue;
+    allCreatedNodeIds.push(nodeId);
+    const meta = (nd.metadata ?? {}) as Record<string, unknown>;
+    const srcId = typeof meta.sourceRecordId === 'string' ? meta.sourceRecordId : '';
+    const origId = srcId.startsWith(`${boothGroupId}_`) ? srcId.slice(boothGroupId.length + 1) : srcId;
+    const elevM = furnitureElevationsM[origId];
+    if (typeof elevM === 'number' && elevM > 0 && Array.isArray(nd.position) && nd.position.length >= 3) {
+      getSceneStore().updateNode(nodeId, {
+        position: [Number(nd.position[0]) || 0, elevM, Number(nd.position[2]) || 0],
+      });
+    }
+  }
+
+  // 5. Compile & mount every Sculta CAD assembly cleanly inside the existing scene
+  const liveNodes = getSceneStore().nodes;
+  const liveHostCtxByRole: Partial<Record<BoothWallRole, NonNullable<ReturnType<typeof extractHostWallContext>>['context']>> = {};
+  for (const [role, liveId] of Object.entries(liveWallIdByRole)) {
+    if (!liveId) continue;
+    const geom = extractHostWallContext(liveId, liveNodes, 'front');
+    if (geom) liveHostCtxByRole[role as BoothWallRole] = geom.context;
   }
 
   const scultaTasks = compileBoothScultaPlan(spec, liveHostCtxByRole);
   const scultaItemIds: string[] = [];
 
+  const tagCreatedScultaNode = (nodeId: string) => {
+    const nd = getSceneStore().nodes[nodeId];
+    if (!nd) return;
+    const prevMeta = (nd.metadata ?? {}) as Record<string, unknown>;
+    getSceneStore().updateNode(nodeId, { metadata: { ...prevMeta, ...tagMeta } });
+  };
+
   for (let i = 0; i < scultaTasks.length; i++) {
     opts.signal?.throwIfAborted();
     const task = scultaTasks[i]!;
-    opts.onProgress?.(`Compiling Sculta ${i + 1}/${scultaTasks.length}: ${task.label}…`);
+    opts.onProgress?.(`Compiling Sculta CAD (${i + 1}/${scultaTasks.length}): ${task.label}…`);
 
     try {
       if (task.kind === 'structure-addon') {
-        const hostWallId = liveWallIdByRole[task.hostWallRole] ?? findLiveWallId(liveNodes, undefined);
+        const hostWallId =
+          liveWallIdByRole[task.hostWallRole] ??
+          reusedBackWallId ??
+          Object.values(liveWallIdByRole)[0];
         if (!hostWallId) {
-          warnings.push(`Skipped "${task.label}": no host wall available for role "${task.hostWallRole}".`);
+          warnings.push(`Skipped "${task.label}": no host wall available.`);
           continue;
         }
         const saved = await saveStructureAddon({
@@ -194,22 +555,32 @@ export async function buildBoothFromSpecInScene(
           onInvalidate: opts.onInvalidate,
           signal: opts.signal,
         });
+        tagCreatedScultaNode(saved.nodeId);
         scultaItemIds.push(saved.nodeId);
+        allCreatedNodeIds.push(saved.nodeId);
       } else if (task.kind === 'floor-unit') {
-        // Preserves deck-aware vertical positionM[1] (toM(platformHeightMm) when on deck, 0 when off deck)
+        const wPos = toWorld(task.positionM[0], task.positionM[2]);
+        const worldRotY = task.rotationY - wallAngleRad;
         const res = await installScultaFloorAssembly({
           name: task.label,
           script: task.script,
-          position: [task.positionM[0], task.positionM[1], task.positionM[2]],
-          rotationY: task.rotationY,
+          position: [wPos.x, task.positionM[1], wPos.y],
+          rotationY: worldRotY,
           includeSvg: true,
           onInvalidate: opts.onInvalidate,
         });
-        if (res?.nodeId) scultaItemIds.push(res.nodeId);
+        if (res?.nodeId) {
+          tagCreatedScultaNode(res.nodeId);
+          scultaItemIds.push(res.nodeId);
+          allCreatedNodeIds.push(res.nodeId);
+        }
       } else if (task.kind === 'wall-feature') {
-        const hostWallId = liveWallIdByRole[task.hostWallRole] ?? findLiveWallId(liveNodes, undefined);
+        const hostWallId =
+          liveWallIdByRole[task.hostWallRole] ??
+          reusedBackWallId ??
+          Object.values(liveWallIdByRole)[0];
         if (!hostWallId) {
-          warnings.push(`Skipped "${task.label}": no host wall available for role "${task.hostWallRole}".`);
+          warnings.push(`Skipped "${task.label}": no host wall available.`);
           continue;
         }
         const res = await installScultaWallAddon({
@@ -220,7 +591,11 @@ export async function buildBoothFromSpecInScene(
           includeSvg: true,
           onInvalidate: opts.onInvalidate,
         });
-        if (res?.nodeId) scultaItemIds.push(res.nodeId);
+        if (res?.nodeId) {
+          tagCreatedScultaNode(res.nodeId);
+          scultaItemIds.push(res.nodeId);
+          allCreatedNodeIds.push(res.nodeId);
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
@@ -230,11 +605,14 @@ export async function buildBoothFromSpecInScene(
 
   opts.onInvalidate?.();
   return {
+    boothGroupId,
     spec,
-    wallCount: extraction.walls.length,
-    doorCount: extraction.doors.length,
-    furnitureCount: extraction.furniture.length,
+    anchorMode: reusedBackWallId ? 'selected-wall' : 'open-floor',
+    addedWallCount: wallInstall.installed,
+    addedDoorCount,
+    addedFurnitureCount,
     scultaItemIds,
+    allCreatedNodeIds,
     warnings,
   };
 }
