@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type http from 'node:http';
 import { NextRequest } from 'next/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import * as providerRegistry from 'design-build-provider-registry';
 import {
   BOOTH_PRESETS,
   compileBoothScultaPlan,
@@ -157,6 +158,13 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
     vi.stubEnv('GOOGLE_API_KEY', '');
+    const regSpy = vi.spyOn(providerRegistry, 'loadRegistry').mockReturnValue({
+      version: 1,
+      providers: [],
+      activeChatModel: null,
+      activeExtractionModel: null,
+      activeRenderProvider: null,
+    } as ReturnType<typeof providerRegistry.loadRegistry>);
     try {
       const noKeyReq = new NextRequest('http://localhost/api/models/booth/generate', {
         method: 'POST',
@@ -169,6 +177,7 @@ describe('booth-spec (AI Booth JSON -> Pascal + Sculta)', () => {
       expect(noKeyBody.ok).toBe(false);
       expect(noKeyBody.error).toMatch(/AI Studio|API key/i);
     } finally {
+      regSpy.mockRestore();
       vi.unstubAllEnvs();
     }
   });

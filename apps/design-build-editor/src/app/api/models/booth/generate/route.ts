@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getApiKey, getProvider, loadRegistry } from 'design-build-provider-registry';
 import { readRequestProvider, type RequestProvider } from '../../../../../features/providers/request-provider';
 import {
   BoothSpecSchema,
@@ -159,8 +160,97 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+const SERVER_SENTINEL = '__SERVER_RESOLVED_FROM_ENV__';
+const DEFAULT_GEMINI_BASE = 'https://generativelanguage.googleapis.com';
+
+function envGeminiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim() ||
+    ''
+  );
+}
+
+interface ResolvedBoothProvider {
+  providerType: 'gemini' | 'openai-compatible';
+  apiKey: string;
+  baseUrl?: string;
+  modelId?: string;
+  modelCandidates?: string[];
+  headers?: Record<string, string>;
+}
+
+/**
+ * Resolves the active AI credentials in the same priority order as `/api/render`
+ * and `/api/extraction/ai`:
+ *   1. Browser-supplied `x-db-provider` key (Vercel / browser localStorage)
+ *   2. Local server `design-build-provider-registry` (`.data/provider-registry.json`)
+ *   3. Server env vars (`GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` / `GOOGLE_API_KEY`)
+ */
+function resolveBoothProvider(fromBrowser: RequestProvider | null): ResolvedBoothProvider | null {
+  if (fromBrowser?.apiKey && fromBrowser.apiKey !== SERVER_SENTINEL) {
+    return {
+      providerType: fromBrowser.providerType,
+      apiKey: fromBrowser.apiKey,
+      baseUrl: fromBrowser.baseUrl,
+      modelId: fromBrowser.modelId,
+      modelCandidates: fromBrowser.modelCandidates,
+      headers: fromBrowser.headers,
+    };
+  }
+
+  try {
+    const state = loadRegistry();
+    const preferredIds = [
+      fromBrowser?.providerId,
+      state.activeExtractionModel?.providerId,
+      state.activeChatModel?.providerId,
+      state.activeRenderProvider?.providerId,
+      ...state.providers.map((p) => p.id),
+    ].filter((id): id is string => Boolean(id));
+
+    for (const id of [...new Set(preferredIds)]) {
+      const p = getProvider(state, id);
+      if (!p || !p.enabled) continue;
+      const stored = getApiKey(state, id);
+      const apiKey = stored === SERVER_SENTINEL ? envGeminiKey() : stored?.trim() ?? '';
+      if (!apiKey) continue;
+      const modelFromState =
+        state.activeExtractionModel?.providerId === id
+          ? state.activeExtractionModel.modelId
+          : state.activeChatModel?.providerId === id
+            ? state.activeChatModel.modelId
+            : undefined;
+      return {
+        providerType: p.providerType === 'openai-compatible' ? 'openai-compatible' : 'gemini',
+        apiKey,
+        baseUrl: p.baseUrl,
+        modelId: fromBrowser?.modelId ?? modelFromState,
+        modelCandidates: fromBrowser?.modelCandidates,
+        headers: fromBrowser?.headers,
+      };
+    }
+  } catch {
+    // Read-only / stateless serverless host without local .data registry
+  }
+
+  const envKey = envGeminiKey();
+  if (envKey) {
+    return {
+      providerType: 'gemini',
+      apiKey: envKey,
+      modelId: fromBrowser?.modelId,
+      modelCandidates: fromBrowser?.modelCandidates,
+    };
+  }
+
+  return null;
+}
+
 async function callGeminiBoothOnce(
   apiKey: string,
+  baseUrl: string,
   model: string,
   userPrompt: string,
   img: { mimeType: string; base64: string } | null,
@@ -178,7 +268,7 @@ async function callGeminiBoothOnce(
     generationConfig.thinkingConfig = { thinkingBudget: 512 };
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `${baseUrl.replace(/\/+$/, '')}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -203,25 +293,32 @@ async function callGeminiBoothOnce(
 }
 
 async function callAiForBoothJson(
-  provider: RequestProvider | null,
+  fromBrowser: RequestProvider | null,
   userPrompt: string,
   img: { mimeType: string; base64: string } | null,
 ): Promise<{ raw: string | null; modelUsed: string | null; error?: string }> {
-  const providerType = provider?.providerType ?? 'gemini';
+  const resolved = resolveBoothProvider(fromBrowser);
+  if (!resolved) {
+    return {
+      raw: null,
+      modelUsed: null,
+      error: 'No AI API key configured. Open AI Studio (top right) and add your Gemini or OpenAI API key.',
+    };
+  }
 
-  if (providerType === 'openai-compatible' && provider?.baseUrl && provider?.apiKey) {
+  if (resolved.providerType === 'openai-compatible' && resolved.baseUrl) {
     const model =
-      provider.modelId && !/^auto(matic)?$/i.test(provider.modelId) ? provider.modelId : 'gpt-4o-mini';
+      resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? resolved.modelId : 'gpt-4o-mini';
     const content: unknown[] = [{ type: 'text', text: userPrompt }];
     if (img) {
       content.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } });
     }
-    const res = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+    const res = await fetch(`${resolved.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.apiKey}`,
-        ...(provider.headers ?? {}),
+        Authorization: `Bearer ${resolved.apiKey}`,
+        ...(resolved.headers ?? {}),
       },
       body: JSON.stringify({
         model,
@@ -245,24 +342,11 @@ async function callAiForBoothJson(
       : { raw: null, modelUsed: model, error: 'AI provider returned empty JSON output.' };
   }
 
-  const apiKey =
-    (provider?.providerType === 'gemini' ? provider.apiKey : undefined) ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
-    process.env.GOOGLE_API_KEY?.trim();
-
-  if (!apiKey) {
-    return {
-      raw: null,
-      modelUsed: null,
-      error: 'No AI API key configured. Open AI Studio (top right) and add your Gemini or OpenAI API key.',
-    };
-  }
-
+  const geminiBase = resolved.baseUrl || DEFAULT_GEMINI_BASE;
   const rawCandidates = [
     'gemini-2.5-flash',
-    ...(provider?.modelId && !/^auto(matic)?$/i.test(provider.modelId) ? [provider.modelId] : []),
-    ...(provider?.modelCandidates ?? []).filter((m) => m && !/^auto(matic)?$/i.test(m)),
+    ...(resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? [resolved.modelId] : []),
+    ...(resolved.modelCandidates ?? []).filter((m) => m && !/^auto(matic)?$/i.test(m)),
     'gemini-2.0-flash',
   ];
   const candidates = rawCandidates.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
@@ -270,9 +354,9 @@ async function callAiForBoothJson(
   let lastErr = '';
   for (const model of candidates) {
     try {
-      let resp = await callGeminiBoothOnce(apiKey, model, userPrompt, img, true);
+      let resp = await callGeminiBoothOnce(resolved.apiKey, geminiBase, model, userPrompt, img, true);
       if (!resp.ok && resp.status === 400 && /thinking|responseMimeType/i.test(resp.errorText ?? '')) {
-        resp = await callGeminiBoothOnce(apiKey, model, userPrompt, img, false);
+        resp = await callGeminiBoothOnce(resolved.apiKey, geminiBase, model, userPrompt, img, false);
       }
       if (resp.ok && resp.raw) {
         return { raw: resp.raw, modelUsed: model };

@@ -23,7 +23,11 @@ import {
   uid,
   type SceneInstallContext,
 } from '@/harness/ai-scene-install';
-import { providerRequestHeaders } from '../providers/browser-provider-store';
+import {
+  PROVIDER_HEADER,
+  loadBrowserRegistry,
+  providerRequestHeaders,
+} from '../providers/browser-provider-store';
 import {
   compileBoothScultaPlan,
   compileBoothSpecToPascalExtraction,
@@ -104,17 +108,41 @@ function getSelectedNodeIds(): string[] {
 }
 
 /**
- * Resolves the user's configured AI Studio headers, checking the `extraction`
- * slot first and falling back cleanly to the `chat` slot so any configured key works.
+ * Resolves the user's configured AI Studio headers, checking `extraction`, `chat`,
+ * and `render` slots, and finally any enabled browser-stored provider carrying a key.
  */
 function resolveAiHeaders(): Record<string, string> {
-  for (const slot of ['extraction', 'chat'] as const) {
+  for (const slot of ['extraction', 'chat', 'render'] as const) {
     try {
       const h = providerRequestHeaders(slot);
       if (h && Object.keys(h).length > 0) return h;
     } catch {
-      // ignore and try next slot
+      // try next slot
     }
+  }
+  try {
+    const reg = loadBrowserRegistry();
+    const prov = reg.providers.find(
+      (p) =>
+        p.enabled &&
+        p.parameters.some((param) => param.key === 'apiKey' && param.value.trim().length > 0),
+    );
+    if (prov) {
+      const apiKey = prov.parameters.find((param) => param.key === 'apiKey')?.value.trim() ?? '';
+      const payload = {
+        providerId: prov.id,
+        providerType: prov.providerType,
+        ...(prov.baseUrl ? { baseUrl: prov.baseUrl } : {}),
+        apiKey,
+        label: prov.label,
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+      return { [PROVIDER_HEADER]: btoa(bin) };
+    }
+  } catch {
+    // server registry / env fallback will still run on /api/models/booth/generate
   }
   return {};
 }
