@@ -22,10 +22,28 @@ export interface BoothStageProgressRecord {
 export type BoothEditLogKind =
   | 'build'
   | 'resume'
+  | 'design-check'
+  | 'develop'
   | 'polish'
   | 'geometry-edit'
   | 'param-edit'
   | 'ai-refine';
+
+export interface BoothDesignCheckRecord {
+  round: number;
+  at: string;
+  score: number;
+  passed: boolean;
+  verdict: string;
+  matchedFeatures: string[];
+  missingFeatures: string[];
+  geometryFixes: string[];
+  nextDevelopmentBrief?: string;
+  partCount: number;
+  clashCount: number;
+  floatingCount: number;
+  modelUsed?: string | null;
+}
 
 export interface BoothEditLogEntry {
   id: string;
@@ -78,6 +96,7 @@ export interface PersistedBoothProcess {
   totalStages: number;
   warnings: string[];
   resumeState?: PersistedBoothResumeState | null;
+  designChecks?: BoothDesignCheckRecord[];
   editHistory: BoothEditLogEntry[];
   createdAt: string;
   updatedAt: string;
@@ -109,6 +128,7 @@ export function readBoothProcessFromNode(
       referenceImageTitle: raw.referenceImageTitle || sculta?.referenceImageTitle,
       previewPngDataUrl: raw.previewPngDataUrl || sculta?.previewPngDataUrl,
       editHistory: Array.isArray(raw.editHistory) ? raw.editHistory : [],
+      designChecks: Array.isArray(raw.designChecks) ? raw.designChecks : [],
       warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
     };
   }
@@ -184,6 +204,7 @@ export function appendBoothEditEntry(
     modelUsed?: string | null;
     warnings?: string[];
     resumeState?: PersistedBoothResumeState | null;
+    designChecks?: BoothDesignCheckRecord[];
   },
 ): PersistedBoothProcess {
   const now = entry.at ?? new Date().toISOString();
@@ -208,6 +229,7 @@ export function appendBoothEditEntry(
     ...(opts?.modelUsed !== undefined ? { modelUsed: opts.modelUsed } : {}),
     ...(opts?.warnings ? { warnings: [...opts.warnings] } : {}),
     ...(opts?.resumeState !== undefined ? { resumeState: opts.resumeState } : {}),
+    ...(opts?.designChecks ? { designChecks: opts.designChecks.slice(-12) } : {}),
     editHistory: [...prev.editHistory, nextEntry].slice(-MAX_EDIT_HISTORY),
     updatedAt: now,
   };

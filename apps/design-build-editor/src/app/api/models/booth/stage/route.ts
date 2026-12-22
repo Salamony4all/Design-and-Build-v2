@@ -17,6 +17,9 @@ import {
 } from '../../../../../features/sculta/booth-ai-provider';
 import { compileScultaServerRequest } from '../../../../../features/sculta/compile-sculta-server';
 import {
+  BoothDesignCheckSchema,
+  DESIGN_CHECK_SYSTEM_PROMPT,
+  DEVELOPING_LOOP_SYSTEM_PROMPT,
   FREE_SCULTA_PLAN_PROMPT,
   PROGRESSIVE_STAGE_SYSTEM_PROMPT,
   VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
@@ -26,10 +29,12 @@ import {
   detectOutOfBoundsParts,
   formatClashReport,
   formatExistingPartsTable,
+  normalizeDesignCheckResult,
   normalizeProgressiveBuildPlan,
   sanitizeScultaPipeCode,
   type ProgressiveBuildPlan,
 } from '../../../../../features/sculta/booth-progressive';
+import { flattenScultaListExpressions } from '../../../../../features/sculta/sculta-list-flatten';
 import type { ScultaCompiledAssemblyResult } from '../../../../../features/sculta/sculta-templates';
 
 export const runtime = 'nodejs';
@@ -73,7 +78,9 @@ const ContactSummarySchema = z.object({
 });
 
 const StageRequestSchema = z.object({
-  stageKind: z.enum(['plan', 'build-stage', 'polish', 'finalize']),
+  stageKind: z.enum(['plan', 'build-stage', 'design-check', 'develop', 'polish', 'finalize']),
+  round: z.number().int().min(1).max(6).optional(),
+  designCheck: BoothDesignCheckSchema.optional(),
   stageId: z.string().max(48).optional(),
   stageShortLabel: z.string().max(80).optional(),
   stageTitle: z.string().max(160).optional(),
@@ -130,8 +137,12 @@ function sanitizeAppendedSnippet(rawSnippet: string, plan: ProgressiveBuildPlan,
 }
 
 function mergeScripts(baseScript: string, snippet: string, stageTitle: string, isFirst: boolean): string {
-  if (isFirst || !baseScript.trim()) return snippet;
-  return `${baseScript.trimEnd()}\n\n# ---- STAGE: ${stageTitle.replace(/[\r\n]+/g, ' ')} ----\n${snippet.trim()}\n`;
+  const merged =
+    isFirst || !baseScript.trim()
+      ? snippet
+      : `${baseScript.trimEnd()}\n\n# ---- STAGE: ${stageTitle.replace(/[\r\n]+/g, ' ')} ----\n${snippet.trim()}\n`;
+  // Flatten full merged script so Stage 2..N point-list concats can resolve Stage 1 W/D/H constants!
+  return flattenScultaListExpressions(merged);
 }
 
 async function compileStageScript(
@@ -377,7 +388,7 @@ export async function POST(req: NextRequest) {
             if (!aiRes.text) {
               return { ok: false as const, error: aiRes.error || '1:1 visual replica polish failed.' };
             }
-            let script = sanitizeScultaPipeCode(aiRes.text).trim();
+            let script = sanitizeScultaPipeCode(aiRes.text ?? '').trim();
             if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
             emit({ type: 'status', message: 'Compiling 1:1 polished model in Sculta v0.4.6…' });
             let compiledRes = await compileStageScript(script, title, true);
@@ -505,6 +516,275 @@ export async function POST(req: NextRequest) {
           return;
         }
 
+        // ----------------------------------------------------------- STAGE: DESIGN-CHECK
+        if (body.stageKind === 'design-check') {
+          const round = body.round ?? 1;
+          const title = body.plan?.title || 'AI Sculpted Booth';
+          const existingParts = body.existingParts ?? [];
+          const floorH = body.plan?.floor?.heightMm ?? 100;
+          const allowSuspended = body.plan?.overhead?.mode === 'hanging-rings';
+          const floatingIssues = detectFloatingParts(
+            existingParts,
+            body.existingContacts ?? [],
+            floorH,
+            allowSuspended,
+          );
+          const clashLines = formatClashReport(
+            body.existingLintFindings ?? [],
+            body.existingContacts ?? [],
+          );
+          const clashCount = body.prevClashCount ?? clashLines.length;
+
+          emit({ type: 'status', message: `Running Design Check #${round} (comparing 4-view CAD vs photo)…` });
+
+          const refImg = parseDataImageUrl(body.referenceImageDataUrl);
+          const checkImgs: InlineImage[] = [];
+          if (refImg) checkImgs.push(refImg);
+          if (body.currentPreviewPngBase64) {
+            checkImgs.push({ mimeType: 'image/png', base64: body.currentPreviewPngBase64 });
+          }
+
+          const checkUserPrompt = [
+            `DESIGN CHECK ROUND #${round} FOR: "${title}"`,
+            body.plan
+              ? `TARGET ENVELOPE: W=${body.plan.overallMm.W} mm, D=${body.plan.overallMm.D} mm, H=${body.plan.overallMm.H} mm (floor=${body.plan.floor.mode} ${body.plan.floor.heightMm}mm, overhead=${body.plan.overhead.mode}).`
+              : '',
+            body.prompt ? `USER BRIEF: ${body.prompt}` : '',
+            body.failedStagesSummary?.length
+              ? `STAGES THAT FAILED EARLIER (CHECK IF MISSING IN IMAGE 2!):\n- ${body.failedStagesSummary.join('\n- ')}`
+              : '',
+            `CURRENT COMPILED PARTS (${existingParts.length} parts):\n${formatExistingPartsTable(existingParts)}`,
+            floatingIssues.length
+              ? `DETERMINISTIC FLOATING / UNSUPPORTED PARTS (${floatingIssues.length}):\n${floatingIssues.join('\n')}`
+              : 'GROUNDING CHECK: 0 floating parts.',
+            clashLines.length
+              ? `DETERMINISTIC CLASH REPORT (${clashCount} overlaps):\n${clashLines.join('\n')}`
+              : `CLASH CHECK: ${clashCount} overlaps.`,
+            'Compare IMAGE 1 (Reference Photo) against IMAGE 2 (4-view 3D CAD render). Score strictly 0..100 and output ONLY the strict JSON critique object.',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          const aiRes = await callBoothAi(
+            resolvedProvider!,
+            DESIGN_CHECK_SYSTEM_PROMPT,
+            checkUserPrompt,
+            checkImgs,
+            {
+              thinkingBudget: 512,
+              maxOutputTokens: 2048,
+              timeoutMs: 75_000,
+              jsonMode: true,
+              onStatus: (m) => emit({ type: 'status', message: m }),
+            },
+          );
+
+          const rawObj = extractJsonObject(aiRes.text ?? '');
+          const check = rawObj
+            ? normalizeDesignCheckResult(rawObj, {
+                round,
+                partCount: existingParts.length,
+                clashCount,
+                floatingCount: floatingIssues.length,
+                modelUsed: aiRes.modelUsed,
+              })
+            : normalizeDesignCheckResult(
+                {
+                  score: floatingIssues.length > 0 || (body.failedStagesSummary?.length ?? 0) > 0 ? 58 : clashCount > 4 ? 72 : 85,
+                  passed: floatingIssues.length === 0 && clashCount <= 4 && (body.failedStagesSummary?.length ?? 0) === 0,
+                  verdict:
+                    floatingIssues.length > 0
+                      ? `${floatingIssues.length} floating part(s) and ${clashCount} overlap(s) need structural anchoring.`
+                      : clashCount > 4
+                        ? `${clashCount} part overlaps need clearance cleanup.`
+                        : 'Geometry matches target proportions with clean contacts.',
+                  matchedFeatures: existingParts.slice(0, 4).map((p) => p.name),
+                  missingFeatures: body.failedStagesSummary ?? [],
+                  geometryFixes: [...floatingIssues.slice(0, 4), ...clashLines.slice(0, 4)],
+                  nextDevelopmentBrief: 'Rebuild any missing major features and separate all clashing pairs by 2..5 mm.',
+                },
+                {
+                  round,
+                  partCount: existingParts.length,
+                  clashCount,
+                  floatingCount: floatingIssues.length,
+                  modelUsed: aiRes.modelUsed,
+                },
+              );
+
+          console.info(
+            `[Progressive Design Check #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> score=${check.score}/100 passed=${check.passed} (missing=${check.missingFeatures.length}, fixes=${check.geometryFixes.length}, floating=${floatingIssues.length}, clashes=${clashCount})`,
+          );
+
+          emit({ type: 'design-check', check });
+          controller.close();
+          return;
+        }
+
+        // ----------------------------------------------------------- STAGE: DEVELOP (Developing Loop Iteration)
+        if (body.stageKind === 'develop') {
+          const round = body.round ?? 1;
+          const baseScript = (body.currentScript ?? '').trim();
+          const title = body.plan?.title || 'AI Sculpted Booth';
+          if (!baseScript) {
+            emit({ type: 'error', message: 'No existing Sculta script to develop.' });
+            controller.close();
+            return;
+          }
+
+          const existingParts = body.existingParts ?? [];
+          const prevPartCount = existingParts.length;
+          const prevClashCount = body.prevClashCount ?? 0;
+          const floorH = body.plan?.floor?.heightMm ?? 100;
+          const allowSuspended = body.plan?.overhead?.mode === 'hanging-rings';
+          const floatingIssues = detectFloatingParts(
+            existingParts,
+            body.existingContacts ?? [],
+            floorH,
+            allowSuspended,
+          );
+          const clashLines = formatClashReport(
+            body.existingLintFindings ?? [],
+            body.existingContacts ?? [],
+          );
+          const dc = body.designCheck;
+
+          emit({
+            type: 'status',
+            message: `Developing Loop #${round}: building missing features & fixing geometry…`,
+          });
+
+          const refImg = parseDataImageUrl(body.referenceImageDataUrl);
+          const devImgs: InlineImage[] = [];
+          if (refImg) devImgs.push(refImg);
+          if (body.currentPreviewPngBase64) {
+            devImgs.push({ mimeType: 'image/png', base64: body.currentPreviewPngBase64 });
+          }
+
+          const devPrompt = [
+            `DEVELOPING LOOP ITERATION #${round} FOR: "${title}"`,
+            body.plan
+              ? `TARGET ENVELOPE: W=${body.plan.overallMm.W} mm, D=${body.plan.overallMm.D} mm, H=${body.plan.overallMm.H} mm (floor Z=${floorH} mm, overhead=${body.plan.overhead.mode}).`
+              : '',
+            dc
+              ? [
+                  `DESIGN CHECK #${round} SCORE: ${dc.score}/100 — ${dc.verdict}`,
+                  dc.matchedFeatures.length ? `KEEP THESE MATCHED FEATURES:\n- ${dc.matchedFeatures.join('\n- ')}` : '',
+                  dc.missingFeatures.length ? `MUST ADD THESE MISSING FEATURES:\n- ${dc.missingFeatures.join('\n- ')}` : '',
+                  dc.geometryFixes.length ? `MUST EXECUTE THESE GEOMETRY FIXES:\n- ${dc.geometryFixes.join('\n- ')}` : '',
+                  dc.nextDevelopmentBrief ? `ENGINEERING BRIEF:\n${dc.nextDevelopmentBrief}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n\n')
+              : '',
+            floatingIssues.length ? `FLOATING PARTS TO GROUND IMMEDIATELY:\n${floatingIssues.join('\n')}` : '',
+            clashLines.length ? `CLASHING PAIRS TO SEPARATE BY 2..5 mm:\n${clashLines.join('\n')}` : '',
+            body.prompt ? `USER BRIEF / NOTES:\n${body.prompt}` : '',
+            `CURRENT PART BOUNDS:\n${formatExistingPartsTable(existingParts)}`,
+            `CURRENT SCULTA-PIPE v0.4.6 SCRIPT TO UPGRADE (return the COMPLETE upgraded script with all matched parts preserved + all missing features built + clashes resolved):\n${baseScript}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          const aiRes = await callBoothAi(
+            resolvedProvider!,
+            DEVELOPING_LOOP_SYSTEM_PROMPT,
+            devPrompt,
+            devImgs,
+            {
+              thinkingBudget: 512,
+              maxOutputTokens: 8192,
+              timeoutMs: 105_000,
+              requireScultaCode: true,
+              onStatus: (m) => emit({ type: 'status', message: m }),
+            },
+          );
+
+          let script = sanitizeScultaPipeCode(aiRes.text ?? '').trim();
+          if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
+
+          emit({ type: 'status', message: `Compiling Developing Loop #${round} in Sculta…` });
+          let compiledRes = await compileStageScript(script, title, true);
+          let repairs = 0;
+
+          for (let attempt = 1; attempt <= 2 && !compiledRes.ok; attempt++) {
+            repairs++;
+            const errStr = compiledRes.error ?? 'Compile failed';
+            const specificHint = /WT=false|invalid solid|self-intersecting/i.test(errStr)
+              ? 'WATERTIGHTNESS FIX: Build arched/curved LED strips as ONE continuous `tube(pts, r=18)` — NEVER `tube(...) | add(cyl(...))`!'
+              : /expected 'range|arithmetic: expected number/i.test(errStr)
+                ? 'SYNTAX FIX: NEVER use `+` on 3D solids (`a + b` crashes — use `a | add(b)`!). For curved canopy ribs use `sweep(prof2d, bezier(path3d))` or clean numeric `extrude2d` polygons!'
+                : 'Fix only the syntax/geometry error while keeping all booth parts.';
+            emit({ type: 'status', message: `Auto-repairing Developing Loop #${round} (${attempt}/2)…` });
+            const rep = await callBoothAi(
+              resolvedProvider!,
+              DEVELOPING_LOOP_SYSTEM_PROMPT,
+              `SCULTA ERROR:\n${errStr}\n\n${specificHint}\n\nSCRIPT TO FIX:\n${script}`,
+              refImg ? [refImg] : [],
+              {
+                thinkingBudget: 384,
+                maxOutputTokens: 8192,
+                timeoutMs: 85_000,
+                preferredModel: aiRes.modelUsed,
+                requireScultaCode: true,
+                onStatus: (m) => emit({ type: 'status', message: m }),
+              },
+            );
+            if (rep.text) {
+              script = sanitizeScultaPipeCode(rep.text).trim();
+              if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
+              compiledRes = await compileStageScript(script, title, true);
+            } else {
+              break;
+            }
+          }
+
+          if (!compiledRes.ok || !compiledRes.compiled) {
+            emit({
+              type: 'error',
+              message: compiledRes.error || `Developing Loop #${round} could not compile in Sculta.`,
+            });
+            controller.close();
+            return;
+          }
+
+          // Monotonic safety guard: never wipe out a populated booth with a degenerate stub
+          if (
+            prevPartCount >= 4 &&
+            compiledRes.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.55))
+          ) {
+            emit({
+              type: 'error',
+              message: `Developing Loop #${round} dropped too many parts (${compiledRes.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current build.`,
+            });
+            controller.close();
+            return;
+          }
+
+          const floatingAfter = detectFloatingParts(
+            compiledRes.compiled.manifest.parts,
+            compiledRes.compiled.manifest.contacts ?? [],
+            floorH,
+            allowSuspended,
+          );
+
+          console.info(
+            `[Progressive Develop #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> ${compiledRes.compiled.manifest.parts.length} parts (was ${prevPartCount}), ${compiledRes.compiled.manifest.clashCount} clashes (was ${prevClashCount}), ${floatingAfter.length} floating, repairs=${repairs}`,
+          );
+
+          emit({
+            type: 'compiled',
+            stageId: `develop_${round}`,
+            script,
+            compiled: compiledRes.compiled,
+            repairsUsed: repairs,
+            warnings: floatingAfter.slice(0, 2),
+            modelUsed: aiRes.modelUsed ?? null,
+          });
+          controller.close();
+          return;
+        }
+
         // ----------------------------------------------------------- STAGE: FINALIZE
         if (body.stageKind === 'finalize') {
           const script = (body.currentScript ?? '').trim();
@@ -624,7 +904,7 @@ export async function POST(req: NextRequest) {
           const specificHint = isWatertightErr
             ? 'WATERTIGHTNESS FIX REQUIRED: Do NOT boolean `| add(...)` a curved `tube()` onto vertical cylinders/boxes (causes WT=BAD seams!). Build curved/arched LED strips as ONE single continuous `tube(pts, r=18)` without `| add(...)`!'
             : isListOrArithErr
-              ? 'SYNTAX FIX REQUIRED: List comprehensions ONLY allow `[expr for i in range(N)]` (NEVER `for p in _list`, NEVER `p[0]` tuple indexing, NEVER `len()`). Compute coordinates directly from integer `i`!'
+              ? 'SYNTAX FIX REQUIRED: NEVER use `+` on 3D solids (`a + b` crashes — always use `a | add(b)`!). List comprehensions ONLY allow `[expr for i in range(N)]`. For sweeping curved canopy ribs, prefer `sweep(prof2d, bezier(path3d, segs=24))`!'
               : 'REMEMBER: NEVER use `math.`, `//`, `%`, `:`, `floor`, `round`, `int`, `min`, `max`, `len`, `**`, or `bezier(...) | mat(...)`!';
           const repairPrompt = [
             `SCULTA COMPILER ERROR ON STAGE "${stageTitle}":\n${errStr}`,

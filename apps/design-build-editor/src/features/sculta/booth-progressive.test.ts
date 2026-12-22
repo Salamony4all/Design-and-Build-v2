@@ -503,4 +503,126 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     expect(res.modelUsed).toBe('gemini-4-hydrogen');
     expect(statusMessages.some((s) => /trying gemini-4-hydrogen/i.test(s))).toBe(true);
   });
+
+  it('streams design-check -> develop loop with flattened ribbed canopy list-concat compiled live in Sculta v0.4.6', async () => {
+    if (!(await isLiveScultaWorkerReachable())) return;
+    process.env.SCULTA_WORKER_URL = 'http://127.0.0.1:8788';
+
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('127.0.0.1:8788')) return realFetch(input, init);
+
+      const body = JSON.parse(String(init?.body ?? '{}')) as { contents?: Array<{ parts?: Array<{ text?: string }> }> };
+      const text = body.contents?.[0]?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
+
+      if (text.includes('DESIGN CHECK ROUND')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        score: 62,
+                        passed: false,
+                        verdict: 'Floor slab exists, but sweeping curved wave canopy ribs are missing.',
+                        matchedFeatures: ['floor_slab'],
+                        missingFeatures: ['Sweeping curved timber wave canopy ribs'],
+                        geometryFixes: ['Seat rib arches flush on floor_slab at Z=120 mm'],
+                        nextDevelopmentBrief: 'Add curved ribbed wave canopy fins spanning Z=120..3600 mm.',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      // Developing Loop returns a script using Python-style `_outer + _inner[::-1]` list concat!
+      const devScript = [
+        'units("mm")',
+        'W = 6000',
+        'D = 5000',
+        'H = 3800',
+        'floor_slab = box(W, D, 120) | align(z, min, 0) | color(0.84, 0.80, 0.72)',
+        '_outer = [(-2000 + 4000*i/10, 3000 + 500*sin(pi*i/10)) for i in range(11)]',
+        '_inner = [(-2000 + 4000*i/10, 2800 + 500*sin(pi*i/10)) for i in range(11)]',
+        'ovh_rib_1 = extrude2d(_outer + _inner[::-1], -40, 40) | rot(90, 0, 0) | color(0.76, 0.62, 0.46)',
+        'w1_post_l = box(220, 220, 2880) | move(-1950, 0, 0) | align(z, min, 120) | color(0.76, 0.62, 0.46)',
+        'w1_post_r = box(220, 220, 2880) | move(1950, 0, 0) | align(z, min, 120) | color(0.76, 0.62, 0.46)',
+      ].join('\n');
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: devScript }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const providerHeader = Buffer.from(
+      JSON.stringify({ providerType: 'gemini', apiKey: 'AIzaTestDevLoop123', modelId: 'gemini-4-hydrogen' }),
+    ).toString('base64');
+
+    const plan = normalizeProgressiveBuildPlan({
+      title: 'Organic Ribbed Wave Canopy',
+      overallMm: { W: 6000, D: 5000, H: 3800 },
+      floor: { mode: 'raised-rect-plinth', heightMm: 120, description: 'Raised plinth' },
+      walls: [{ id: 'w1', title: 'Support Piers', locationHint: 'left & right', description: 'Posts' }],
+      overhead: { mode: 'ribbed-canopy', title: 'Wave Ribs', description: 'Curved timber fins' },
+      wallDetails: [],
+      items: [],
+    });
+
+    // 1. Run Design Check #1
+    const checkReq = new NextRequest('http://localhost/api/models/booth/stage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-db-provider': providerHeader },
+      body: JSON.stringify({
+        stageKind: 'design-check',
+        round: 1,
+        plan,
+        existingParts: [{ name: 'floor_slab', bboxMinMm: [-3000, -2500, 0], bboxMaxMm: [3000, 2500, 120] }],
+        prevClashCount: 0,
+      }),
+    });
+    const checkEvents = await readNdjsonEvents(await postStage(checkReq));
+    const checkEv = checkEvents.find((e) => e.type === 'design-check') as { check?: { score: number; passed: boolean; missingFeatures: string[] } } | undefined;
+    expect(checkEv?.check?.score).toBe(62);
+    expect(checkEv?.check?.passed).toBe(false);
+    expect(checkEv?.check?.missingFeatures).toContain('Sweeping curved timber wave canopy ribs');
+
+    // 2. Run Developing Loop #1 driven by Design Check #1
+    const devReq = new NextRequest('http://localhost/api/models/booth/stage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-db-provider': providerHeader },
+      body: JSON.stringify({
+        stageKind: 'develop',
+        round: 1,
+        plan,
+        designCheck: {
+          score: 62,
+          passed: false,
+          verdict: 'Missing wave canopy ribs.',
+          matchedFeatures: ['floor_slab'],
+          missingFeatures: ['Sweeping curved timber wave canopy ribs'],
+          geometryFixes: ['Seat rib arches flush on floor_slab'],
+          nextDevelopmentBrief: 'Add curved ribbed wave canopy fins.',
+        },
+        currentScript: 'units("mm")\nfloor_slab = box(6000, 5000, 120) | align(z, min, 0)',
+        existingParts: [{ name: 'floor_slab', bboxMinMm: [-3000, -2500, 0], bboxMaxMm: [3000, 2500, 120] }],
+        prevClashCount: 0,
+      }),
+    });
+    const devEvents = await readNdjsonEvents(await postStage(devReq));
+    const compiledEv = devEvents.find((e) => e.type === 'compiled') as {
+      script?: string;
+      compiled?: { manifest?: { parts?: Array<{ name: string }> } };
+    } | undefined;
+    expect(compiledEv?.compiled?.manifest?.parts?.length).toBe(4);
+    expect(compiledEv?.compiled?.manifest?.parts?.some((p) => p.name.startsWith('ovh_rib'))).toBe(true);
+    expect(compiledEv?.script).not.toContain('_outer + _inner');
+  });
 });

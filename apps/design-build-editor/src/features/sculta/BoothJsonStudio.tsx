@@ -22,6 +22,7 @@ import {
 import {
   inspectBoothPlacementContext,
   removeBoothFromScene,
+  runBoothDesignCheckAndDevelop,
   runProgressiveScultaBoothBuild,
   runProgressiveScultaPolish,
   type ProgressiveResumeCheckpoint,
@@ -311,6 +312,51 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         setStepText('Refinement cancelled.');
       } else {
         setError(err instanceof Error ? err.message : '1:1 Refinement failed.');
+        setStepText(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDesignCheckLoop() {
+    if (!lastBuilt || busy) return;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    setBusy(true);
+    setError(null);
+    setWarnings([]);
+    setStepText('Running Design Check & Developing Loop against photo…');
+    try {
+      const res = await runBoothDesignCheckAndDevelop({
+        existingNodeId: lastBuilt.nodeId,
+        maxRounds: 1,
+        prompt: prompt.trim() || undefined,
+        signal: ac.signal,
+        onStatus: (msg) => setStepText(msg),
+        onInvalidate,
+      });
+      if (res.previewPngBase64) setLivePreviewPng(res.previewPngBase64);
+      const updated: LastFreeScultaBuilt = {
+        ...lastBuilt,
+        sourceScript: res.sourceScript,
+        previewPngBase64: res.previewPngBase64 ?? lastBuilt.previewPngBase64,
+        summary: `${res.partCount} CAD parts · Design ${res.latestScore}/100${res.passed ? ' ✓' : ''} · ${res.clashCount === 0 ? '0 Clash' : `${res.clashCount} overlap`}`,
+      };
+      setBoothDraft({ prompt: '', lastBuilt: updated as unknown as typeof boothDraft.lastBuilt });
+      setStepText(
+        res.developed
+          ? `Design Check & Dev Loop completed · Score ${res.latestScore}/100`
+          : `Design Check Passed · Score ${res.latestScore}/100 ✓`,
+      );
+      onBuilt?.({ scultaItemIds: [lastBuilt.nodeId], boothGroupId: lastBuilt.boothGroupId });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setStepText('Design Check & Dev Loop cancelled.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Design Check & Dev Loop failed.');
         setStepText(null);
       }
     } finally {
@@ -826,22 +872,40 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
               : 'Pick Spot & Build Progressively'}
         </button>
         {lastBuilt && !busy && (prompt.trim() || refImg) && (
-          <button
-            type="button"
-            className="db-wall-chip"
-            style={{
-              padding: '7px 10px',
-              fontWeight: 600,
-              color: '#0f766e',
-              borderColor: 'rgba(15,118,110,0.35)',
-              background: 'rgba(15,118,110,0.08)',
-              whiteSpace: 'nowrap',
-            }}
-            title="Compare the 3D model against the reference photo and refine toward a 1:1 replica (image only or with notes)"
-            onClick={() => void handleRefineExisting()}
-          >
-            {prompt.trim() ? 'Refine' : 'Refine 1:1'}
-          </button>
+          <>
+            <button
+              type="button"
+              className="db-wall-chip"
+              style={{
+                padding: '7px 9px',
+                fontWeight: 600,
+                color: '#0369a1',
+                borderColor: 'rgba(14,165,233,0.35)',
+                background: 'rgba(14,165,233,0.08)',
+                whiteSpace: 'nowrap',
+              }}
+              title="Run Vision Design Check (score 0-100 vs photo) and an automatic Developing Loop to build missing features & fix overlaps"
+              onClick={() => void handleDesignCheckLoop()}
+            >
+              Check &amp; Dev
+            </button>
+            <button
+              type="button"
+              className="db-wall-chip"
+              style={{
+                padding: '7px 9px',
+                fontWeight: 600,
+                color: '#0f766e',
+                borderColor: 'rgba(15,118,110,0.35)',
+                background: 'rgba(15,118,110,0.08)',
+                whiteSpace: 'nowrap',
+              }}
+              title="Compare the 3D model against the reference photo and refine toward a 1:1 replica (image only or with notes)"
+              onClick={() => void handleRefineExisting()}
+            >
+              {prompt.trim() ? 'Refine' : 'Refine 1:1'}
+            </button>
+          </>
         )}
         {busy && (
           <button
@@ -977,6 +1041,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
             refImageDataUrl={previewModal.refImageDataUrl}
             cadPngDataUrl={previewModal.cadPngDataUrl}
             stages={stageProgress.length > 0 ? stageProgress : persistedProc?.stages}
+            designChecks={persistedProc?.designChecks}
             editHistory={persistedProc?.editHistory}
             nodeId={lastBuilt?.nodeId}
             initialMode={previewModal.compareMode}

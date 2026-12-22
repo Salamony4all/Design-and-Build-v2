@@ -18,6 +18,7 @@ import {
   Maximize2,
   MinusCircle,
   Play,
+  ShieldCheck,
   Sparkles,
   Wand2,
   X,
@@ -28,12 +29,14 @@ import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import {
   countRemainingBoothStages,
   readBoothProcessFromNode,
+  type BoothDesignCheckRecord,
   type BoothEditLogEntry,
   type BoothStageProgressRecord,
   type PersistedBoothProcess,
 } from './booth-process-state';
 import {
   reconstructResumeCheckpointFromNode,
+  runBoothDesignCheckAndDevelop,
   runProgressiveScultaBoothBuild,
   runProgressiveScultaPolish,
 } from './booth-builder-client';
@@ -45,6 +48,7 @@ export interface BoothSideBySideModalProps {
   refImageDataUrl?: string;
   cadPngDataUrl?: string;
   stages?: BoothStageProgressRecord[];
+  designChecks?: BoothDesignCheckRecord[];
   editHistory?: BoothEditLogEntry[];
   nodeId?: string;
   initialMode?: 'split' | 'cad';
@@ -63,6 +67,10 @@ function formatEditTimestamp(iso: string): string {
 
 function editKindBadge(kind: BoothEditLogEntry['kind']): { label: string; bg: string; fg: string } {
   switch (kind) {
+    case 'design-check':
+      return { label: 'Design Check', bg: 'rgba(14,165,233,0.14)', fg: '#0369a1' };
+    case 'develop':
+      return { label: 'Dev Loop', bg: 'rgba(16,185,129,0.14)', fg: '#047857' };
     case 'geometry-edit':
       return { label: 'Geometry Edit', bg: 'rgba(37,99,235,0.12)', fg: '#1d4ed8' };
     case 'polish':
@@ -98,6 +106,7 @@ export function BoothSideBySideModal({
   refImageDataUrl,
   cadPngDataUrl,
   stages,
+  designChecks,
   editHistory,
   nodeId,
   initialMode,
@@ -347,6 +356,70 @@ export function BoothSideBySideModal({
             )}
           </div>
 
+          {designChecks && designChecks.length > 0 && (() => {
+            const latest = designChecks[designChecks.length - 1]!;
+            const trail = designChecks.map((d) => `${d.score}%`).join(' → ');
+            return (
+              <div
+                style={{
+                  background: '#ffffff',
+                  border: `1px solid ${latest.passed ? 'rgba(15,118,110,0.3)' : 'rgba(217,119,6,0.35)'}`,
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <ShieldCheck size={13} color={latest.passed ? '#0f766e' : '#b45309'} />
+                    Design Check &amp; Developing Loop ({designChecks.length} check{designChecks.length === 1 ? '' : 's'})
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: 99,
+                      background: latest.passed ? 'rgba(15,118,110,0.12)' : 'rgba(217,119,6,0.15)',
+                      color: latest.passed ? '#0f766e' : '#92400e',
+                    }}
+                  >
+                    Score: {trail} {latest.passed ? '✓ Passed' : '· Developing'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: '#334155' }}>{latest.verdict}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, fontSize: 10.5 }}>
+                  {latest.matchedFeatures.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#0f766e', marginBottom: 2 }}>Matched Features</div>
+                      <ul style={{ margin: '0 0 0 14px', padding: 0, color: '#334155' }}>
+                        {latest.matchedFeatures.map((m, i) => <li key={i}>{m}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {latest.missingFeatures.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#b45309', marginBottom: 2 }}>Remaining Gaps</div>
+                      <ul style={{ margin: '0 0 0 14px', padding: 0, color: '#334155' }}>
+                        {latest.missingFeatures.map((m, i) => <li key={i}>{m}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {latest.geometryFixes.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#1d4ed8', marginBottom: 2 }}>Geometry / Clash Notes</div>
+                      <ul style={{ margin: '0 0 0 14px', padding: 0, color: '#334155' }}>
+                        {latest.geometryFixes.map((m, i) => <li key={i}>{m}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {((stages && stages.length > 0) || (editHistory && editHistory.length > 0)) && (
             <div
               style={{
@@ -520,6 +593,36 @@ export function BoothProcessInspector({
     ? `${(m.overallMm[0] / 1000).toFixed(1)}×${(m.overallMm[1] / 1000).toFixed(1)}×${(m.overallMm[2] / 1000).toFixed(1)} m · ${m.parts.length} parts · ${m.clashCount === 0 ? '0 Clash' : `${m.clashCount} overlap`}`
     : undefined;
   const manualEditCount = proc.editHistory.filter((e) => e.kind !== 'build').length;
+  const designChecks = proc.designChecks ?? [];
+  const latestCheck = designChecks.length > 0 ? designChecks[designChecks.length - 1] : null;
+  const scoreTrail = designChecks.length > 0 ? designChecks.map((d) => `${d.score}`).join('→') : null;
+
+  async function handleDesignCheckAndDevelop() {
+    if (!node || !sculta?.sourceScript || busy) return;
+    setBusy(true);
+    setError(null);
+    setLiveStatus('Running Design Check & Developing Loop on selected booth…');
+    try {
+      const res = await runBoothDesignCheckAndDevelop({
+        existingNodeId: itemId,
+        maxRounds: 1,
+        prompt: refineNote.trim() || undefined,
+        onStatus: (msg) => setLiveStatus(msg),
+        onInvalidate,
+      });
+      setRefineNote('');
+      setLiveStatus(
+        res.developed
+          ? `Design Check & Dev Loop done · Score ${res.latestScore}/100 (${res.partCount} parts · ${res.clashCount === 0 ? '0 clash' : `${res.clashCount} overlap`})`
+          : `Design Check Passed · Score ${res.latestScore}/100 ✓`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Design Check & Develop failed.');
+      setLiveStatus(null);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleResumeSelectedBooth() {
     if (!node || busy) return;
@@ -617,13 +720,27 @@ export function BoothProcessInspector({
             fontWeight: 700,
             padding: '1px 6px',
             borderRadius: 99,
-            background: proc.status === 'paused' ? 'rgba(217,119,6,0.18)' : 'rgba(15,118,110,0.12)',
-            color: proc.status === 'paused' ? '#92400e' : '#0f766e',
+            background:
+              proc.status === 'paused'
+                ? 'rgba(217,119,6,0.18)'
+                : latestCheck
+                  ? latestCheck.passed
+                    ? 'rgba(15,118,110,0.14)'
+                    : 'rgba(14,165,233,0.14)'
+                  : 'rgba(15,118,110,0.12)',
+            color:
+              proc.status === 'paused'
+                ? '#92400e'
+                : latestCheck && !latestCheck.passed
+                  ? '#0369a1'
+                  : '#0f766e',
           }}
         >
           {proc.status === 'paused'
             ? `Paused · ${remaining} left`
-            : `${proc.stagesCompleted}/${Math.max(1, proc.totalStages)} stages`}
+            : scoreTrail
+              ? `Design ${scoreTrail}/100${latestCheck?.passed ? ' ✓' : ''}`
+              : `${proc.stagesCompleted}/${Math.max(1, proc.totalStages)} stages`}
           {manualEditCount > 0 ? ` · ${manualEditCount} edit${manualEditCount === 1 ? '' : 's'}` : ''}
         </span>
       </div>
@@ -727,6 +844,28 @@ export function BoothProcessInspector({
             </button>
           )}
         </div>
+      )}
+
+      {/* Design Check Summary */}
+      {latestCheck && (
+        <details open={!compact && !latestCheck.passed}>
+          <summary style={{ fontSize: 10, fontWeight: 600, color: latestCheck.passed ? '#0f766e' : '#0369a1', cursor: 'pointer' }}>
+            Design Check #{latestCheck.round}: {latestCheck.score}/100 {latestCheck.passed ? '✓ Passed' : '· Needs Dev'}
+          </summary>
+          <div style={{ fontSize: 9.5, color: '#334155', marginTop: 3, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div>{latestCheck.verdict}</div>
+            {latestCheck.missingFeatures.length > 0 && (
+              <div style={{ color: '#92400e' }}>
+                <strong>Gaps:</strong> {latestCheck.missingFeatures.slice(0, 3).join(' · ')}
+              </div>
+            )}
+            {latestCheck.geometryFixes.length > 0 && (
+              <div style={{ color: '#1d4ed8' }}>
+                <strong>Fixes:</strong> {latestCheck.geometryFixes.slice(0, 2).join(' · ')}
+              </div>
+            )}
+          </div>
+        </details>
       )}
 
       {/* Stage Checklist (always visible; compact shows collapsible details or inline summary) */}
@@ -872,6 +1011,19 @@ export function BoothProcessInspector({
             Resume ({remaining})
           </button>
         )}
+        {sculta?.sourceScript && (
+          <button
+            type="button"
+            className="db-wall-chip"
+            disabled={busy}
+            onClick={() => void handleDesignCheckAndDevelop()}
+            style={{ fontSize: 10, padding: '3px 7px', color: '#0369a1', borderColor: 'rgba(14,165,233,0.35)' }}
+            title="Run Vision Design Check (score vs photo) and an automatic Developing Loop to close gaps"
+          >
+            {busy ? <Loader2 size={10} className="animate-spin" /> : <ShieldCheck size={10} />}
+            Design Check &amp; Dev
+          </button>
+        )}
         {!compact && proc.referenceImageDataUrl && sculta?.sourceScript && (
           <button
             type="button"
@@ -937,6 +1089,7 @@ export function BoothProcessInspector({
           refImageDataUrl={proc.referenceImageDataUrl}
           cadPngDataUrl={proc.previewPngDataUrl}
           stages={stages}
+          designChecks={designChecks}
           editHistory={proc.editHistory}
           nodeId={itemId}
           onClose={() => setModalOpen(false)}

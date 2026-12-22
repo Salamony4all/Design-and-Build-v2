@@ -8,6 +8,7 @@
 //   Items & Joinery -> Lighting, Signage & Final CAD (STEP/SVG)
 
 import { z } from 'zod';
+import { flattenScultaListExpressions } from './sculta-list-flatten';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
 
@@ -516,7 +517,7 @@ export function sanitizeScultaPipeCode(raw: string): string {
     cleaned.push(outSegs.join(''));
   }
 
-  return cleaned
+  const cleanedScript = cleaned
     .join('\n')
     // Sculta v0.4.6 text3d() built-in font only supports A-Z, a-z, 0-9, space, and - . _ :
     .replace(/\btext3d\s*\(\s*"([^"]*)"/g, (_m, txt: string) => {
@@ -526,6 +527,10 @@ export function sanitizeScultaPipeCode(raw: string): string {
         .trim() || 'SIGN';
       return `text3d("${safe}"`;
     });
+
+  // Flatten Python-style point-list concatenation (`_outer + _inner`), reversals (`_b[::-1]`),
+  // `for p in _list`, `len(_pts)`, and `_pts[i][j]` into Sculta v0.4.6-native literals.
+  return flattenScultaListExpressions(cleanedScript);
 }
 
 function cleanCodeFragment(code: string): string {
@@ -618,18 +623,19 @@ ARCHITECTURAL MASSING & LOAD-PATH RULES (CRITICAL FOR 1:1 REALISM):
 - For arched openings / sculpted portals: use \`extrude2d(outer_arch_poly, 0, depth, holes=[inner_arch_opening]) | rot(90, 0, 0) | bevel("sharp", 35, segs=2)\` so the arch has thick monolithic solidity!
 
 VERIFIED ORGANIC / CURVED CAD PATTERNS (100% COMPILER-SAFE):
-1. Thick monolithic arched portal / curved wall with cutout opening:
-   \`_ao = [(-950,0),(950,0),(950,2400)] + [(950*cos(pi*i/16), 2400+650*sin(pi*i/16)) for i in range(17)] + [(-950,2400)]\`
-   \`_ai = [(-650,0),(-650,2300)] + [(-650*cos(pi*i/16), 2300+450*sin(pi*i/16)) for i in range(17)] + [(650,2300),(650,0)]\`
-   \`w2_arch = extrude2d(_ao, -180, 180, holes=[_ai]) | rot(90, 0, 0) | align(z, min, 110) | mat("PLASTER", color=(0.86,0.80,0.72), roughness=0.72)\`
+1. Thick monolithic arched portal / curved wall with cutout opening (trace ONE clean closed U-arch polygon — or keep any \`holes=[...]\` >= 20 mm inside outer edges so faces never self-intersect!):
+   \`_ao = [(-950,0),(-950,2400)] + [(-950*cos(pi*i/16), 2400+650*sin(pi*i/16)) for i in range(17)] + [(950,2400),(950,0),(650,0),(650,2300)] + [(650*cos(pi*i/16), 2300+450*sin(pi*i/16)) for i in range(17)] + [(-650,2300),(-650,0)]\`
+   \`w2_arch = extrude2d(_ao, -180, 180) | rot(90, 0, 0) | align(z, min, 110) | mat("PLASTER", color=(0.86,0.80,0.72), roughness=0.72)\`
 2. Organic lobed plinth or freeform roof with circular oculus:
    \`_pts = [((W/2 + 240*sin(4*pi*i/40))*cos(2*pi*i/40), (D/2 + 180*cos(4*pi*i/40))*sin(2*pi*i/40)) for i in range(40)]\`
    \`_hole = [(700*cos(2*pi*i/24), -200 + 700*sin(2*pi*i/24)) for i in range(24)]\`
    \`ovh_roof = extrude2d(_pts, 0, 260, holes=[_hole]) | bevel("top_rim", 45, segs=2) | align(z, min, 3000) | mat("PLASTER", color=(0.86,0.80,0.72), roughness=0.7)\`
-3. Continuous sweeping parametric canopy fin/rib (NEVER self-crossing! Trace outer boundary forward, then inner boundary backward):
-   \`_outer = [(-2200 + 4400*i/16, 2600 + 600*sin(pi*i/16)) for i in range(17)]\`
-   \`_inner = [(-2200 + 4400*(16-i)/16, 2380 + 600*sin(pi*(16-i)/16)) for i in range(17)]\`
-   \`_rib = extrude2d(_outer + _inner, -35, 35) | rot(90, 0, 0) | mat("RIB_OAK", color=(0.76,0.62,0.46), roughness=0.5)\`
+3. Continuous sweeping parametric canopy fin/rib (use \`sweep(profile2d, bezier(path3d))\` OR \`_outer + _inner\` closed polygon):
+   \`_rib_prof = [(-30,-110),(30,-110),(30,110),(-30,110)]\`
+   \`_rib_path = bezier([(-2200,0,120),(-2200,0,3200),(0,0,4000),(2200,0,3200),(2200,0,120)], segs=24)\`
+   \`_rib = sweep(_rib_prof, _rib_path) | mat("RIB_OAK", color=(0.76,0.62,0.46), roughness=0.5)\`
+   (Or closed 2D profile: \`_outer = [(-2200 + 4400*i/16, 2600 + 600*sin(pi*i/16)) for i in range(17)]\`, \`_inner = [(-2200 + 4400*(16-i)/16, 2380 + 600*sin(pi*(16-i)/16)) for i in range(17)]\`, \`_rib = extrude2d(_outer + _inner, -35, 35) | rot(90, 0, 0)\`)
+   NEVER use \`+\` between 3D solids (\`part_a + part_b\` crashes — always use \`part_a | add(part_b)\`)!
 4. Sculpted clay pier / curved organic counter:
    \`_r0 = [(rx*cos(2*pi*i/20), ry*sin(2*pi*i/20)) for i in range(20)]\`
    \`itm_counter = loft([(0, _r0), (500, _r1), (1050, _r2)]) | subsurf(levels=1) | align(z, min, 100) | mat("CLAY", color=(0.85,0.79,0.71), roughness=0.65)\`
@@ -658,4 +664,91 @@ Output a substantially improved, complete, directly executable Sculta-Pipe v0.4.
 2. REPLACE SKINNY WIRE STICKS WITH SOLID ARCHITECTURE: Never leave 20 mm tubes acting as structural portals or columns — build solid \`extrude2d\` / \`loft | subsurf\` walls and arched frames, keeping \`tube()\` strictly for glowing LED strips mounted flush onto them.
 3. RESOLVE EVERY REPORTED INTERSECTING PAIR: For each clashing pair listed in the prompt, adjust \`align(...)\` / \`move(...)\` / dimensions by exact millimeters (2..5 mm clearance) so clashes drop dramatically toward 0!
 4. MATCH IMAGE 1 1:1: Match silhouette proportions, asymmetry, organic curves, vertical slat screens, recessed lit niches, sculpted counters, signage placement, and exact sampled RGB + emissive LED colors.
-5. Strictly follow Sculta-Pipe v0.4.6 syntax: ONLY bare \`sin, cos, tan, asin, acos, atan, atan2, sqrt, abs, deg, rad, pi\`, ONLY \`[expr for i in range(N)]\` (NEVER \`for p in _list\` or \`p[0]\`!), quoted \`axis="x"|"y"|"z"\` in \`deform()\`, ONE continuous \`tube(pts, r=18)\` for curved/arched LEDs (NEVER \`tube(...) | add(cyl(...))\` which fails watertightness!), NEVER \`math.\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`pow\`, \`len\`, \`**\`, \`%\`, \`//\`, \`:\`, \`def\`, or \`bezier(...) | mat(...)\`!`;
+5. Strictly follow Sculta-Pipe v0.4.6 syntax: ONLY bare \`sin, cos, tan, asin, acos, atan, atan2, sqrt, abs, deg, rad, pi\`, ONLY \`[expr for i in range(N)]\` (NEVER \`for p in _list\` or \`solid_a + solid_b\` — always \`| add(...)\` for solids!), quoted \`axis="x"|"y"|"z"\` in \`deform()\`, ONE continuous \`tube(pts, r=18)\` for curved/arched LEDs (NEVER \`tube(...) | add(cyl(...))\` which fails watertightness!), NEVER \`math.\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`pow\`, \`len\`, \`**\`, \`%\`, \`//\`, \`:\`, \`def\`, or \`bezier(...) | mat(...)\`!`;
+
+// ------------------------------------------------------------------ Design Check & Developing Loop
+
+export const BoothDesignCheckSchema = z.object({
+  score: z.number().finite().min(0).max(100),
+  passed: z.boolean(),
+  verdict: z.string().min(1).max(260),
+  matchedFeatures: z.array(z.string().max(180)).max(8).default([]),
+  missingFeatures: z.array(z.string().max(220)).max(8).default([]),
+  geometryFixes: z.array(z.string().max(240)).max(8).default([]),
+  nextDevelopmentBrief: z.string().max(1500).default(''),
+});
+
+export interface BoothDesignCheckResult extends z.infer<typeof BoothDesignCheckSchema> {
+  round: number;
+  partCount: number;
+  clashCount: number;
+  floatingCount: number;
+  modelUsed: string | null;
+}
+
+/**
+ * Normalizes AI Design Check JSON and enforces deterministic architectural pass gates
+ * (a booth with floating parts, > 4 clashes, or score < 84 cannot silently pass!).
+ */
+export function normalizeDesignCheckResult(
+  raw: unknown,
+  meta: {
+    round: number;
+    partCount: number;
+    clashCount: number;
+    floatingCount: number;
+    modelUsed: string | null;
+  },
+): BoothDesignCheckResult {
+  const parsed = BoothDesignCheckSchema.parse(raw);
+  const clampedScore = Math.max(0, Math.min(100, Math.round(parsed.score)));
+  const deterministicPass =
+    clampedScore >= 84 &&
+    meta.floatingCount === 0 &&
+    meta.clashCount <= 4 &&
+    parsed.missingFeatures.length === 0;
+  return {
+    ...parsed,
+    score: clampedScore,
+    passed: parsed.passed && deterministicPass,
+    round: meta.round,
+    partCount: meta.partCount,
+    clashCount: meta.clashCount,
+    floatingCount: meta.floatingCount,
+    modelUsed: meta.modelUsed,
+  };
+}
+
+export const DESIGN_CHECK_SYSTEM_PROMPT = `You are a strict principal exhibition architect performing an honest **Design Check** comparing a live 3D Sculta CAD model against its target Reference Photo.
+You will receive:
+- IMAGE 1: Target Reference Photo (the exact design to match 1:1).
+- IMAGE 2: Live 4-view orthographic + isometric CAD render (Iso / Top / Front / Side) of the current 3D model.
+- Exact compiled part bounding boxes, floating/unsupported parts list, and clash report.
+
+Evaluate visual 1:1 likeness, architectural massing, curved/ribbed canopy silhouette, walls/piers, interior counters/seating/displays, lighting/signage, proportions, and structural cleanliness.
+Be HONEST and RIGOROUS — if a major canopy, ribbed wave ceiling, back wall, reception counter, or signature arch from IMAGE 1 is missing or badly proportioned in IMAGE 2, score below 75 and list EVERY concrete fix needed!
+
+Output ONLY one strict RFC-8259 JSON object (NO markdown fences, NO comments, NO trailing commas):
+{
+  "score": 72,
+  "passed": false,
+  "verdict": "One concise sentence summarizing current fidelity vs reference photo.",
+  "matchedFeatures": ["Feature already matching photo well"],
+  "missingFeatures": ["Specific architectural feature visible in photo but missing in 3D"],
+  "geometryFixes": ["Exact dimensional, curvature, grounding, or clash fix needed in mm"],
+  "nextDevelopmentBrief": "Concrete step-by-step Sculta-Pipe engineering instructions for the next Developing Loop pass to close every visual & clash gap."
+}`;
+
+export const DEVELOPING_LOOP_SYSTEM_PROMPT = `You are a senior architectural CAD engineer executing ONE targeted **Developing Loop** iteration in Sculta-Pipe v0.4.6 driven by a formal Design Check critique.
+You will receive:
+- IMAGE 1: Target Reference Photo (exact architectural truth).
+- IMAGE 2: Current 4-view 3D CAD render showing what currently exists.
+- The formal **Design Check Critique** (exact score, missing features, geometry/clash fixes, and concrete development brief).
+- The current executable Sculta-Pipe v0.4.6 script, exact part bounding boxes, floating parts, and clashing part pairs.
+
+YOUR MISSION:
+Output a complete, directly executable, upgraded Sculta-Pipe v0.4.6 script (NO markdown fences, NO prose) that:
+1. PRESERVES every working feature listed under "Matched Features" without breaking or deleting good parts!
+2. BUILDS every item listed under "Missing Features" (e.g. sweeping wave canopy ribs using \`sweep(prof2d, bezier(path3d))\` or \`extrude2d(_outer + _inner, ...)\`, sculpted back walls, reception counters, seating, lighting, 3D signage).
+3. EXECUTES every fix listed under "Geometry Fixes", eliminating ALL floating parts and separating EVERY reported clashing pair by 2..5 mm!
+4. Strictly obeys Sculta-Pipe v0.4.6 rules: ONLY bare math (\`sin, cos, tan, sqrt, abs, pi\`), NEVER \`solid_a + solid_b\` (always \`| add(...)\`), ONE continuous \`tube(pts, r=18)\` for arched/curved LEDs (never \`tube | add(cyl)\`), quoted \`axis="x"|"y"|"z"\` in \`deform()\`, and real solid thickness (180..360 mm) on load-bearing walls/arches.`;
