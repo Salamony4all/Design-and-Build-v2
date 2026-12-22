@@ -297,6 +297,7 @@ export async function generateBoothSpecViaApi(opts: {
       currentSpec: opts.currentSpec ?? undefined,
       sceneAnchor: opts.sceneAnchor
         ? {
+            mode: opts.sceneAnchor.mode,
             ceilingHeightMm: opts.sceneAnchor.ceilingHeightMm,
             selectedWallLengthMm: opts.sceneAnchor.selectedWallLengthMm,
             selectedWallHeightMm: opts.sceneAnchor.selectedWallHeightMm,
@@ -405,7 +406,9 @@ export async function buildBoothInCurrentScene(
   const levelId = ensureActiveLevelId(store);
   const boothGroupId = opts.replaceBoothGroupId ?? uid('booth');
 
-  // If anchoring to a selected existing wall, clamp booth width/height cleanly to that wall
+  // Only clamp booth height to wall height when explicitly anchoring flush against a selected wall!
+  // On freestanding picked points (open exhibition floor/plaza), preserve full architectural height
+  // up to 6500 mm so double-height hanging expo signage rings & tall canopies keep true proportions.
   const preSpec: BoothSpec =
     anchor.mode === 'selected-wall' && anchor.selectedWallLengthMm
       ? {
@@ -419,13 +422,7 @@ export async function buildBoothInCurrentScene(
             ),
           },
         }
-      : {
-          ...rawSpec,
-          footprintMm: {
-            ...rawSpec.footprintMm,
-            height: Math.min(rawSpec.footprintMm.height, Math.max(2400, Math.round(anchor.ceilingHeightMm))),
-          },
-        };
+      : rawSpec;
 
   const { spec, extraction, wallRoleToId, furnitureElevationsM, normalizationNotes } =
     compileBoothSpecToPascalExtraction(preSpec);
@@ -626,7 +623,7 @@ export async function buildBoothInCurrentScene(
         tagCreatedScultaNode(saved.nodeId);
         scultaItemIds.push(saved.nodeId);
         allCreatedNodeIds.push(saved.nodeId);
-      } else if (task.kind === 'floor-unit') {
+      } else if (task.kind === 'floor-unit' || task.kind === 'cad-module') {
         const wPos = toWorld(task.positionM[0], task.positionM[2]);
         const worldRotY = task.rotationY - wallAngleRad;
         const res = await installScultaFloorAssembly({

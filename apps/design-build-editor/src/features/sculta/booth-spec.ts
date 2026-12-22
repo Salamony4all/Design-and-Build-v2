@@ -19,6 +19,11 @@ import {
   type FloorInstallationSpec,
   type WallElevationSpec,
 } from './spec-to-sculta';
+import {
+  UniversalCadPrimitiveSchema,
+  compileUniversalCadPrimitiveToSculta,
+  type UniversalCadPrimitive,
+} from './booth-cad-primitives';
 
 type FurnitureItemContract = ExtractionResult['furniture'][number];
 type FurnitureFamilyItemContract = NonNullable<ExtractionResult['furnitureFamilies']>[number];
@@ -345,28 +350,60 @@ export const BoothWallFeatureItemSchema = z.object({
 });
 export type BoothWallFeatureItem = z.infer<typeof BoothWallFeatureItemSchema>;
 
+export const BoothCadModuleItemSchema = z.object({
+  kind: z.literal('cad-module'),
+  label: z.string().min(1).max(80).optional(),
+  xMm: z.number().finite(),
+  yMm: z.number().finite(),
+  zBottomMm: z.number().finite().min(0).max(6000).default(0),
+  rotationDeg: z.number().finite().default(0),
+  primitive: UniversalCadPrimitiveSchema,
+});
+export type BoothCadModuleItem = z.infer<typeof BoothCadModuleItemSchema>;
+
 export const BoothScultaItemSchema = z.discriminatedUnion('kind', [
   BoothStructureAddonItemSchema,
   BoothFloorUnitItemSchema,
   BoothWallFeatureItemSchema,
+  BoothCadModuleItemSchema,
 ]);
 export type BoothScultaItem = z.infer<typeof BoothScultaItemSchema>;
+
+export const BoothObservedArchitectureSchema = z
+  .object({
+    roofType: z
+      .enum([
+        'none-open-top',
+        'hanging-rings',
+        'hanging-beams',
+        'solid-flat-roof',
+        'solid-organic-roof',
+        'ribbed-canopy',
+        'monolithic-tunnel',
+      ])
+      .optional(),
+    hasSolidRoof: z.boolean().optional(),
+    hasFloorPlinth: z.boolean().optional(),
+    visibleLayers: z.array(z.string().max(120)).max(24).optional(),
+  })
+  .optional();
 
 export const BoothSpecSchema = z.object({
   version: z.literal(1).default(1),
   title: z.string().min(1).max(100).default('Exhibition Booth'),
+  observedArchitecture: BoothObservedArchitectureSchema,
   footprintMm: z.object({
     width: z.number().finite().min(2500).max(20000).default(6000),
     depth: z.number().finite().min(2000).max(16000).default(4000),
-    height: z.number().finite().min(2400).max(5500).default(3000),
+    height: z.number().finite().min(2400).max(6500).default(3200),
   }),
   boothType: BoothTypeSchema.default('corner-2-open'),
   platform: z
     .object({
-      heightMm: z.number().finite().min(0).max(250).default(100),
-      toeKickLed: z.boolean().default(true),
+      heightMm: z.number().finite().min(0).max(250).default(0),
+      toeKickLed: z.boolean().default(false),
     })
-    .default({ heightMm: 100, toeKickLed: true }),
+    .default({ heightMm: 0, toeKickLed: false }),
   pascal: z
     .object({
       walls: z.array(BoothWallSchema).max(12).optional(),
@@ -374,7 +411,7 @@ export const BoothSpecSchema = z.object({
       furniture: z.array(BoothFurnitureItemSchema).max(24).default([]),
     })
     .default({ furniture: [] }),
-  sculta: z.array(BoothScultaItemSchema).max(10).default([]),
+  sculta: z.array(BoothScultaItemSchema).max(16).default([]),
 });
 
 export type BoothSpec = z.infer<typeof BoothSpecSchema>;
@@ -462,7 +499,7 @@ export interface BoothRaisedDeckRectMm {
   x1: number;
   y1: number;
   heightMm: number;
-  ownerKind: 'structure-addon' | 'floor-unit';
+  ownerKind: 'structure-addon' | 'floor-unit' | 'cad-module';
   ownerIndex: number;
 }
 
@@ -652,7 +689,7 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
   const notes: string[] = [];
   const W = roundMm(clamp(parsed.footprintMm.width, 2500, 20000));
   const D = roundMm(clamp(parsed.footprintMm.depth, 2000, 16000));
-  const H = roundMm(clamp(parsed.footprintMm.height, 2400, 5500));
+  const H = roundMm(clamp(parsed.footprintMm.height, 2400, 6500));
 
   const normalized: BoothSpec = {
     ...parsed,
@@ -738,7 +775,7 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
     .map((item, idx) => (item.kind === 'structure-addon' ? idx : -1))
     .filter((idx) => idx >= 0);
 
-  let deckOwnerKind: 'structure-addon' | 'floor-unit' | null = null;
+  let deckOwnerKind: 'structure-addon' | 'floor-unit' | 'cad-module' | null = null;
   let deckOwnerIdx = -1;
   let deckHeightMm = 0;
   let deckLed = false;
@@ -772,8 +809,18 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
       normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
     }
   } else {
-    // No structure-addon exists (Gap 1B): allow at most ONE floor-unit (sculpted-pavilion plinth
-    // OR baseDeck) to own the booth deck; otherwise normalize platform.heightMm to 0 with a note.
+    // No structure-addon exists (Gap 1B): allow at most ONE floor-level extruded-slab plinth
+    // OR floor-unit (sculpted-pavilion plinth / baseDeck) to own the booth deck.
+    const firstSlabPlinthIdx = parsed.sculta.findIndex(
+      (it) =>
+        it.kind === 'cad-module' &&
+        it.zBottomMm <= 5 &&
+        it.primitive.kind === 'extruded-slab' &&
+        it.primitive.thicknessMm >= 40 &&
+        it.primitive.thicknessMm <= 250 &&
+        it.primitive.widthMm >= W * 0.45 &&
+        it.primitive.depthMm >= D * 0.45,
+    );
     const findPavilionPlinthMod = (it: BoothScultaItem) =>
       it.kind === 'floor-unit'
         ? it.spec.modules.find((m) => m.kind === 'sculpted-pavilion' && (m.plinthHeightMm ?? 0) >= 40)
@@ -783,7 +830,15 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
       firstPavIdx >= 0
         ? firstPavIdx
         : parsed.sculta.findIndex((it) => it.kind === 'floor-unit' && (it.spec.baseDeck?.heightMm ?? 0) > 0);
-    if (firstDeckUnitIdx >= 0) {
+    if (firstSlabPlinthIdx >= 0) {
+      const cm = parsed.sculta[firstSlabPlinthIdx] as BoothCadModuleItem;
+      const slab = cm.primitive as Extract<UniversalCadPrimitive, { kind: 'extruded-slab' }>;
+      deckOwnerKind = 'cad-module';
+      deckOwnerIdx = firstSlabPlinthIdx;
+      deckHeightMm = roundMm(clamp(slab.thicknessMm, 40, 250));
+      deckLed = slab.perimeterLed === 'bottom' || slab.perimeterLed === 'top';
+      normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
+    } else if (firstDeckUnitIdx >= 0) {
       const fu = parsed.sculta[firstDeckUnitIdx] as BoothFloorUnitItem;
       const pavMod = findPavilionPlinthMod(fu);
       deckOwnerKind = 'floor-unit';
@@ -798,7 +853,7 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
       normalized.platform = { heightMm: deckHeightMm, toeKickLed: deckLed };
     } else if (normalized.platform.heightMm > 0) {
       notes.push(
-        `Normalized platform.heightMm from ${normalized.platform.heightMm} mm to 0 mm: no Sculta canopy/shell or floor-unit deck exists to own a raised deck.`,
+        `Normalized platform.heightMm from ${normalized.platform.heightMm} mm to 0 mm: no Sculta canopy/shell or floor plinth exists to own a raised deck.`,
       );
       normalized.platform = { heightMm: 0, toeKickLed: false };
     }
@@ -918,6 +973,10 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
         }
       }
       return { ...item, hostWall: targetRole };
+    }
+
+    if (item.kind === 'cad-module') {
+      return item;
     }
 
     // floor-unit: strip conflicting baseDeck if another Sculta item owns the raised deck
@@ -1046,8 +1105,33 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
     return { xMm: cx, yMm: cy, elevationMm: 0 };
   };
 
-  // Pass 2A: If a floor-unit owns the baseDeck or sculpted-pavilion plinth, place it first to establish deckRectMm
-  if (deckOwnerKind === 'floor-unit' && deckOwnerIdx >= 0) {
+  // Pass 2A: If a cad-module slab plinth or floor-unit owns the raised deck, establish deckRectMm first
+  if (deckOwnerKind === 'cad-module' && deckOwnerIdx >= 0) {
+    const owner = intermediateSculta[deckOwnerIdx] as BoothCadModuleItem;
+    const rot = Math.round(((owner.rotationDeg % 360) + 360) % 360);
+    const slab = owner.primitive as Extract<UniversalCadPrimitive, { kind: 'extruded-slab' }>;
+    const dw = clamp(slab.widthMm, 400, W);
+    const dd = clamp(slab.depthMm, 400, D);
+    const cx = roundMm(clamp(owner.xMm, dw / 2, Math.max(dw / 2, W - dw / 2)));
+    const cy = roundMm(clamp(owner.yMm, dd / 2, Math.max(dd / 2, D - dd / 2)));
+    const [hx, hy] = rotatedHalfExtentsMm(dw, dd, rot);
+    deckRectMm = {
+      x0: cx - hx,
+      y0: cy - hy,
+      x1: cx + hx,
+      y1: cy + hy,
+      heightMm: deckHeightMm,
+      ownerKind: 'cad-module',
+      ownerIndex: deckOwnerIdx,
+    };
+    intermediateSculta[deckOwnerIdx] = {
+      ...owner,
+      xMm: cx,
+      yMm: cy,
+      zBottomMm: 0,
+      rotationDeg: rot,
+    };
+  } else if (deckOwnerKind === 'floor-unit' && deckOwnerIdx >= 0) {
     const owner = intermediateSculta[deckOwnerIdx] as BoothFloorUnitItem;
     const rot = Math.round(((owner.rotationDeg % 360) + 360) % 360);
     const pavMod = owner.spec.modules.find((m) => m.kind === 'sculpted-pavilion');
@@ -1081,8 +1165,74 @@ export function normalizeBoothSpecWithLayout(input: unknown): BoothNormalization
     };
   }
 
-  // Pass 2B: Place all other floor-units with deck-aware elevation & anti-straddle rule
+  // Pass 2B: Place all other floor-units and cad-modules cleanly
   normalized.sculta = intermediateSculta.map((item, idx) => {
+    if (item.kind === 'cad-module') {
+      if (deckOwnerKind === 'cad-module' && idx === deckOwnerIdx) return item;
+      const rot = Math.round(((item.rotationDeg % 360) + 360) % 360);
+      // Suspended / elevated architectural assemblies (hanging rings, cantilevered roofs, upper beams)
+      // keep their exact 3D placement coordinates inside booth bounds (never pushed sideways by floor boxes).
+      const isElevated = item.zBottomMm > 10;
+      const isThinCarpet =
+        item.primitive.kind === 'extruded-slab' && item.zBottomMm <= 5 && item.primitive.thicknessMm <= 38;
+      if (isElevated || isThinCarpet) {
+        return {
+          ...item,
+          xMm: roundMm(clamp(item.xMm, 0, W)),
+          yMm: roundMm(clamp(item.yMm, 0, D)),
+          zBottomMm: roundMm(clamp(item.zBottomMm, 0, Math.max(0, H - 100))),
+          rotationDeg: rot,
+        };
+      }
+      // Floor-resting universal cad-modules: clamp clear of storage and elevate if sitting on raised deck
+      let fw = 1200;
+      let fd = 600;
+      const p = item.primitive;
+      if (p.kind === 'extruded-slab' || p.kind === 'shelf-rack' || p.kind === 'counter-kiosk') {
+        fw = p.widthMm;
+        fd = p.depthMm;
+      } else if (p.kind === 'partition-panel') {
+        fw = p.form === 'cylinder-core' ? (p.radiusMm ?? p.widthMm / 2) * 2 : p.widthMm;
+        fd = p.form === 'cylinder-core' ? fw : p.thicknessMm;
+      } else if (p.kind === 'linear-array') {
+        fw = p.spanMm;
+        fd = p.depthMm;
+      } else if (p.kind === 'sculpted-monolith') {
+        fw = p.outerDiameterMm;
+        fd = p.outerDiameterMm;
+      } else if (p.kind === 'hanging-ring') {
+        fw = p.outerRadiusMm * 2;
+        fd = p.outerRadiusMm * 2;
+      } else if (p.kind === 'light-feature') {
+        fw = p.radiusMm ? p.radiusMm * 2 : p.widthMm;
+        fd = p.radiusMm ? p.radiusMm * 2 : p.depthMm;
+      } else if (p.kind === 'post-and-beam') {
+        // Post-and-beam coordinates are author-relative to (xMm, yMm); only clamp center inside booth
+        const elev =
+          deckRectMm &&
+          item.xMm >= deckRectMm.x0 &&
+          item.xMm <= deckRectMm.x1 &&
+          item.yMm >= deckRectMm.y0 &&
+          item.yMm <= deckRectMm.y1
+            ? deckRectMm.heightMm
+            : 0;
+        return {
+          ...item,
+          xMm: roundMm(clamp(item.xMm, 100, W - 100)),
+          yMm: roundMm(clamp(item.yMm, 100, D - 100)),
+          zBottomMm: elev,
+          rotationDeg: rot,
+        };
+      }
+      const placed = pushClearOfBoxes(item.xMm, item.yMm, fw, fd, rot, true);
+      return {
+        ...item,
+        xMm: placed.xMm,
+        yMm: placed.yMm,
+        zBottomMm: placed.elevationMm,
+        rotationDeg: rot,
+      };
+    }
     if (item.kind !== 'floor-unit') return item;
     if (deckOwnerKind === 'floor-unit' && idx === deckOwnerIdx) return item;
     const rot = Math.round(((item.rotationDeg % 360) + 360) % 360);
@@ -1358,6 +1508,14 @@ export type CompiledBoothScultaTask =
       spec: FloorInstallationSpec;
     }
   | {
+      kind: 'cad-module';
+      label: string;
+      positionM: [number, number, number];
+      rotationY: number;
+      script: string;
+      primitive: UniversalCadPrimitive;
+    }
+  | {
       kind: 'wall-feature';
       label: string;
       hostWallRole: BoothWallRole;
@@ -1397,6 +1555,19 @@ export function compileBoothScultaPlan(
         offsetXmm: item.offsetXmm,
         design: { kind: item.structureKind, params: cad.params },
         script: cad.script,
+      };
+    }
+
+    if (item.kind === 'cad-module') {
+      const label = item.label ?? `${item.primitive.kind} ${idx + 1}`;
+      const script = compileUniversalCadPrimitiveToSculta(item.primitive, label);
+      return {
+        kind: 'cad-module',
+        label,
+        positionM: [toM(item.xMm), toM(item.zBottomMm ?? 0), toM(item.yMm)],
+        rotationY: (item.rotationDeg * Math.PI) / 180,
+        script,
+        primitive: item.primitive,
       };
     }
 

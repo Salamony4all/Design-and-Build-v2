@@ -22,9 +22,10 @@ export const maxDuration = 60;
 
 const SceneAnchorContextSchema = z
   .object({
-    ceilingHeightMm: z.number().finite().min(2400).max(5500).optional(),
+    mode: z.enum(['picked-point', 'selected-wall', 'open-floor']).optional(),
+    ceilingHeightMm: z.number().finite().min(2400).max(6500).optional(),
     selectedWallLengthMm: z.number().finite().min(1500).max(30000).optional(),
-    selectedWallHeightMm: z.number().finite().min(2200).max(5500).optional(),
+    selectedWallHeightMm: z.number().finite().min(2200).max(6500).optional(),
     availableFloorMm: z.tuple([z.number().finite(), z.number().finite()]).optional(),
     paletteHints: z.array(z.string().max(80)).max(8).optional(),
   })
@@ -307,25 +308,29 @@ export async function POST(req: NextRequest) {
     const contextLines: string[] = [];
     if (anchor?.selectedWallLengthMm) {
       contextLines.push(
-        `HOST CONTEXT: Mounting inside an existing 3D building anchored to a selected wall (${Math.round(anchor.selectedWallLengthMm)} mm long × ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm tall). Fit booth width <= ${Math.round(anchor.selectedWallLengthMm)} mm and height <= ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm.`,
+        `HOST CONTEXT: Mounting flush against an existing interior wall (${Math.round(anchor.selectedWallLengthMm)} mm long × ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm tall). Fit booth width <= ${Math.round(anchor.selectedWallLengthMm)} mm and height <= ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm.`,
+      );
+    } else if (anchor?.mode === 'picked-point') {
+      contextLines.push(
+        'HOST CONTEXT: Freestanding open exhibition site / plaza point picked by user. Use the true architectural height visible in the photo (up to 6000 mm for double-height hanging trade-show signage rings, or 2800..3800 mm for single-story pavilions).',
       );
     } else if (anchor?.availableFloorMm || anchor?.ceilingHeightMm) {
       const [fw, fd] = anchor.availableFloorMm ?? [10000, 8000];
       contextLines.push(
-        `HOST CONTEXT: Placing inside an existing 3D building hall (${Math.round(fw)} × ${Math.round(fd)} mm floor, ${Math.round(anchor.ceilingHeightMm ?? 3000)} mm ceiling). Size booth cleanly inside the hall.`,
+        `HOST CONTEXT: Open exhibition floor (${Math.round(fw)} × ${Math.round(fd)} mm). Size booth proportionally to what is actually shown in the photo.`,
       );
     }
     if (anchor?.paletteHints?.length) {
-      contextLines.push(`EXISTING BUILDING FINISH PALETTE: ${anchor.paletteHints.join(', ')}`);
+      contextLines.push(`EXISTING SITE PALETTE: ${anchor.paletteHints.join(', ')}`);
     }
 
     const userMessage = [
       img
-        ? 'REFERENCE PHOTO ATTACHED: Perform a complete visual architectural inventory. Identify and emit EVERY distinct physical element visible in the photo: overhead pavilion/canopy/shell form, off-center or centered oculus skylight + ring LED, rounded/arched glowing portals, vertical dark wood slat screens, stepped circular backlit plinths & feature trees/pedestals, sculpted/fluted/curved reception counters, interior backlit radial emblems & display niches, seating/furniture, and sampled sRGB [0..1] colors.'
+        ? 'REFERENCE PHOTO ATTACHED: First fill observedArchitecture honestly (roofType, hasSolidRoof, hasFloorPlinth, visibleLayers). Then compose ONLY the physical elements actually visible in the photo using our 9 universal cad-module primitives (hanging-ring, extruded-slab, partition-panel, post-and-beam, shelf-rack, counter-kiosk, linear-array, sculpted-monolith, light-feature), plus structure-addon or wall-feature only if appropriate. Sample true colors from the photo.'
         : '',
       prompt
         ? `USER BRIEF: ${prompt}`
-        : 'USER BRIEF: Faithfully reconstruct ALL visible architectural layers of the exhibition booth in the attached reference photo for fabrication in Pascal + Sculta CAD.',
+        : 'USER BRIEF: Faithfully reconstruct the exact booth architecture shown in the attached photo using universal deterministic CAD primitives.',
       ...contextLines,
       currentSpec
         ? `CURRENT_BOOTH_JSON (apply requested edits while preserving unaffected fields):\n${JSON.stringify(currentSpec)}`
@@ -372,15 +377,17 @@ export async function POST(req: NextRequest) {
 
     const moduleSummary = spec.sculta
       .map((s) =>
-        s.kind === 'floor-unit'
-          ? s.spec.modules.map((m) => m.kind).join('+')
-          : s.kind === 'structure-addon'
-            ? s.structureKind
-            : 'wall-feature',
+        s.kind === 'cad-module'
+          ? s.primitive.kind
+          : s.kind === 'floor-unit'
+            ? s.spec.modules.map((m) => m.kind).join('+')
+            : s.kind === 'structure-addon'
+              ? s.structureKind
+              : 'wall-feature',
       )
       .join(', ');
     console.info(
-      `[Booth Generate] ${aiRes.modelUsed} -> "${spec.title}" (${spec.footprintMm.width}x${spec.footprintMm.depth}x${spec.footprintMm.height}mm, ${spec.boothType}, ${spec.sculta.length} Sculta: [${moduleSummary}])`,
+      `[Booth Generate] ${aiRes.modelUsed} -> "${spec.title}" (${spec.footprintMm.width}x${spec.footprintMm.depth}x${spec.footprintMm.height}mm, ${spec.boothType}, roof=${spec.observedArchitecture?.roofType ?? 'unspecified'}, ${spec.sculta.length} Sculta: [${moduleSummary}])`,
     );
 
     return NextResponse.json({

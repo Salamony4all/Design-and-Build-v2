@@ -683,6 +683,253 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Dynamic 
   }
 
   it(
+    'compiles ALL 9 universal shape-agnostic CAD primitives (hanging-ring, extruded-slab, partition-panel, post-and-beam, shelf-rack, counter-kiosk, linear-array, sculpted-monolith, light-feature) with 0 clashes',
+    async () => {
+      await ensureWorker();
+
+      // Test an open-top multi-ring trade-show island (zero solid roof, 5.5m double-height hanging rings + shelving + curved counters + truss beams)
+      const tradeShowSpec = parseAndNormalizeBoothSpec({
+        version: 1,
+        title: '9x7m Multi-Ring Open-Top Trade Show Island',
+        observedArchitecture: {
+          roofType: 'hanging-rings',
+          hasSolidRoof: false,
+          hasFloorPlinth: false,
+          visibleLayers: [
+            'top black hanging ring',
+            'mid kraft tan hanging ring',
+            'lower teal hanging ring',
+            'curved header graphic bays',
+            'open product shelving rack',
+            'curved wood reception counters with black stripe',
+            'flat cream carpet floor',
+          ],
+        },
+        footprintMm: { width: 9000, depth: 7000, height: 5500 },
+        boothType: 'island-4-open',
+        platform: { heightMm: 0, toeKickLed: false },
+        pascal: { storageRoom: null, furniture: [] },
+        sculta: [
+          {
+            kind: 'cad-module',
+            label: 'Flat Carpet Mat',
+            xMm: 4500,
+            yMm: 3500,
+            zBottomMm: 0,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'extruded-slab',
+              shape: 'rect',
+              widthMm: 8800,
+              depthMm: 6800,
+              thicknessMm: 20,
+              colorRgb: [0.87, 0.81, 0.72],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Top Hanging Black Ring',
+            xMm: 4800,
+            yMm: 3200,
+            zBottomMm: 4300,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'hanging-ring',
+              outerRadiusMm: 2200,
+              thicknessMm: 80,
+              heightMm: 1000,
+              arcDeg: 360,
+              colorRgb: [0.12, 0.13, 0.15],
+              innerColorRgb: [0.94, 0.94, 0.94],
+              ledBottom: true,
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Mid Kraft Hanging Ring',
+            xMm: 3600,
+            yMm: 3800,
+            zBottomMm: 3450,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'hanging-ring',
+              outerRadiusMm: 1650,
+              thicknessMm: 70,
+              heightMm: 750,
+              arcDeg: 360,
+              colorRgb: [0.76, 0.63, 0.48],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Curved Header Truss Bay',
+            xMm: 1800,
+            yMm: 3200,
+            zBottomMm: 0,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'post-and-beam',
+              posts: [
+                { xMm: -1300, yMm: 0, shape: 'rect', widthMm: 70, depthMm: 70, heightMm: 2700 },
+                { xMm: 1300, yMm: 0, shape: 'rect', widthMm: 70, depthMm: 70, heightMm: 2700 },
+              ],
+              beams: [
+                { fromMm: [-1300, 0], toMm: [1300, 0], zBottomMm: 2700, widthMm: 90, heightMm: 340, curvedBulgeMm: 420 },
+              ],
+              postColorRgb: [0.12, 0.13, 0.15],
+              beamColorRgb: [0.12, 0.13, 0.15],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Central Cylindrical Core',
+            xMm: 4800,
+            yMm: 3000,
+            zBottomMm: 0,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'partition-panel',
+              form: 'cylinder-core',
+              widthMm: 2200,
+              radiusMm: 1100,
+              thicknessMm: 110,
+              heightMm: 3000,
+              colorRgb: [0.64, 0.48, 0.32],
+              headerFascia: { heightMm: 420, colorRgb: [0.28, 0.58, 0.68] },
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Open Merchandising Shelf Rack',
+            xMm: 6900,
+            yMm: 4200,
+            zBottomMm: 0,
+            rotationDeg: -35,
+            primitive: {
+              kind: 'shelf-rack',
+              widthMm: 2400,
+              depthMm: 520,
+              heightMm: 2700,
+              shelfCount: 4,
+              hasBackPanel: false,
+              headerHeightMm: 340,
+              frameColorRgb: [0.12, 0.13, 0.15],
+              shelfColorRgb: [0.2, 0.21, 0.22],
+              headerColorRgb: [0.12, 0.13, 0.15],
+              ledUnderShelves: true,
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Curved Wood Reception Counter',
+            xMm: 2200,
+            yMm: 4700,
+            zBottomMm: 0,
+            rotationDeg: 15,
+            primitive: {
+              kind: 'counter-kiosk',
+              style: 'curved-arc',
+              widthMm: 1850,
+              depthMm: 680,
+              heightMm: 1020,
+              bodyColorRgb: [0.64, 0.46, 0.28],
+              topColorRgb: [0.14, 0.15, 0.17],
+              accentBandColorRgb: [0.11, 0.12, 0.14],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Side Timber Louver Screen',
+            xMm: 1100,
+            yMm: 1700,
+            zBottomMm: 0,
+            rotationDeg: 90,
+            primitive: {
+              kind: 'linear-array',
+              mode: 'vertical-screen',
+              spanMm: 1800,
+              depthMm: 72,
+              heightMm: 2600,
+              count: 8,
+              memberWidthMm: 64,
+              memberDepthMm: 64,
+              memberShape: 'round',
+              includeRails: true,
+              colorRgb: [0.34, 0.22, 0.13],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Stepped Feature Plinth',
+            xMm: 4500,
+            yMm: 5400,
+            zBottomMm: 0,
+            rotationDeg: 0,
+            primitive: {
+              kind: 'sculpted-monolith',
+              mode: 'stepped-tiers',
+              outerDiameterMm: 1300,
+              heightMm: 420,
+              tiers: 2,
+              ledRings: true,
+              colorRgb: [0.38, 0.24, 0.14],
+              topColorRgb: [0.22, 0.22, 0.22],
+            },
+          },
+          {
+            kind: 'cad-module',
+            label: 'Backlit Brand Lightbox',
+            xMm: 7400,
+            yMm: 2000,
+            zBottomMm: 1400,
+            rotationDeg: -90,
+            primitive: {
+              kind: 'light-feature',
+              form: 'lightbox-panel',
+              widthMm: 1400,
+              heightMm: 800,
+              depthMm: 60,
+              colorRgb: [0.98, 0.98, 1.0],
+              frameColorRgb: [0.14, 0.15, 0.17],
+            },
+          },
+        ],
+      });
+
+      // Open-top island has zero Pascal walls, preserves full 5500 mm height, and keeps hanging rings elevated!
+      expect(tradeShowSpec.pascal.walls).toHaveLength(0);
+      expect(tradeShowSpec.footprintMm.height).toBe(5500);
+
+      const plan = compileBoothScultaPlan(tradeShowSpec);
+      expect(plan).toHaveLength(10);
+      // Verify hanging rings preserved exact zBottomMm = 4.3 m & 3.45 m
+      expect(plan[1]?.kind === 'cad-module' && plan[1].positionM[1]).toBeCloseTo(4.3, 3);
+      expect(plan[2]?.kind === 'cad-module' && plan[2].positionM[1]).toBeCloseTo(3.45, 3);
+
+      for (const [idx, task] of plan.entries()) {
+        const compiled = await compileScultaServerRequest({
+          assemblyId: `univ_prim_${idx}`,
+          name: task.label,
+          script: task.script,
+          includeStep: true,
+          includeSvg: true,
+        });
+        expect(compiled.ok, `${task.label} failed: ${compiled.workerError ?? ''}`).toBe(true);
+        expect(compiled.engine).toBe('sculta-worker');
+        expect(
+          compiled.manifest.clashCount,
+          `${task.label} lint: ${JSON.stringify(compiled.lintFindings)}`,
+        ).toBe(0);
+        expect(compiled.manifest.parts.length).toBeGreaterThan(0);
+        expect(compiled.glbBase64.length).toBeGreaterThan(200);
+        expect(compiled.stepBase64).toBeTruthy();
+        expect(compiled.svg).toContain('<svg');
+      }
+    },
+    180_000,
+  );
+
+  it(
     'compiles full multi-module organic pavilion (sculpted-pavilion + arch-portal + slat-screen + stepped-plinth + sculpted counter + radial emblem wall) with 0 clashes',
     async () => {
       await ensureWorker();
