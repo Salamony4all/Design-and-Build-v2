@@ -46,6 +46,11 @@ import { registerManagedGlbBlob } from '../furniture/plan-furniture';
 import type { ScultaCompiledAssemblyResult } from './sculta-templates';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { ItemNode } from '@pascal-app/core';
+import { notifySceneMutated } from '../viewer-interaction/scene-history';
+import type {
+  ProgressiveBuildPlan,
+  ProgressiveStageStep,
+} from './booth-progressive';
 
 import type { PickedPlacementPoint } from '../viewer-interaction/placement-pick-store';
 
@@ -486,6 +491,523 @@ export function installFreeScultaBoothInScene(
     sourceScript: compiled.script,
     previewPngBase64: compiled.previewPngBase64 ?? undefined,
     warnings: generated.warnings,
+  };
+}
+
+// ------------------------------------------------------------------ Progressive Realtime Streaming Builder
+
+export type ProgressiveStageStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed';
+
+export interface ProgressiveStageProgress {
+  id: string;
+  shortLabel: string;
+  title: string;
+  status: ProgressiveStageStatus;
+  detail?: string;
+  partCount?: number;
+  clashCount?: number;
+}
+
+export interface ProgressiveBoothBuildResult {
+  boothGroupId: string;
+  nodeId: string;
+  title: string;
+  modelUsed: string | null;
+  overallMm: [number, number, number];
+  partCount: number;
+  clashCount: number;
+  sourceScript: string;
+  previewPngBase64?: string;
+  stagesCompleted: number;
+  totalStages: number;
+  warnings: string[];
+}
+
+type StageStreamEvent =
+  | { type: 'status'; message: string }
+  | { type: 'plan'; plan: ProgressiveBuildPlan; stages: ProgressiveStageStep[]; modelUsed: string | null }
+  | {
+      type: 'compiled';
+      stageId: string;
+      script: string;
+      compiled: ScultaCompiledAssemblyResult;
+      repairsUsed: number;
+      warnings: string[];
+      modelUsed: string | null;
+    }
+  | { type: 'error'; message: string };
+
+async function callBoothStageStream(
+  payload: Record<string, unknown>,
+  onEvent: (ev: StageStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const aiHeaders = resolveAiHeaders();
+  const res = await fetch('/api/models/booth/stage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...aiHeaders },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.body) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(txt || `Streaming stage request failed (HTTP ${res.status}).`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const flushLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let ev: StageStreamEvent | null = null;
+    try {
+      ev = JSON.parse(trimmed) as StageStreamEvent;
+    } catch {
+      return;
+    }
+    if (ev) onEvent(ev);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl = buffer.indexOf('\n');
+    while (nl >= 0) {
+      flushLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+      nl = buffer.indexOf('\n');
+    }
+  }
+  if (buffer.trim()) flushLine(buffer);
+}
+
+/**
+ * Creates or hot-swaps a progressive Free-Sculta booth ItemNode directly inside
+ * the active Pascal 3D scene so each completed stage materializes live on canvas.
+ */
+function upsertProgressiveScultaBoothNode(opts: {
+  existingNodeId: string | null;
+  boothGroupId: string;
+  title: string;
+  compiled: ScultaCompiledAssemblyResult;
+  modelUsed: string | null;
+  anchor: SceneAnchorContext;
+  referenceImageDataUrl?: string;
+  referenceImageTitle?: string;
+  onInvalidate?: () => void;
+}): string {
+  const store = getSceneStore() as SceneStoreLike & { markDirty?: (id: string) => void };
+  const levelId = ensureActiveLevelId(store);
+  const compiled = opts.compiled;
+
+  const glbBytes = base64ToUint8(compiled.glbBase64);
+  const src = registerManagedGlbBlob(glbBytes);
+  const [wMm, dMm, hMm] = compiled.manifest.overallMm;
+  const dimsM: [number, number, number] = [
+    Math.max(0.1, Number((wMm / 1000).toFixed(4))),
+    Math.max(0.1, Number((hMm / 1000).toFixed(4))),
+    Math.max(0.1, Number((dMm / 1000).toFixed(4))),
+  ];
+
+  let position: [number, number, number] = [
+    Number(opts.anchor.centerM[0].toFixed(4)),
+    0,
+    Number(opts.anchor.centerM[1].toFixed(4)),
+  ];
+  let rotation: [number, number, number] = [0, 0, 0];
+  let hostWallId: string | undefined;
+
+  if (opts.anchor.mode === 'selected-wall' && opts.anchor.selectedWallId) {
+    const side = opts.anchor.selectedWallSide ?? 'front';
+    const wallGeom = extractHostWallContext(opts.anchor.selectedWallId, getSceneStore().nodes, side);
+    if (wallGeom) {
+      const sgn = side === 'back' ? -1 : 1;
+      const distFromWallCenter = wallGeom.halfThicknessM + dimsM[2] / 2 + 0.006;
+      position = [
+        Number((wallGeom.midX + wallGeom.nx * distFromWallCenter * sgn).toFixed(4)),
+        0,
+        Number((wallGeom.midZ + wallGeom.nz * distFromWallCenter * sgn).toFixed(4)),
+      ];
+      rotation = [0, Number((sgn === 1 ? -wallGeom.angle : -wallGeom.angle + Math.PI).toFixed(5)), 0];
+      hostWallId = opts.anchor.selectedWallId;
+    }
+  }
+
+  const scultaMeta: ScultaAssemblyMetadata = JSON.parse(
+    JSON.stringify({
+      engineVersion: 'sculta-0.4.6',
+      sourceScript: compiled.script,
+      params: compiled.params,
+      paramSchema: compiled.paramSchema,
+      manifest: {
+        ...compiled.manifest,
+        projectedViews: compiled.projectedViews ?? compiled.manifest.projectedViews,
+      },
+      ...(compiled.previewPngBase64
+        ? { previewPngDataUrl: `data:image/png;base64,${compiled.previewPngBase64}` }
+        : {}),
+      ...(opts.referenceImageDataUrl ? { referenceImageDataUrl: opts.referenceImageDataUrl } : {}),
+      ...(opts.referenceImageTitle ? { referenceImageTitle: opts.referenceImageTitle } : {}),
+      aiSynthesized: true,
+      aiNote: `Progressive Free Sculta CAD by ${opts.modelUsed ?? 'AI'}`,
+      ...(compiled.stepBase64 ? { stepBase64: compiled.stepBase64 } : {}),
+      ...(compiled.svg ? { blueprintSvg: compiled.svg } : {}),
+      ...(typeof compiled.lintClean === 'boolean' ? { lintClean: compiled.lintClean } : {}),
+      ...(compiled.lintFindings?.length ? { lintFindings: compiled.lintFindings } : {}),
+      ...(compiled.booleanApproximate ? { booleanApproximate: true } : {}),
+    }),
+  ) as ScultaAssemblyMetadata;
+
+  if (opts.existingNodeId && store.nodes[opts.existingNodeId]) {
+    const existing = store.nodes[opts.existingNodeId]!;
+    const prevAsset = (existing.asset ?? {}) as Record<string, unknown>;
+    const prevMeta = (existing.metadata ?? {}) as Record<string, unknown>;
+    store.updateNode(opts.existingNodeId, {
+      name: opts.title,
+      position,
+      rotation,
+      asset: {
+        ...prevAsset,
+        name: opts.title,
+        src,
+        thumbnail: compiled.previewPngBase64 ? `data:image/png;base64,${compiled.previewPngBase64}` : '',
+        dimensions: dimsM,
+      },
+      metadata: {
+        ...prevMeta,
+        boothGroupId: opts.boothGroupId,
+        boothTitle: opts.title,
+        scultaAssembly: scultaMeta,
+      },
+    });
+    store.markDirty?.(opts.existingNodeId);
+    notifySceneMutated();
+    opts.onInvalidate?.();
+    return opts.existingNodeId;
+  }
+
+  const nodeId = uid('item');
+  const parsedNode = ItemNode.parse({
+    id: nodeId,
+    name: opts.title,
+    parentId: levelId,
+    position,
+    rotation,
+    ...(hostWallId ? { wallId: hostWallId } : {}),
+    asset: {
+      id: `sculta-free-${nodeId}`,
+      category: 'furniture',
+      name: opts.title,
+      thumbnail: compiled.previewPngBase64 ? `data:image/png;base64,${compiled.previewPngBase64}` : '',
+      src,
+      dimensions: dimsM,
+      rotation: [0, 0, 0],
+    },
+    metadata: {
+      source: 'sculta-parametric',
+      pieceId: nodeId,
+      kind: 'booth',
+      subtype: 'free-sculta-booth',
+      customModel: true,
+      boothGroupId: opts.boothGroupId,
+      boothTitle: opts.title,
+      scultaAssembly: scultaMeta,
+    },
+  });
+
+  store.createNodes([{ node: parsedNode as AnyNode, parentId: levelId }]);
+  store.markDirty?.(nodeId);
+  notifySceneMutated();
+  opts.onInvalidate?.();
+  return nodeId;
+}
+
+/**
+ * Runs the full real-time progressive Free-Sculta build:
+ *   Plan -> Slab -> (No Walls | Wall 1..4) -> Overhead -> Wall Detailing -> Items -> Lighting & Signage
+ * Streams status updates in real time and updates the live 3D Pascal viewport
+ * after EVERY single stage completes.
+ */
+export async function runProgressiveScultaBoothBuild(opts: {
+  prompt?: string;
+  referenceImageDataUrl?: string;
+  referenceImageTitle?: string;
+  anchor: SceneAnchorContext;
+  replaceBoothGroupId?: string | null;
+  signal?: AbortSignal;
+  onStatus?: (message: string) => void;
+  onPlanReady?: (plan: ProgressiveBuildPlan, progress: ProgressiveStageProgress[]) => void;
+  onStagesUpdate?: (progress: ProgressiveStageProgress[], latestPreviewPng?: string) => void;
+  onStageNodeReady?: (partial: {
+    nodeId: string;
+    boothGroupId: string;
+    title: string;
+    modelUsed: string | null;
+    overallMm: [number, number, number];
+    partCount: number;
+    clashCount: number;
+    sourceScript: string;
+    previewPngBase64?: string;
+    stagesCompleted: number;
+    totalStages: number;
+  }) => void;
+  onInvalidate?: () => void;
+}): Promise<ProgressiveBoothBuildResult> {
+  opts.signal?.throwIfAborted();
+
+  if (opts.replaceBoothGroupId) {
+    removeBoothFromScene(opts.replaceBoothGroupId, opts.onInvalidate);
+  }
+
+  const sceneAnchorPayload = {
+    mode: opts.anchor.mode,
+    ceilingHeightMm: opts.anchor.ceilingHeightMm,
+    selectedWallLengthMm: opts.anchor.selectedWallLengthMm,
+    selectedWallHeightMm: opts.anchor.selectedWallHeightMm,
+    availableFloorMm: opts.anchor.availableFloorMm,
+  };
+
+  // ---- Stage 0: Visual Architectural Plan ----
+  let plan: ProgressiveBuildPlan | null = null;
+  let stages: ProgressiveStageStep[] = [];
+  let modelUsed: string | null = null;
+  let planError: string | null = null;
+
+  await callBoothStageStream(
+    {
+      stageKind: 'plan',
+      prompt: opts.prompt,
+      referenceImageDataUrl: opts.referenceImageDataUrl,
+      sceneAnchor: sceneAnchorPayload,
+    },
+    (ev) => {
+      if (ev.type === 'status') opts.onStatus?.(ev.message);
+      else if (ev.type === 'plan') {
+        plan = ev.plan;
+        stages = ev.stages;
+        modelUsed = ev.modelUsed;
+      } else if (ev.type === 'error') {
+        planError = ev.message;
+      }
+    },
+    opts.signal,
+  );
+
+  if (planError || !plan) {
+    throw new Error(planError || 'Could not create progressive build plan.');
+  }
+  const resolvedPlan = plan as ProgressiveBuildPlan;
+
+  const progress: ProgressiveStageProgress[] = stages.map((st) => ({
+    id: st.id,
+    shortLabel: st.shortLabel,
+    title: st.title,
+    status: st.skipBuild ? 'skipped' : 'pending',
+    detail: st.skipBuild ? st.title : undefined,
+  }));
+  opts.onPlanReady?.(resolvedPlan, [...progress]);
+
+  const buildableIndices = stages
+    .map((st, i) => (st.skipBuild ? -1 : i))
+    .filter((i) => i >= 0);
+  if (buildableIndices.length === 0) {
+    throw new Error('Build plan contained no buildable architectural stages.');
+  }
+  const lastBuildableIdx = buildableIndices[buildableIndices.length - 1]!;
+
+  const boothGroupId = opts.replaceBoothGroupId ?? uid('booth');
+  const buildState: {
+    liveNodeId: string | null;
+    currentScript: string;
+    latestCompiled: ScultaCompiledAssemblyResult | null;
+    hasFinalStepSvg: boolean;
+    stagesCompleted: number;
+  } = {
+    liveNodeId: null,
+    currentScript: '',
+    latestCompiled: null,
+    hasFinalStepSvg: false,
+    stagesCompleted: 0,
+  };
+  const warnings: string[] = [];
+
+  for (let i = 0; i < stages.length; i++) {
+    opts.signal?.throwIfAborted();
+    const st = stages[i]!;
+    if (st.skipBuild) continue;
+
+    progress[i] = { ...progress[i]!, status: 'running', detail: 'Starting…' };
+    opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+
+    const isFirstBuildStage = !buildState.currentScript.trim();
+    const isFinalStage = i === lastBuildableIdx;
+    const existingParts = (buildState.latestCompiled?.manifest.parts ?? []).map((p) => ({
+      name: p.name,
+      bboxMinMm: p.bboxMinMm,
+      bboxMaxMm: p.bboxMaxMm,
+    }));
+
+    const stageRes: {
+      compiled: ScultaCompiledAssemblyResult | null;
+      script: string;
+      err: string | null;
+      warnings: string[];
+    } = {
+      compiled: null,
+      script: '',
+      err: null,
+      warnings: [],
+    };
+
+    try {
+      await callBoothStageStream(
+        {
+          stageKind: 'build-stage',
+          stageId: st.id,
+          stageShortLabel: st.shortLabel,
+          stageTitle: st.title,
+          stageInstruction: st.instruction,
+          plan: resolvedPlan,
+          currentScript: buildState.currentScript || undefined,
+          currentPreviewPngBase64: buildState.latestCompiled?.previewPngBase64 ?? undefined,
+          existingParts,
+          prevClashCount: buildState.latestCompiled?.manifest.clashCount ?? 0,
+          referenceImageDataUrl: opts.referenceImageDataUrl,
+          prompt: opts.prompt,
+          sceneAnchor: sceneAnchorPayload,
+          isFirstBuildStage,
+          isFinalStage,
+          preferredModel: modelUsed,
+        },
+        (ev) => {
+          if (ev.type === 'status') {
+            progress[i] = { ...progress[i]!, status: 'running', detail: ev.message };
+            opts.onStatus?.(ev.message);
+            opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+          } else if (ev.type === 'compiled') {
+            stageRes.compiled = ev.compiled;
+            stageRes.script = ev.script;
+            stageRes.warnings = ev.warnings ?? [];
+            if (ev.modelUsed) modelUsed = ev.modelUsed;
+          } else if (ev.type === 'error') {
+            stageRes.err = ev.message;
+          }
+        },
+        opts.signal,
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      stageRes.err = err instanceof Error ? err.message : 'Stage request failed.';
+    }
+
+    if (stageRes.compiled && stageRes.script) {
+      const sc = stageRes.compiled;
+      buildState.currentScript = stageRes.script;
+      buildState.latestCompiled = sc;
+      if (isFinalStage && sc.stepBase64) {
+        buildState.hasFinalStepSvg = true;
+      }
+      buildState.stagesCompleted++;
+      warnings.push(...stageRes.warnings);
+
+      // Update live 3D Pascal viewport immediately after THIS stage compiles!
+      buildState.liveNodeId = upsertProgressiveScultaBoothNode({
+        existingNodeId: buildState.liveNodeId,
+        boothGroupId,
+        title: resolvedPlan.title,
+        compiled: sc,
+        modelUsed,
+        anchor: opts.anchor,
+        referenceImageDataUrl: opts.referenceImageDataUrl,
+        referenceImageTitle: opts.referenceImageTitle,
+        onInvalidate: opts.onInvalidate,
+      });
+      opts.onStageNodeReady?.({
+        nodeId: buildState.liveNodeId,
+        boothGroupId,
+        title: resolvedPlan.title,
+        modelUsed,
+        overallMm: sc.manifest.overallMm,
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        sourceScript: buildState.currentScript,
+        previewPngBase64: sc.previewPngBase64 ?? undefined,
+        stagesCompleted: buildState.stagesCompleted,
+        totalStages: buildableIndices.length,
+      });
+      progress[i] = {
+        ...progress[i]!,
+        status: 'done',
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
+      };
+      opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
+    } else {
+      const msg = stageRes.err || `Skipped ${st.shortLabel}`;
+      progress[i] = { ...progress[i]!, status: 'failed', detail: msg.slice(0, 90) };
+      warnings.push(`${st.shortLabel}: ${msg}`);
+      opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+    }
+  }
+
+  if (!buildState.latestCompiled || !buildState.liveNodeId || !buildState.currentScript) {
+    throw new Error(warnings[0] || 'Progressive build could not compile any stage in Sculta.');
+  }
+
+  // Ensure final STEP AP214 & 3-view SVG blueprint exist if last buildable stage failed
+  if (!buildState.hasFinalStepSvg) {
+    try {
+      opts.onStatus?.('Generating final STEP & 3-view SVG blueprint…');
+      await callBoothStageStream(
+        {
+          stageKind: 'finalize',
+          plan: resolvedPlan,
+          currentScript: buildState.currentScript,
+          preferredModel: modelUsed,
+        },
+        (ev) => {
+          if (ev.type === 'status') opts.onStatus?.(ev.message);
+          else if (ev.type === 'compiled') {
+            buildState.latestCompiled = ev.compiled;
+            buildState.liveNodeId = upsertProgressiveScultaBoothNode({
+              existingNodeId: buildState.liveNodeId,
+              boothGroupId,
+              title: resolvedPlan.title,
+              compiled: ev.compiled,
+              modelUsed,
+              anchor: opts.anchor,
+              referenceImageDataUrl: opts.referenceImageDataUrl,
+              referenceImageTitle: opts.referenceImageTitle,
+              onInvalidate: opts.onInvalidate,
+            });
+          }
+        },
+        opts.signal,
+      );
+    } catch {
+      // Non-fatal: keep live GLB model already installed
+    }
+  }
+
+  const finalCompiled = buildState.latestCompiled;
+  return {
+    boothGroupId,
+    nodeId: buildState.liveNodeId,
+    title: resolvedPlan.title,
+    modelUsed,
+    overallMm: finalCompiled.manifest.overallMm,
+    partCount: finalCompiled.manifest.parts.length,
+    clashCount: finalCompiled.manifest.clashCount,
+    sourceScript: buildState.currentScript,
+    previewPngBase64: finalCompiled.previewPngBase64 ?? undefined,
+    stagesCompleted: buildState.stagesCompleted,
+    totalStages: buildableIndices.length,
+    warnings,
   };
 }
 
