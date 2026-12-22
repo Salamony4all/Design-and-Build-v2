@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -30,6 +29,9 @@ import {
   type SceneAnchorContext,
 } from './booth-builder-client';
 import { exportSelectedItem3D, type Item3DExportFormat } from './model-3d-export';
+import { BoothSideBySideModal } from './BoothProcessInspector';
+import { readBoothProcessFromNode } from './booth-process-state';
+import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import { resizeReferenceImageFile } from './wall-image';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
@@ -962,223 +964,26 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         </div>
       )}
 
-      {/* Enlarged 4-View CAD & Reference Photo Preview Modal */}
-      {previewModal &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${previewModal.title} Preview`}
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setPreviewModal(null);
-            }}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 9999,
-              background: 'rgba(15, 23, 42, 0.72)',
-              backdropFilter: 'blur(6px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 20,
-            }}
-          >
-            <div
-              style={{
-                width: 'min(980px, 94vw)',
-                maxHeight: '90vh',
-                background: '#ffffff',
-                borderRadius: 14,
-                boxShadow: '0 24px 64px rgba(15, 23, 42, 0.4)',
-                display: 'flex',
-                flexDirection: 'column',
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '12px 16px',
-                  borderBottom: '1px solid #e2e8f0',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#0f172a' }}>{previewModal.title}</div>
-                  {previewModal.summary && (
-                    <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>{previewModal.summary}</div>
-                  )}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                  {previewModal.refImageDataUrl && previewModal.cadPngDataUrl && (
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        borderRadius: 7,
-                        border: '1px solid #cbd5e1',
-                        overflow: 'hidden',
-                        fontSize: 11,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPreviewModal((m) => (m ? { ...m, compareMode: 'split' } : m))}
-                        style={{
-                          padding: '5px 9px',
-                          border: 'none',
-                          cursor: 'pointer',
-                          fontWeight: 600,
-                          background: previewModal.compareMode === 'split' ? '#0f172a' : '#fff',
-                          color: previewModal.compareMode === 'split' ? '#fff' : '#334155',
-                        }}
-                      >
-                        Side-by-Side
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewModal((m) => (m ? { ...m, compareMode: 'cad' } : m))}
-                        style={{
-                          padding: '5px 9px',
-                          border: 'none',
-                          cursor: 'pointer',
-                          fontWeight: 600,
-                          background: previewModal.compareMode === 'cad' ? '#0f172a' : '#fff',
-                          color: previewModal.compareMode === 'cad' ? '#fff' : '#334155',
-                        }}
-                      >
-                        4-View CAD
-                      </button>
-                    </div>
-                  )}
-                  {lastBuilt && (['glb', 'step', 'obj'] as const).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      disabled={exportBusy !== null}
-                      onClick={() => void handleExportBuilt3D(fmt)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '5px 9px',
-                        borderRadius: 7,
-                        border: '1px solid #cbd5e1',
-                        background: '#f8fafc',
-                        color: '#0f172a',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {exportBusy === fmt ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                      .{fmt.toUpperCase()}
-                    </button>
-                  ))}
-                  {previewModal.cadPngDataUrl && (
-                    <a
-                      href={previewModal.cadPngDataUrl}
-                      download={`${previewModal.title.replace(/[^a-z0-9_-]+/gi, '_')}_4view.png`}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '5px 10px',
-                        borderRadius: 7,
-                        border: '1px solid #cbd5e1',
-                        background: '#f8fafc',
-                        color: '#0f172a',
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        textDecoration: 'none',
-                      }}
-                    >
-                      <Download size={13} /> PNG
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Close preview"
-                    onClick={() => setPreviewModal(null)}
-                    style={{
-                      border: 'none',
-                      background: '#f1f5f9',
-                      color: '#0f172a',
-                      borderRadius: 7,
-                      width: 30,
-                      height: 30,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: 16,
-                  overflowY: 'auto',
-                  background: '#f8fafc',
-                  display: 'grid',
-                  gridTemplateColumns:
-                    previewModal.compareMode === 'split' && previewModal.refImageDataUrl && previewModal.cadPngDataUrl
-                      ? '1fr 1fr'
-                      : '1fr',
-                  gap: 14,
-                  alignItems: 'center',
-                }}
-              >
-                {previewModal.refImageDataUrl &&
-                  (previewModal.compareMode === 'split' || !previewModal.cadPngDataUrl) && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                        Reference Photo
-                      </div>
-                      <img
-                        src={previewModal.refImageDataUrl}
-                        alt="Reference photo"
-                        style={{
-                          width: '100%',
-                          maxHeight: '68vh',
-                          objectFit: 'contain',
-                          borderRadius: 10,
-                          border: '1px solid #e2e8f0',
-                          background: '#0f172a',
-                        }}
-                      />
-                    </div>
-                  )}
-                {previewModal.cadPngDataUrl && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                      4-View Sculta CAD Render (Iso / Top / Front / Side)
-                    </div>
-                    <img
-                      src={previewModal.cadPngDataUrl}
-                      alt="4-View Sculta CAD render"
-                      style={{
-                        width: '100%',
-                        maxHeight: '68vh',
-                        objectFit: 'contain',
-                        borderRadius: 10,
-                        border: '1px solid #e2e8f0',
-                        background: '#ffffff',
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      {/* Enlarged 4-View CAD, Reference Photo, Processed Stages & Edit Log Modal */}
+      {previewModal && (() => {
+        const builtNode = lastBuilt
+          ? (getPascalStores().useScene.getState().nodes as Record<string, Record<string, unknown> | undefined>)[lastBuilt.nodeId]
+          : undefined;
+        const persistedProc = readBoothProcessFromNode(builtNode);
+        return (
+          <BoothSideBySideModal
+            title={previewModal.title}
+            summary={previewModal.summary}
+            refImageDataUrl={previewModal.refImageDataUrl}
+            cadPngDataUrl={previewModal.cadPngDataUrl}
+            stages={stageProgress.length > 0 ? stageProgress : persistedProc?.stages}
+            editHistory={persistedProc?.editHistory}
+            nodeId={lastBuilt?.nodeId}
+            initialMode={previewModal.compareMode}
+            onClose={() => setPreviewModal(null)}
+          />
+        );
+      })()}
     </section>
   );
 }

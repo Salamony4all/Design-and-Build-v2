@@ -20,6 +20,7 @@ import { previewStructureMount, type StructureAddon } from './structure-mount';
 import { photoWallSchema } from './photo-wall-fit';
 import { photoWallCad } from './photo-wall-cad';
 import { base64ToUint8 } from './glb-box-builder';
+import { appendBoothEditEntry, readBoothProcessFromNode } from './booth-process-state';
 import type { ReferenceSkinOptions } from './glb-wall-bend';
 import type { BasReliefDisplacementSpec } from './spec-to-sculta';
 import {
@@ -881,15 +882,62 @@ export async function recompileScultaItemNode(
     title: nextRefTitle,
   });
 
+  const existingProcess = readBoothProcessFromNode(node);
+  let nextBoothProcess = existingProcess;
+  if (existingProcess) {
+    const previewUrl = compiled.previewPngBase64
+      ? `data:image/png;base64,${compiled.previewPngBase64}`
+      : undefined;
+    if (updates.params && Object.keys(updates.params).length > 0 && !updates.script) {
+      const changed = Object.entries(updates.params)
+        .filter(([k, v]) => prev.params?.[k] !== v)
+        .map(([k, v]) => `${k}=${v}`);
+      if (changed.length > 0) {
+        nextBoothProcess = appendBoothEditEntry(
+          existingProcess,
+          {
+            kind: 'param-edit',
+            summary: `Updated dimensions (${changed.slice(0, 4).join(', ')})`,
+            details: changed,
+            partCount: compiled.manifest.parts.length,
+            clashCount: compiled.manifest.clashCount,
+          },
+          { previewPngDataUrl: previewUrl },
+        );
+      }
+    } else if (updates.prompt) {
+      nextBoothProcess = appendBoothEditEntry(
+        existingProcess,
+        {
+          kind: 'ai-refine',
+          summary: `AI refined: "${updates.prompt.trim().slice(0, 120)}"`,
+          partCount: compiled.manifest.parts.length,
+          clashCount: compiled.manifest.clashCount,
+        },
+        { previewPngDataUrl: previewUrl },
+      );
+    } else if (previewUrl) {
+      nextBoothProcess = {
+        ...existingProcess,
+        previewPngDataUrl: previewUrl,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
   const patch: Record<string, unknown> = {
     asset: {
       ...prevAsset,
       src,
+      ...(compiled.previewPngBase64
+        ? { thumbnail: `data:image/png;base64,${compiled.previewPngBase64}` }
+        : {}),
       dimensions: dimsM,
     },
     metadata: {
       ...meta,
       scultaAssembly: nextMeta,
+      ...(nextBoothProcess ? { boothProcess: JSON.parse(JSON.stringify(nextBoothProcess)) } : {}),
     },
   };
 

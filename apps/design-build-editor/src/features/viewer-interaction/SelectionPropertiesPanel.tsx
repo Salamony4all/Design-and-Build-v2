@@ -33,6 +33,7 @@ import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { useWallDone, wallEditRequests, type WallDoneRef } from '../sculta/wall-edit-session';
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { BoothEditStudio } from '../sculta/BoothEditStudio';
+import { BoothProcessInspector } from '../sculta/BoothProcessInspector';
 import { exportSelectedItem3D, type Item3DExportFormat } from '../sculta/model-3d-export';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { StructureAddonStudio } from '../sculta/StructureAddonStudio';
@@ -1129,6 +1130,16 @@ function ScultaItemStudioSection({
           <strong>{Math.round(wMm)} × {Math.round(dMm)} × {Math.round(hMm)} mm</strong> · {m.parts.length} cut rows ({totalPieces} pcs)
           {sculta.curvedWallRadiusMm ? ` · Curved R=${(sculta.curvedWallRadiusMm / 1000).toFixed(2)}m` : ''}
         </div>
+        {!sculta.photoWall && (
+          <BoothProcessInspector
+            itemId={itemId}
+            onOpenGeometryEditor={() => {
+              discard();
+              setBoothCanvasItem(itemId);
+            }}
+            onInvalidate={onInvalidate}
+          />
+        )}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
           {sculta.photoWall ? (
             <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setCanvasItem(itemId); }}>
@@ -1688,7 +1699,13 @@ function ItemSwapModelSection({
   );
 }
 
-function ScultaCompactSummary({ itemId }: { itemId: string }) {
+function ScultaCompactSummary({
+  itemId,
+  onInvalidate,
+}: {
+  itemId: string;
+  onInvalidate?: () => void;
+}) {
   const nodes = useScene((s) => s.nodes) as unknown as Record<string, Record<string, unknown> | undefined>;
   const node = nodes[itemId];
   const meta = (node?.metadata ?? {}) as Record<string, unknown>;
@@ -1708,6 +1725,9 @@ function ScultaCompactSummary({ itemId }: { itemId: string }) {
       )}
       <Row k="Dimensions" v={`${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm`} />
       <Row k="Cut List" v={`${m.parts.length} rows (${pcs} pcs) · ${m.verified ? 'Clash-Free' : `${m.clashCount} Clash`}`} />
+      {!addon && !sculta?.photoWall && (
+        <BoothProcessInspector itemId={itemId} compact onInvalidate={onInvalidate} />
+      )}
     </>
   );
 }
@@ -2039,7 +2059,7 @@ export function SelectionPropertiesPanel({
             (!studioExpanded || slabIds.length !== 1 || k !== 'Elevation'),
         )
         .map(([k, v]) => <Row key={k} k={k} v={v} />)}
-      {!studioExpanded && !swapExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} />}
+      {!studioExpanded && !swapExpanded && itemIds.length === 1 && <ScultaCompactSummary itemId={itemIds[0]} onInvalidate={onInvalidate} />}
       {studioExpanded && wallIds.length === 1 && <WallCladdingDecorSection done={done} key={wallIds.join(',')} wallIds={wallIds} onInvalidate={onInvalidate} />}
       {studioExpanded && slabIds.length === 1 && <SlabFinishesSection slabIds={slabIds} onInvalidate={onInvalidate} />}
       {studioExpanded && itemIds.length === 1 && <ScultaItemStudioSection done={done} key={itemIds[0]} itemId={itemIds[0]} onInvalidate={onInvalidate} />}

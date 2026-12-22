@@ -52,6 +52,14 @@ import {
   type ProgressiveBuildPlan,
   type ProgressiveStageStep,
 } from './booth-progressive';
+import {
+  appendBoothEditEntry,
+  makeBoothEditId,
+  readBoothProcessFromNode,
+  type BoothEditLogEntry,
+  type PersistedBoothProcess,
+  type PersistedBoothResumeState,
+} from './booth-process-state';
 
 import type { PickedPlacementPoint } from '../viewer-interaction/placement-pick-store';
 
@@ -656,6 +664,7 @@ function upsertProgressiveScultaBoothNode(opts: {
   anchor: SceneAnchorContext;
   referenceImageDataUrl?: string;
   referenceImageTitle?: string;
+  boothProcess?: PersistedBoothProcess;
   onInvalidate?: () => void;
 }): string {
   const store = getSceneStore() as SceneStoreLike & { markDirty?: (id: string) => void };
@@ -740,6 +749,9 @@ function upsertProgressiveScultaBoothNode(opts: {
         boothGroupId: opts.boothGroupId,
         boothTitle: opts.title,
         scultaAssembly: scultaMeta,
+        ...(opts.boothProcess
+          ? { boothProcess: JSON.parse(JSON.stringify(opts.boothProcess)) }
+          : {}),
       },
     });
     store.markDirty?.(opts.existingNodeId);
@@ -774,6 +786,9 @@ function upsertProgressiveScultaBoothNode(opts: {
       boothGroupId: opts.boothGroupId,
       boothTitle: opts.title,
       scultaAssembly: scultaMeta,
+      ...(opts.boothProcess
+        ? { boothProcess: JSON.parse(JSON.stringify(opts.boothProcess)) }
+        : {}),
     },
   });
 
@@ -782,6 +797,107 @@ function upsertProgressiveScultaBoothNode(opts: {
   notifySceneMutated();
   opts.onInvalidate?.();
   return nodeId;
+}
+
+/**
+ * Persists an updated `PersistedBoothProcess` snapshot onto an existing Pascal
+ * booth node (without replacing its 3D mesh) so mid-flight pauses, stage updates,
+ * and manual geometry edits always stay attached to THAT specific booth.
+ */
+function writeBoothProcessToNode(nodeId: string | null, process: PersistedBoothProcess): void {
+  if (!nodeId) return;
+  const store = getSceneStore();
+  const nd = store.nodes[nodeId];
+  if (!nd) return;
+  const prevMeta = (nd.metadata ?? {}) as Record<string, unknown>;
+  store.updateNode(nodeId, {
+    metadata: {
+      ...prevMeta,
+      boothProcess: JSON.parse(JSON.stringify(process)),
+    },
+  });
+}
+
+/**
+ * Appends a structured edit log entry (e.g., from BoothEditStudio point drag /
+ * envelope stretch) onto the selected booth's persisted `metadata.boothProcess`.
+ */
+export function recordBoothEditOnNode(
+  nodeId: string,
+  entry: Omit<BoothEditLogEntry, 'id' | 'at'>,
+  opts?: { previewPngBase64?: string | null },
+): PersistedBoothProcess | null {
+  const store = getSceneStore();
+  const nd = store.nodes[nodeId];
+  if (!nd) return null;
+  const existing = readBoothProcessFromNode(nd);
+  if (!existing) return null;
+  const updated = appendBoothEditEntry(existing, entry, {
+    ...(opts?.previewPngBase64
+      ? { previewPngDataUrl: `data:image/png;base64,${opts.previewPngBase64}` }
+      : {}),
+  });
+  writeBoothProcessToNode(nodeId, updated);
+  return updated;
+}
+
+/**
+ * Reconstructs a `ProgressiveResumeCheckpoint` directly from a paused booth's
+ * persisted `metadata.boothProcess` + `metadata.scultaAssembly`, allowing the
+ * user to resume ANY paused booth even after creating other booths in the scene.
+ */
+export function reconstructResumeCheckpointFromNode(
+  nodeId: string,
+  node: Record<string, unknown> | undefined | null,
+): ProgressiveResumeCheckpoint | null {
+  if (!node) return null;
+  const proc = readBoothProcessFromNode(node);
+  const rs = proc?.resumeState;
+  if (!proc || !rs) return null;
+  const meta = (node.metadata ?? {}) as { scultaAssembly?: ScultaAssemblyMetadata };
+  const sculta = meta.scultaAssembly;
+  const previewPngBase64 =
+    sculta?.previewPngDataUrl?.replace(/^data:image\/[^;]+;base64,/, '') ??
+    proc.previewPngDataUrl?.replace(/^data:image\/[^;]+;base64,/, '');
+
+  const latestCompiled: ScultaCompiledAssemblyResult | null = sculta?.manifest
+    ? {
+        ok: true,
+        engine: 'sculta-worker',
+        elapsedMs: 0,
+        script: sculta.sourceScript,
+        params: sculta.params ?? {},
+        paramSchema: sculta.paramSchema ?? [],
+        glbBase64: '',
+        stepBase64: sculta.stepBase64 ?? null,
+        previewPngBase64: previewPngBase64 ?? null,
+        ...(sculta.blueprintSvg ? { svg: sculta.blueprintSvg } : {}),
+        manifest: sculta.manifest,
+        projectedViews: sculta.manifest.projectedViews ?? ({} as ScultaCompiledAssemblyResult['projectedViews']),
+        warnings: proc.warnings ?? [],
+        ...(typeof sculta.lintClean === 'boolean' ? { lintClean: sculta.lintClean } : {}),
+        ...(sculta.lintFindings ? { lintFindings: sculta.lintFindings } : {}),
+      }
+    : null;
+
+  return {
+    plan: rs.plan,
+    stages: rs.stages,
+    progress: proc.stages.map((s) => ({ ...s })),
+    boothGroupId: proc.boothGroupId,
+    liveNodeId: nodeId,
+    currentScript: sculta?.sourceScript ?? '',
+    latestCompiled,
+    hasFinalStepSvg: rs.hasFinalStepSvg,
+    stagesCompleted: proc.stagesCompleted,
+    nextStageIndex: rs.nextStageIndex,
+    failedStagesSummary: [...rs.failedStagesSummary],
+    usedModels: [...rs.usedModels],
+    anchor: rs.anchor,
+    referenceImageDataUrl: proc.referenceImageDataUrl,
+    referenceImageTitle: proc.referenceImageTitle,
+    prompt: proc.prompt,
+  };
 }
 
 /**
@@ -920,8 +1036,63 @@ export async function runProgressiveScultaBoothBuild(opts: {
   const failedStagesSummary: string[] = resume ? [...resume.failedStagesSummary] : [];
   const warnings: string[] = [];
 
-  const emitCheckpoint = (nextStageIndex: number) => {
-    opts.onCheckpoint?.({
+  const existingProcessOnNode =
+    resume && buildState.liveNodeId
+      ? readBoothProcessFromNode(getSceneStore().nodes[buildState.liveNodeId])
+      : null;
+  const processCreatedAt = existingProcessOnNode?.createdAt ?? new Date().toISOString();
+  const editHistory: BoothEditLogEntry[] = existingProcessOnNode
+    ? [...existingProcessOnNode.editHistory]
+    : [];
+
+  const buildPersistedProcess = (
+    status: PersistedBoothProcess['status'],
+    nextStageIndex: number,
+  ): PersistedBoothProcess => {
+    const resumeState: PersistedBoothResumeState | null =
+      status === 'completed'
+        ? null
+        : {
+            plan: resolvedPlan,
+            stages,
+            nextStageIndex,
+            failedStagesSummary: [...failedStagesSummary],
+            usedModels: Array.from(usedModels),
+            hasFinalStepSvg: buildState.hasFinalStepSvg,
+            anchor: activeAnchor,
+          };
+    const previewB64 = buildState.latestCompiled?.previewPngBase64;
+    return {
+      version: 1,
+      boothGroupId,
+      title: resolvedPlan.title,
+      status,
+      modelUsed: summarizeModels(),
+      ...(activePrompt ? { prompt: activePrompt } : {}),
+      ...(activeRefUrl ? { referenceImageDataUrl: activeRefUrl } : {}),
+      ...(activeRefTitle ? { referenceImageTitle: activeRefTitle } : {}),
+      ...(previewB64
+        ? { previewPngDataUrl: `data:image/png;base64,${previewB64}` }
+        : existingProcessOnNode?.previewPngDataUrl
+          ? { previewPngDataUrl: existingProcessOnNode.previewPngDataUrl }
+          : {}),
+      plan: resolvedPlan,
+      stages: progress.map((p) => ({ ...p })),
+      stagesCompleted: buildState.stagesCompleted,
+      totalStages: buildableIndices.length,
+      warnings: [...warnings],
+      resumeState,
+      editHistory: [...editHistory],
+      createdAt: processCreatedAt,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const emitCheckpoint = (
+    nextStageIndex: number,
+    persistedStatus: PersistedBoothProcess['status'] = 'building',
+  ) => {
+    const cp: ProgressiveResumeCheckpoint = {
       plan: resolvedPlan,
       stages,
       progress: progress.map((p) => ({ ...p })),
@@ -938,7 +1109,11 @@ export async function runProgressiveScultaBoothBuild(opts: {
       referenceImageDataUrl: activeRefUrl,
       referenceImageTitle: activeRefTitle,
       prompt: activePrompt,
-    });
+    };
+    opts.onCheckpoint?.(cp);
+    if (buildState.liveNodeId) {
+      writeBoothProcessToNode(buildState.liveNodeId, buildPersistedProcess(persistedStatus, nextStageIndex));
+    }
   };
 
   if (resume && buildState.latestCompiled?.previewPngBase64) {
@@ -949,7 +1124,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
 
   for (let i = startStageIndex; i < stages.length; i++) {
     if (opts.signal?.aborted) {
-      emitCheckpoint(i);
+      emitCheckpoint(i, 'paused');
       opts.signal.throwIfAborted();
     }
     const st = stages[i]!;
@@ -1018,8 +1193,17 @@ export async function runProgressiveScultaBoothBuild(opts: {
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         progress[i] = { ...progress[i]!, status: 'pending', detail: 'Paused — click Resume' };
+        editHistory.push({
+          id: makeBoothEditId('build'),
+          at: new Date().toISOString(),
+          kind: resume ? 'resume' : 'build',
+          summary: `Paused mid-flight before ${st.shortLabel} (${buildState.stagesCompleted}/${buildableIndices.length} stages saved)`,
+          partCount: buildState.latestCompiled?.manifest.parts.length,
+          clashCount: buildState.latestCompiled?.manifest.clashCount,
+          modelUsed: summarizeModels(),
+        });
         opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
-        emitCheckpoint(i);
+        emitCheckpoint(i, 'paused');
         throw err;
       }
       stageRes.err = err instanceof Error ? err.message : 'Stage request failed.';
@@ -1035,6 +1219,14 @@ export async function runProgressiveScultaBoothBuild(opts: {
       buildState.stagesCompleted++;
       warnings.push(...stageRes.warnings);
 
+      progress[i] = {
+        ...progress[i]!,
+        status: 'done',
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
+      };
+
       // Update live 3D Pascal viewport immediately after THIS stage compiles!
       buildState.liveNodeId = upsertProgressiveScultaBoothNode({
         existingNodeId: buildState.liveNodeId,
@@ -1045,6 +1237,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         anchor: activeAnchor,
         referenceImageDataUrl: activeRefUrl,
         referenceImageTitle: activeRefTitle,
+        boothProcess: buildPersistedProcess('building', i + 1),
         onInvalidate: opts.onInvalidate,
       });
       opts.onStageNodeReady?.({
@@ -1060,21 +1253,23 @@ export async function runProgressiveScultaBoothBuild(opts: {
         stagesCompleted: buildState.stagesCompleted,
         totalStages: buildableIndices.length,
       });
-      progress[i] = {
-        ...progress[i]!,
-        status: 'done',
-        partCount: sc.manifest.parts.length,
-        clashCount: sc.manifest.clashCount,
-        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
-      };
       opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
-      emitCheckpoint(i + 1);
+      emitCheckpoint(i + 1, 'building');
     } else {
       const msg = stageRes.err || `Skipped ${st.shortLabel}`;
       if (isQuotaOrBillingStop(msg)) {
         progress[i] = { ...progress[i]!, status: 'failed', detail: 'Paused (API limit / cap)' };
+        editHistory.push({
+          id: makeBoothEditId('build'),
+          at: new Date().toISOString(),
+          kind: resume ? 'resume' : 'build',
+          summary: `Paused at ${st.shortLabel} due to API spending cap / quota (${buildState.stagesCompleted}/${buildableIndices.length} stages built)`,
+          partCount: buildState.latestCompiled?.manifest.parts.length,
+          clashCount: buildState.latestCompiled?.manifest.clashCount,
+          modelUsed: summarizeModels(),
+        });
         opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
-        emitCheckpoint(i);
+        emitCheckpoint(i, 'paused');
         const remainingCount = stages.slice(i).filter((s) => !s.skipBuild).length;
         throw new Error(
           `Build paused at "${st.shortLabel}" (${remainingCount} stage${remainingCount === 1 ? '' : 's'} left): ${msg}. Your completed 3D parts are saved — update your API key/limit in AI Studio and click Resume.`,
@@ -1084,7 +1279,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
       warnings.push(`${st.shortLabel}: ${msg}`);
       failedStagesSummary.push(`${st.title}: ${st.instruction.slice(0, 140)}`);
       opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
-      emitCheckpoint(i + 1);
+      emitCheckpoint(i + 1, 'building');
     }
   }
 
@@ -1163,7 +1358,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
       if (err instanceof DOMException && err.name === 'AbortError') {
         progress[polishStepIdx] = { ...progress[polishStepIdx]!, status: 'pending', detail: 'Paused — click Resume' };
         opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
-        emitCheckpoint(stages.length);
+        emitCheckpoint(stages.length, 'paused');
         throw err;
       }
       polishRes.err = err instanceof Error ? err.message : 'Polish skipped.';
@@ -1174,6 +1369,22 @@ export async function runProgressiveScultaBoothBuild(opts: {
       buildState.currentScript = polishRes.script;
       buildState.latestCompiled = sc;
       if (sc.stepBase64) buildState.hasFinalStepSvg = true;
+      progress[polishStepIdx] = {
+        ...progress[polishStepIdx]!,
+        status: 'done',
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
+      };
+      editHistory.push({
+        id: makeBoothEditId('polish'),
+        at: new Date().toISOString(),
+        kind: 'polish',
+        summary: 'Automatic 1:1 Replica & Clash Polish applied',
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        modelUsed: summarizeModels(),
+      });
       buildState.liveNodeId = upsertProgressiveScultaBoothNode({
         existingNodeId: buildState.liveNodeId,
         boothGroupId,
@@ -1183,6 +1394,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         anchor: activeAnchor,
         referenceImageDataUrl: activeRefUrl,
         referenceImageTitle: activeRefTitle,
+        boothProcess: buildPersistedProcess('building', stages.length),
         onInvalidate: opts.onInvalidate,
       });
       opts.onStageNodeReady?.({
@@ -1198,18 +1410,11 @@ export async function runProgressiveScultaBoothBuild(opts: {
         stagesCompleted: buildState.stagesCompleted,
         totalStages: buildableIndices.length,
       });
-      progress[polishStepIdx] = {
-        ...progress[polishStepIdx]!,
-        status: 'done',
-        partCount: sc.manifest.parts.length,
-        clashCount: sc.manifest.clashCount,
-        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
-      };
       opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
     } else if (isQuotaOrBillingStop(polishRes.err)) {
       progress[polishStepIdx] = { ...progress[polishStepIdx]!, status: 'failed', detail: 'Paused (API limit / cap)' };
       opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
-      emitCheckpoint(stages.length);
+      emitCheckpoint(stages.length, 'paused');
       throw new Error(
         `1:1 Replica Polish paused due to API limit: ${polishRes.err}. Your built booth is saved — update your API key/limit in AI Studio and click Resume.`,
       );
@@ -1222,6 +1427,19 @@ export async function runProgressiveScultaBoothBuild(opts: {
       opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
     }
   }
+
+  // Record final build / resume completion summary & persist clean completed boothProcess on the node
+  editHistory.push({
+    id: makeBoothEditId(resume ? 'resume' : 'build'),
+    at: new Date().toISOString(),
+    kind: resume ? 'resume' : 'build',
+    summary: resume
+      ? `Resumed & completed ${buildState.stagesCompleted}/${buildableIndices.length} stages (${buildState.latestCompiled.manifest.parts.length} parts)`
+      : `Progressive AI build completed (${buildState.stagesCompleted}/${buildableIndices.length} stages · ${buildState.latestCompiled.manifest.parts.length} parts)`,
+    partCount: buildState.latestCompiled.manifest.parts.length,
+    clashCount: buildState.latestCompiled.manifest.clashCount,
+    modelUsed: summarizeModels(),
+  });
 
   // Ensure final STEP AP214 & 3-view SVG blueprint exist if last buildable stage failed
   if (!buildState.hasFinalStepSvg) {
@@ -1246,6 +1464,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
               anchor: activeAnchor,
               referenceImageDataUrl: activeRefUrl,
               referenceImageTitle: activeRefTitle,
+              boothProcess: buildPersistedProcess('completed', stages.length),
               onInvalidate: opts.onInvalidate,
             });
           }
@@ -1257,7 +1476,8 @@ export async function runProgressiveScultaBoothBuild(opts: {
     }
   }
 
-  // All stages + polish finished — clear resume checkpoint
+  // Persist completed booth process cleanly on the node & clear resume checkpoint
+  writeBoothProcessToNode(buildState.liveNodeId, buildPersistedProcess('completed', stages.length));
   opts.onCheckpoint?.(null);
 
   const finalCompiled = buildState.latestCompiled;
@@ -1364,6 +1584,74 @@ export async function runProgressiveScultaPolish(opts: {
     throw new Error(res.err || '1:1 visual replica refinement failed.');
   }
 
+  const prevProcess = readBoothProcessFromNode(existingNode);
+  const nextStages = prevProcess ? prevProcess.stages.map((s) => ({ ...s })) : [];
+  const polishStageIdx = nextStages.findIndex((s) => s.id === 'visual_polish');
+  const polishRecord: ProgressiveStageProgress = {
+    id: 'visual_polish',
+    shortLabel: '1:1 Replica Polish',
+    title: '1:1 Visual Replica & Clash Polish',
+    status: 'done',
+    partCount: res.compiled.manifest.parts.length,
+    clashCount: res.compiled.manifest.clashCount,
+    detail: `${res.compiled.manifest.parts.length} parts · ${res.compiled.manifest.clashCount === 0 ? '0 clash' : `${res.compiled.manifest.clashCount} overlap`}`,
+  };
+  if (polishStageIdx >= 0) nextStages[polishStageIdx] = polishRecord;
+  else nextStages.push(polishRecord);
+
+  const nextProcess: PersistedBoothProcess = prevProcess
+    ? appendBoothEditEntry(
+        prevProcess,
+        {
+          kind: 'polish',
+          summary: opts.prompt?.trim()
+            ? `Refined with note: "${opts.prompt.trim().slice(0, 120)}"`
+            : '1:1 visual replica polish against reference photo',
+          partCount: res.compiled.manifest.parts.length,
+          clashCount: res.compiled.manifest.clashCount,
+          modelUsed: res.modelUsed,
+        },
+        {
+          ...(res.compiled.previewPngBase64
+            ? { previewPngDataUrl: `data:image/png;base64,${res.compiled.previewPngBase64}` }
+            : {}),
+          stages: nextStages,
+          modelUsed: res.modelUsed ?? prevProcess.modelUsed,
+        },
+      )
+    : {
+        version: 1,
+        boothGroupId: opts.boothGroupId,
+        title: opts.title,
+        status: 'completed',
+        modelUsed: res.modelUsed,
+        ...(opts.referenceImageDataUrl ? { referenceImageDataUrl: opts.referenceImageDataUrl } : {}),
+        ...(opts.referenceImageTitle ? { referenceImageTitle: opts.referenceImageTitle } : {}),
+        ...(res.compiled.previewPngBase64
+          ? { previewPngDataUrl: `data:image/png;base64,${res.compiled.previewPngBase64}` }
+          : {}),
+        stages: nextStages,
+        stagesCompleted: 1,
+        totalStages: 1,
+        warnings: [],
+        resumeState: null,
+        editHistory: [
+          {
+            id: makeBoothEditId('polish'),
+            at: new Date().toISOString(),
+            kind: 'polish',
+            summary: opts.prompt?.trim()
+              ? `Refined with note: "${opts.prompt.trim().slice(0, 120)}"`
+              : '1:1 visual replica polish against reference photo',
+            partCount: res.compiled.manifest.parts.length,
+            clashCount: res.compiled.manifest.clashCount,
+            modelUsed: res.modelUsed,
+          },
+        ],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
   const nodeId = upsertProgressiveScultaBoothNode({
     existingNodeId: existingNode ? opts.existingNodeId : null,
     boothGroupId: opts.boothGroupId,
@@ -1373,6 +1661,7 @@ export async function runProgressiveScultaPolish(opts: {
     anchor: opts.anchor,
     referenceImageDataUrl: opts.referenceImageDataUrl,
     referenceImageTitle: opts.referenceImageTitle,
+    boothProcess: nextProcess,
     onInvalidate: opts.onInvalidate,
   });
 

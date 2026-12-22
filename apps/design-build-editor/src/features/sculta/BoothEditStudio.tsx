@@ -27,6 +27,7 @@ import {
   type EditableBoothCurve,
 } from './booth-geometry-edit';
 import { recompileScultaItemNode } from './compile-sculta-client';
+import { recordBoothEditOnNode } from './booth-builder-client';
 import { exportSelectedItem3D, type Item3DExportFormat } from './model-3d-export';
 
 type ViewAxis = 'plan' | 'front';
@@ -86,7 +87,8 @@ export function BoothEditStudio({
 }) {
   const [view, setView] = useState<ViewAxis>('plan');
   const [script, setScript] = useState<string>(sculta.sourceScript);
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<Array<{ script: string; pendingEdits: string[] }>>([]);
+  const [pendingEdits, setPendingEdits] = useState<string[]>([]);
   const [selectedPart, setSelectedPart] = useState<string | null>(null);
   const [pointMode, setPointMode] = useState(false);
   const [activeCurveIdx, setActiveCurveIdx] = useState(0);
@@ -158,8 +160,11 @@ export function BoothEditStudio({
     return [dxPx * scale, -dyPx * scale];
   };
 
-  const pushScript = (nextScript: string, note: string) => {
-    setHistory((h) => [...h.slice(-24), script]);
+  const pushScript = (nextScript: string, note: string, editSummary?: string) => {
+    setHistory((h) => [...h.slice(-24), { script, pendingEdits }]);
+    if (editSummary) {
+      setPendingEdits((prev) => [...prev, editSummary]);
+    }
     setScript(nextScript);
     setStatus(note);
     setError(null);
@@ -238,7 +243,8 @@ export function BoothEditStudio({
           sy,
           sz,
         );
-        pushScript(next, `Stretched booth (${Math.round(sx * 100)}% W · ${Math.round(sy * 100)}% D · ${Math.round(sz * 100)}% H) — click Apply`);
+        const editSummary = `Stretched booth (${Math.round(sx * 100)}% W · ${Math.round(sy * 100)}% D · ${Math.round(sz * 100)}% H)`;
+        pushScript(next, `${editSummary} — click Apply`, editSummary);
       }
       return;
     }
@@ -255,12 +261,24 @@ export function BoothEditStudio({
         const moveMm: [number, number, number] =
           view === 'plan' ? [delta.dx, delta.dy, 0] : [delta.dx, 0, delta.dy];
         const next = editBoothPartInScript(script, d.partName, { moveMm });
-        pushScript(next, `Moved ${d.partName} (${Math.round(moveMm[0])}, ${Math.round(moveMm[1])}, ${Math.round(moveMm[2])} mm) — click Apply`);
+        const editSummary = `Moved ${d.partName} (${Math.round(moveMm[0])}, ${Math.round(moveMm[1])}, ${Math.round(moveMm[2])} mm)`;
+        pushScript(next, `${editSummary} — click Apply`, editSummary);
       } else if (d.kind === 'part-resize' && (Math.abs(delta.sx - 1) > 0.01 || Math.abs(delta.sy - 1) > 0.01)) {
         const scale: [number, number, number] =
           view === 'plan' ? [delta.sx, delta.sy, 1] : [delta.sx, 1, delta.sy];
         const next = editBoothPartInScript(script, d.partName, { scale, pivotMm: [cx, cy, cz] });
-        pushScript(next, `Stretched ${d.partName} — click Apply`);
+        const editSummary = `Stretched ${d.partName} (${Math.round(scale[0] * 100)}% × ${Math.round(scale[1] * 100)}% × ${Math.round(scale[2] * 100)}%)`;
+        pushScript(next, `${editSummary} — click Apply`, editSummary);
+      }
+      return;
+    }
+
+    if (d.kind === 'curve-point' && d.curveIndex !== undefined && d.pointIndex !== undefined) {
+      const curve = curves[d.curveIndex];
+      if (curve) {
+        const pt = curve.points[d.pointIndex];
+        const ptLabel = pt ? `(${pt.map((n) => Math.round(n)).join(', ')} mm)` : '';
+        setPendingEdits((prev) => [...prev, `Adjusted point #${d.pointIndex! + 1} on ${curve.label} ${ptLabel}`.trim()]);
       }
     }
   };
@@ -275,6 +293,22 @@ export function BoothEditStudio({
         onInvalidate,
       });
       if (!res) throw new Error('Booth node is no longer available.');
+      const editsToRecord = pendingEdits.length > 0 ? [...pendingEdits] : ['Updated booth 3D geometry'];
+      recordBoothEditOnNode(
+        itemId,
+        {
+          kind: 'geometry-edit',
+          summary:
+            editsToRecord.length === 1
+              ? editsToRecord[0]!
+              : `Applied ${editsToRecord.length} geometry edits (${editsToRecord[0]})`,
+          details: editsToRecord,
+          partCount: res.manifest.parts.length,
+          clashCount: res.manifest.clashCount,
+        },
+        { previewPngBase64: res.previewPngBase64 ?? null },
+      );
+      setPendingEdits([]);
       setStatus(`Updated in 3D (${res.manifest.parts.length} parts · ${res.manifest.clashCount === 0 ? '0 clash' : `${res.manifest.clashCount} overlap`})`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Recompile failed — click Undo to revert last edit.');
@@ -378,7 +412,8 @@ export function BoothEditStudio({
             onClick={() => {
               const prev = history[history.length - 1]!;
               setHistory((h) => h.slice(0, -1));
-              setScript(prev);
+              setScript(prev.script);
+              setPendingEdits(prev.pendingEdits);
               setStatus('Undid last geometry change.');
             }}
           >
@@ -579,7 +614,7 @@ export function BoothEditStudio({
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-                      setHistory((h) => [...h.slice(-24), script]);
+                      setHistory((h) => [...h.slice(-24), { script, pendingEdits }]);
                       dragRef.current = {
                         kind: 'curve-point',
                         curveIndex: curves.indexOf(activeCurve),
@@ -620,7 +655,8 @@ export function BoothEditStudio({
               style={{ color: '#b91c1c', borderColor: 'rgba(185,28,28,0.3)', padding: '2px 6px' }}
               onClick={() => {
                 const next = editBoothPartInScript(script, selectedPartObj.name, { deletePart: true });
-                pushScript(next, `Removed ${selectedPartObj.name} — click Apply`);
+                const editSummary = `Deleted part ${selectedPartObj.name}`;
+                pushScript(next, `${editSummary} — click Apply`, editSummary);
                 setSelectedPart(null);
               }}
             >
