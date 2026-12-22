@@ -41,6 +41,8 @@ export interface PlacementPickState {
   pickedBoothPoint: PickedPlacementPoint | null;
   /** Incremented whenever a booth-anchor pick finishes so ViewerToolbar reopens AI Booth. */
   boothPickVersion: number;
+  /** Incremented whenever "+ New Model" opens fresh so AI Booth resets cleanly. */
+  boothResetVersion: number;
   /** True when the user clicked Analyze & Build without a spot and just picked one. */
   pendingBoothAutoBuild: boolean;
   /** Persisted AI Booth form draft so picking a 3D spot never clears the uploaded photo. */
@@ -53,6 +55,7 @@ export interface PlacementPickState {
   consumePendingBoothAutoBuild: () => void;
   clearBoothPoint: () => void;
   setBoothDraft: (patch: Partial<BoothDraftState>) => void;
+  resetBoothSession: () => void;
   cancelPick: () => void;
 }
 
@@ -63,6 +66,7 @@ export const usePlacementPickStore = create<PlacementPickState>((set) => ({
   rotationDeg: 0,
   pickedBoothPoint: null,
   boothPickVersion: 0,
+  boothResetVersion: 0,
   pendingBoothAutoBuild: false,
   boothDraft: { prompt: '', refImg: null, lastBuilt: null },
 
@@ -98,6 +102,17 @@ export const usePlacementPickStore = create<PlacementPickState>((set) => ({
   setBoothDraft: (patch) =>
     set((s) => ({
       boothDraft: { ...s.boothDraft, ...patch },
+    })),
+
+  resetBoothSession: () =>
+    set((s) => ({
+      active: false,
+      target: null,
+      hoverPoint: null,
+      pickedBoothPoint: null,
+      pendingBoothAutoBuild: false,
+      boothDraft: { prompt: '', refImg: null, lastBuilt: null },
+      boothResetVersion: s.boothResetVersion + 1,
     })),
 
   cancelPick: () =>

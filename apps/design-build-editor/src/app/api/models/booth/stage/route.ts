@@ -19,11 +19,13 @@ import { compileScultaServerRequest } from '../../../../../features/sculta/compi
 import {
   FREE_SCULTA_PLAN_PROMPT,
   PROGRESSIVE_STAGE_SYSTEM_PROMPT,
+  VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
   ProgressiveBuildPlanSchema,
   buildProgressiveStageList,
   detectOutOfBoundsParts,
   formatExistingPartsTable,
   normalizeProgressiveBuildPlan,
+  sanitizeScultaPipeCode,
   type ProgressiveBuildPlan,
 } from '../../../../../features/sculta/booth-progressive';
 import type { ScultaCompiledAssemblyResult } from '../../../../../features/sculta/sculta-templates';
@@ -56,7 +58,7 @@ const ExistingPartSummarySchema = z.object({
 });
 
 const StageRequestSchema = z.object({
-  stageKind: z.enum(['plan', 'build-stage', 'finalize']),
+  stageKind: z.enum(['plan', 'build-stage', 'polish', 'finalize']),
   stageId: z.string().max(48).optional(),
   stageShortLabel: z.string().max(80).optional(),
   stageTitle: z.string().max(160).optional(),
@@ -66,6 +68,7 @@ const StageRequestSchema = z.object({
   currentPreviewPngBase64: z.string().max(2_000_000).optional(),
   existingParts: z.array(ExistingPartSummarySchema).max(160).optional(),
   prevClashCount: z.number().int().min(0).optional(),
+  failedStagesSummary: z.array(z.string().max(240)).max(12).optional(),
   referenceImageDataUrl: z
     .string()
     .max(3_800_000)
@@ -79,7 +82,8 @@ const StageRequestSchema = z.object({
 });
 
 function sanitizeAppendedSnippet(rawSnippet: string, plan: ProgressiveBuildPlan, isFirst: boolean): string {
-  const lines = rawSnippet.split(/\r?\n/);
+  const normalized = sanitizeScultaPipeCode(rawSnippet);
+  const lines = normalized.split(/\r?\n/);
   if (isFirst) {
     const hasUnits = lines.some((l) => /^\s*units\s*\(/i.test(l));
     const hasW = lines.some((l) => /^\s*W\s*=/.test(l));
@@ -95,7 +99,7 @@ function sanitizeAppendedSnippet(rawSnippet: string, plan: ProgressiveBuildPlan,
     if (!hasW) header.push(`W = ${plan.overallMm.W}  # [1600..16000, step=100] mm: Overall Width`);
     if (!hasD) header.push(`D = ${plan.overallMm.D}  # [1400..14000, step=100] mm: Overall Depth`);
     if (!hasH) header.push(`H = ${plan.overallMm.H}  # [2200..6500, step=100] mm: Overall Height`);
-    return [...header, rawSnippet.trim()].filter(Boolean).join('\n') + '\n';
+    return [...header, normalized.trim()].filter(Boolean).join('\n') + '\n';
   }
 
   // Subsequent stage: strip accidentally repeated header/units/W/D/H lines so we append cleanly
@@ -265,6 +269,130 @@ export async function POST(req: NextRequest) {
           return;
         }
 
+        // ----------------------------------------------------------- STAGE: POLISH (1:1 IMAGE REPLICA DIFF)
+        if (body.stageKind === 'polish') {
+          const baseScript = (body.currentScript ?? '').trim();
+          const refImg = parseDataImageUrl(body.referenceImageDataUrl);
+          if (!baseScript) {
+            emit({ type: 'error', message: 'No Sculta script available to refine.' });
+            controller.close();
+            return;
+          }
+
+          const title = body.plan?.title || 'AI Sculpted Booth';
+          emit({ type: 'status', message: 'Comparing live 4-view render against reference photo for 1:1 fidelity…' });
+
+          const imgs: InlineImage[] = [];
+          if (refImg) imgs.push(refImg);
+          if (body.currentPreviewPngBase64) {
+            imgs.push({ mimeType: 'image/png', base64: body.currentPreviewPngBase64 });
+          }
+
+          const existingParts = body.existingParts ?? [];
+          const prevPartCount = existingParts.length;
+          const prevClashCount = body.prevClashCount ?? 0;
+
+          const polishPrompt = [
+            refImg && body.currentPreviewPngBase64
+              ? 'IMAGE 1 is the target reference photo. IMAGE 2 is the current 4-view 3D render. Refine the complete Sculta-Pipe v0.4.6 script so IMAGE 2 matches IMAGE 1 as a 1:1 architectural replica (correct organic curves, missing elements, exact material & glowing LED colors, accurate proportions, and 0 clashes).'
+              : refImg
+                ? 'IMAGE 1 is the target reference photo. Refine the complete Sculta-Pipe v0.4.6 script to match IMAGE 1 1:1 with 0 clashes.'
+                : 'Refine the complete Sculta-Pipe v0.4.6 script according to the user notes with 0 clashes.',
+            body.prompt?.trim() ? `USER REFINEMENT REQUEST: ${body.prompt.trim()}` : 'USER REFINEMENT REQUEST: Match the reference photo 1:1 — restore any missing architectural features, refine organic curves and colors, and resolve overlaps.',
+            body.failedStagesSummary?.length
+              ? `STAGES THAT FAILED EARLIER AND NEED TO BE RESTORED CLEANLY:\n${body.failedStagesSummary.map((s) => `- ${s}`).join('\n')}`
+              : '',
+            `CURRENT COMPILED PARTS (${prevPartCount} parts, ${prevClashCount} clashes):\n${formatExistingPartsTable(existingParts)}`,
+            `CURRENT FULL SCULTA SCRIPT TO REFINE (output the complete improved script starting from \`# @assembly\` / \`units("mm")\`):\n${baseScript}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          const aiRes = await callBoothAi(
+            resolvedProvider!,
+            VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
+            polishPrompt,
+            imgs,
+            {
+              thinkingBudget: 768,
+              maxOutputTokens: 6144,
+              timeoutMs: 42_000,
+              preferredModel: body.preferredModel,
+              requireScultaCode: true,
+            },
+          );
+
+          if (!aiRes.text) {
+            emit({ type: 'error', message: aiRes.error || '1:1 visual replica polish failed.' });
+            controller.close();
+            return;
+          }
+
+          let polishedScript = sanitizeScultaPipeCode(aiRes.text).trim();
+          if (!/^\s*units\s*\(/im.test(polishedScript)) {
+            polishedScript = `units("mm")\n${polishedScript}`;
+          }
+
+          emit({ type: 'status', message: 'Compiling 1:1 polished model in Sculta v0.4.6…' });
+          let compileRes = await compileStageScript(polishedScript, title, true);
+          let repairsUsed = 0;
+
+          if (!compileRes.ok) {
+            repairsUsed++;
+            emit({ type: 'status', message: 'Auto-repairing Sculta syntax on 1:1 replica…' });
+            const rep = await callBoothAi(
+              resolvedProvider!,
+              VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
+              `SCULTA COMPILER ERROR:\n${compileRes.error}\n\nFix ONLY the syntax error (no math.*, no //, no %, no :, no floor/round/int/min/max) and return the complete fixed script:\n${polishedScript}`,
+              refImg ? [refImg] : [],
+              {
+                thinkingBudget: 384,
+                maxOutputTokens: 6144,
+                timeoutMs: 32_000,
+                preferredModel: aiRes.modelUsed ?? body.preferredModel,
+                requireScultaCode: true,
+              },
+            );
+            if (rep.text) {
+              polishedScript = sanitizeScultaPipeCode(rep.text).trim();
+              if (!/^\s*units\s*\(/im.test(polishedScript)) polishedScript = `units("mm")\n${polishedScript}`;
+              compileRes = await compileStageScript(polishedScript, title, true);
+            }
+          }
+
+          if (!compileRes.ok || !compileRes.compiled) {
+            emit({ type: 'error', message: compileRes.error || 'Polished 1:1 script could not compile in Sculta.' });
+            controller.close();
+            return;
+          }
+
+          // Monotonic safety guard: never wipe out the model with a tiny degenerate script
+          if (prevPartCount >= 4 && compileRes.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.5))) {
+            emit({
+              type: 'error',
+              message: `Polish produced too few parts (${compileRes.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current model.`,
+            });
+            controller.close();
+            return;
+          }
+
+          console.info(
+            `[Progressive Sculta Polish] "${title}" -> ${compileRes.compiled.manifest.parts.length} parts, ${compileRes.compiled.manifest.clashCount} clashes (was ${prevPartCount} parts, ${prevClashCount} clashes), repairs=${repairsUsed}`,
+          );
+
+          emit({
+            type: 'compiled',
+            stageId: 'polish',
+            script: polishedScript,
+            compiled: compileRes.compiled,
+            repairsUsed,
+            warnings: [],
+            modelUsed: aiRes.modelUsed ?? body.preferredModel ?? null,
+          });
+          controller.close();
+          return;
+        }
+
         // ----------------------------------------------------------- STAGE: FINALIZE
         if (body.stageKind === 'finalize') {
           const script = (body.currentScript ?? '').trim();
@@ -365,12 +493,19 @@ export async function POST(req: NextRequest) {
         emit({ type: 'status', message: `Compiling ${shortLabel} in Sculta v0.4.6…` });
         let compileRes = await compileStageScript(fullScript, plan.title, isFinal);
 
-        // ---- Repair Pass 1: Syntax / Eval Error ----
-        if (!compileRes.ok) {
+        // ---- Repair Pass 1 (up to 2 attempts): Syntax / Eval / Organic Self-Intersection Error ----
+        for (let syntaxAttempt = 1; syntaxAttempt <= 2 && !compileRes.ok; syntaxAttempt++) {
           repairsUsed++;
-          emit({ type: 'status', message: `Auto-repairing Sculta syntax on ${shortLabel}…` });
+          emit({
+            type: 'status',
+            message:
+              syntaxAttempt === 1
+                ? `Auto-repairing Sculta syntax on ${shortLabel}…`
+                : `Retrying clean organic geometry on ${shortLabel}…`,
+          });
           const repairPrompt = [
             `SCULTA COMPILER ERROR ON STAGE "${stageTitle}":\n${compileRes.error ?? 'Evaluation failed.'}`,
+            `REMEMBER: NEVER use \`math.\`, \`//\`, \`%\`, \`:\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`**\`, or \`bezier(...) | mat(...)\`! For curved ribs/organic profiles, use closed non-crossing CCW \`extrude2d\` or \`loft() | subsurf(levels=1)\` or \`tube(bezier(...), r=...)\`!`,
             `EXISTING PARTS:\n${formatExistingPartsTable(existingParts)}`,
             `FAILING STAGE SNIPPET (fix ONLY this stage snippet — output ONLY the fixed snippet lines to append):\n${snippet}`,
           ].join('\n\n');
@@ -392,6 +527,8 @@ export async function POST(req: NextRequest) {
             fullScript = mergeScripts(baseScript, snippet, stageTitle, isFirst);
             emit({ type: 'status', message: `Recompiling ${shortLabel}…` });
             compileRes = await compileStageScript(fullScript, plan.title, isFinal);
+          } else {
+            break;
           }
         }
 

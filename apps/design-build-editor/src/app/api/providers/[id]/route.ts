@@ -33,9 +33,20 @@ function buildPatch(input: any, existing: ProviderConfig): Partial<ProviderConfi
   }
   patch.parameters = params;
   const customModels: string[] = [];
-  if (Array.isArray(input.customModels)) customModels.push(...input.customModels.map(String));
+  if (Array.isArray(input.customModels)) customModels.push(...input.customModels.map(String).filter(Boolean));
   if (input.modelId) customModels.push(String(input.modelId));
-  if (customModels.length) patch.customModels = Array.from(new Set(customModels));
+  if (customModels.length) {
+    patch.customModels = input.replaceModels
+      ? Array.from(new Set(customModels))
+      : Array.from(new Set([...(existing.customModels ?? []), ...customModels]));
+  }
+  if (
+    input.verificationStatus === 'UNTESTED' ||
+    input.verificationStatus === 'VERIFIED' ||
+    input.verificationStatus === 'TEST_FAILED'
+  ) {
+    patch.verificationStatus = input.verificationStatus;
+  }
   return patch;
 }
 

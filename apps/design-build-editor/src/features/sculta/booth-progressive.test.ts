@@ -5,8 +5,11 @@ import {
   detectOutOfBoundsParts,
   formatExistingPartsTable,
   normalizeProgressiveBuildPlan,
+  sanitizeScultaPipeCode,
 } from './booth-progressive';
+import { callBoothAi } from './booth-ai-provider';
 import { POST as postStage } from '../../app/api/models/booth/stage/route';
+import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
 async function readNdjsonEvents(res: Response): Promise<Array<Record<string, unknown>>> {
   const txt = await res.text();
@@ -316,5 +319,93 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     const wallPart = wallCompiledEv!.compiled.manifest.parts.find((p) => p.name === 'w1_back');
     expect(wallPart?.bboxMinMm[1]).toBeGreaterThan(1500);
     expect(wallPart?.bboxMaxMm[1]).toBeLessThan(2000);
+  });
+
+  it('sanitizes organic Pythonisms (math.cos/sin/pi, // comments, import math) and compiles live in Sculta v0.4.6', async () => {
+    const rawLlmOrganic = [
+      'import math',
+      '// Organic Mind Spirit style plinth + sweeping curve rib',
+      'units("mm")',
+      '_pts = [(2200*math.cos(2*math.pi*i/24), 1600*math.sin(2*math.pi*i/24)) for i in range(24)] // ellipse',
+      'floor_slab = extrude2d(_pts, 0, 110) | bevel("top_rim", 20, segs=2) | group("booth//main") | mat("PLASTER", color=(0.88,0.85,0.80))',
+      'lgt_sign = text3d("BOOTH // 1015!", height=180, depth=24) | align(z, min, 2600) | mat("LED", color=(0.2,0.5,1.0), emissive=(0.1,0.4,1.0))',
+    ].join('\n');
+
+    const cleaned = sanitizeScultaPipeCode(rawLlmOrganic);
+    expect(cleaned).not.toContain('import math');
+    expect(cleaned).not.toContain('math.cos');
+    expect(cleaned).not.toContain('math.sin');
+    expect(cleaned).not.toContain('math.pi');
+    expect(cleaned).toContain('# Organic Mind Spirit');
+    expect(cleaned).toContain('# ellipse');
+    // Regular string literal containing // remains untouched, while text3d strips unsupported glyphs!
+    expect(cleaned).toContain('group("booth//main")');
+    expect(cleaned).toContain('text3d("BOOTH 1015"');
+
+    const liveOk = await isLiveScultaWorkerReachable();
+    if (!liveOk) return;
+
+    const resp = await originalFetch('http://127.0.0.1:8788/v1/compile-assembly', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: cleaned, unit: 'mm', includePng: false, includeStep: false }),
+    });
+    const compiled = (await resp.json()) as { ok: boolean; parts?: Array<{ name: string }>; error?: string };
+    expect(compiled.ok, compiled.error).toBe(true);
+    expect(compiled.parts?.map((p) => p.name)).toContain('floor_slab');
+  });
+
+  it('honors user-selected model (e.g. helium) first, retries transient 503, and never calls dead gemini-2.0-flash', async () => {
+    const calledUrls: string[] = [];
+    let attempt = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(url);
+      attempt++;
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: { code: 503, message: 'High demand' } }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: 'floor_slab = box(4000, 3000, 100)' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const res = await callBoothAi(
+      {
+        providerType: 'gemini',
+        apiKey: 'AIzaTestHeliumKey12345',
+        modelId: 'gemini-3.5-helium',
+        modelCandidates: ['gemini-2.0-flash', 'gemini-2.5-flash'],
+      },
+      'sys',
+      'user',
+      [],
+      { requireScultaCode: true },
+    );
+
+    expect(res.modelUsed).toBe('gemini-3.5-helium');
+    expect(res.text).toContain('box(4000, 3000, 100)');
+    expect(calledUrls.length).toBe(2);
+    expect(calledUrls[0]).toContain('gemini-3.5-helium');
+    expect(calledUrls[1]).toContain('gemini-3.5-helium');
+    expect(calledUrls.some((u) => u.includes('gemini-2.0-flash'))).toBe(false);
+  });
+
+  it('resets booth draft & clears 3D placement pin cleanly on resetBoothSession', () => {
+    const store = usePlacementPickStore.getState();
+    store.confirmBoothPoint({ xM: 10, yM: 0, zM: 12, label: 'Pinned point (10.00 m, 12.00 m)' });
+    store.setBoothDraft({
+      prompt: 'old prompt',
+      refImg: { dataUrl: 'data:image/jpeg;base64,abc', title: 'old.jpg' },
+      lastBuilt: { boothGroupId: 'b1', spec: null, modelUsed: 'gemini-2.5-flash', summary: 'old' },
+    });
+    const beforeReset = usePlacementPickStore.getState().boothResetVersion;
+
+    usePlacementPickStore.getState().resetBoothSession();
+    const after = usePlacementPickStore.getState();
+    expect(after.pickedBoothPoint).toBeNull();
+    expect(after.boothDraft).toEqual({ prompt: '', refImg: null, lastBuilt: null });
+    expect(after.boothResetVersion).toBe(beforeReset + 1);
   });
 });

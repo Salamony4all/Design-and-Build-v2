@@ -9,7 +9,7 @@ const SERVER_SENTINEL = '__SERVER_RESOLVED_FROM_ENV__';
 const DEFAULT_GEMINI_BASE = 'https://generativelanguage.googleapis.com';
 
 export const VALID_SCULTA_CALL_RE =
-  /\b(box|cyl|pipe|cone|sphere|torus|extrude2d|loft|sheet|revolve|tube|arc_tube|sweep|text3d|inst)\s*\(/;
+  /\b(box|cyl|cylinder|pipe|hollow_cyl|cone|frustum|sphere|torus|extrude2d|loft|sheet|revolve|tube|arc_tube|sweep|bezier|nurbs|bspline|text3d|text|inst|instance)\s*\(/;
 
 export interface ResolvedBoothAiProvider {
   providerType: 'gemini' | 'openai-compatible';
@@ -249,35 +249,41 @@ export async function callBoothAi(
   }
 
   const geminiBase = resolved.baseUrl || DEFAULT_GEMINI_BASE;
+  const isRealModel = (m?: string | null): m is string =>
+    Boolean(m && !/^auto(matic)?$/i.test(m.trim()) && !/^gemini-2\.0-flash(?:-|$)/i.test(m.trim()));
+
+  // Honor the user's selected AI Studio model FIRST, then candidate fallbacks (never retired gemini-2.0-flash)
   const rawCandidates = [
-    ...(opts.preferredModel ? [opts.preferredModel] : []),
+    ...(isRealModel(opts.preferredModel) ? [opts.preferredModel.trim()] : []),
+    ...(isRealModel(resolved.modelId) ? [resolved.modelId.trim()] : []),
+    ...(resolved.modelCandidates ?? []).filter(isRealModel).map((m) => m.trim()),
     'gemini-2.5-flash',
-    ...(resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? [resolved.modelId] : []),
-    ...(resolved.modelCandidates ?? []).filter((m) => m && !/^auto(matic)?$/i.test(m)),
-    'gemini-2.0-flash',
+    'gemini-2.5-pro',
+    'gemini-3.8-flash',
   ];
   const candidates = rawCandidates.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastErr = '';
   for (const model of candidates) {
     try {
-      let resp = await callGeminiOnce(resolved.apiKey, geminiBase, model, systemPrompt, userPrompt, images, {
-        jsonMode: opts.jsonMode,
-        withThinking: (opts.thinkingBudget ?? 0) > 0,
-        thinkingBudget: opts.thinkingBudget ?? 512,
-        maxOutputTokens,
-        temperature: opts.temperature,
-        timeoutMs,
-      });
-      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType/i.test(resp.errorText ?? '')) {
-        resp = await callGeminiOnce(resolved.apiKey, geminiBase, model, systemPrompt, userPrompt, images, {
+      const invoke = async (withThinking: boolean) =>
+        callGeminiOnce(resolved.apiKey, geminiBase, model, systemPrompt, userPrompt, images, {
           jsonMode: opts.jsonMode,
-          withThinking: false,
-          thinkingBudget: 0,
+          withThinking,
+          thinkingBudget: withThinking ? (opts.thinkingBudget ?? 512) : 0,
           maxOutputTokens,
           temperature: opts.temperature,
           timeoutMs,
         });
+
+      let resp = await invoke((opts.thinkingBudget ?? 0) > 0);
+      // Retry once after short backoff on transient 503 UNAVAILABLE / 429 overload spikes
+      if (!resp.ok && (resp.status === 503 || resp.status === 429)) {
+        await new Promise((r) => setTimeout(r, 900));
+        resp = await invoke((opts.thinkingBudget ?? 0) > 0);
+      }
+      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType/i.test(resp.errorText ?? '')) {
+        resp = await invoke(false);
       }
       if (resp.ok && resp.text) {
         const cleaned = opts.jsonMode ? resp.text : stripCodeFences(resp.text);

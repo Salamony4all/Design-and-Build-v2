@@ -833,6 +833,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
     hasFinalStepSvg: false,
     stagesCompleted: 0,
   };
+  const failedStagesSummary: string[] = [];
   const warnings: string[] = [];
 
   for (let i = 0; i < stages.length; i++) {
@@ -951,12 +952,119 @@ export async function runProgressiveScultaBoothBuild(opts: {
       const msg = stageRes.err || `Skipped ${st.shortLabel}`;
       progress[i] = { ...progress[i]!, status: 'failed', detail: msg.slice(0, 90) };
       warnings.push(`${st.shortLabel}: ${msg}`);
+      failedStagesSummary.push(`${st.title}: ${st.instruction.slice(0, 140)}`);
       opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
     }
   }
 
   if (!buildState.latestCompiled || !buildState.liveNodeId || !buildState.currentScript) {
     throw new Error(warnings[0] || 'Progressive build could not compile any stage in Sculta.');
+  }
+
+  // Automatic final 1:1 Visual Replica Polish pass whenever a reference photo is present
+  // and either an earlier stage failed OR overlaps remain.
+  if (
+    opts.referenceImageDataUrl &&
+    (failedStagesSummary.length > 0 || buildState.latestCompiled.manifest.clashCount > 0)
+  ) {
+    const polishStepIdx = progress.length;
+    progress.push({
+      id: 'visual_polish',
+      shortLabel: '1:1 Replica Polish',
+      title: '1:1 Visual Replica & Clash Polish',
+      status: 'running',
+      detail: 'Comparing 4-view render against photo…',
+    });
+    opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
+
+    const polishRes: { compiled: ScultaCompiledAssemblyResult | null; script: string; err: string | null } = {
+      compiled: null,
+      script: '',
+      err: null,
+    };
+    try {
+      await callBoothStageStream(
+        {
+          stageKind: 'polish',
+          plan: resolvedPlan,
+          currentScript: buildState.currentScript,
+          currentPreviewPngBase64: buildState.latestCompiled.previewPngBase64 ?? undefined,
+          existingParts: buildState.latestCompiled.manifest.parts.map((p) => ({
+            name: p.name,
+            bboxMinMm: p.bboxMinMm,
+            bboxMaxMm: p.bboxMaxMm,
+          })),
+          prevClashCount: buildState.latestCompiled.manifest.clashCount,
+          failedStagesSummary,
+          referenceImageDataUrl: opts.referenceImageDataUrl,
+          prompt: opts.prompt,
+          preferredModel: modelUsed,
+        },
+        (ev) => {
+          if (ev.type === 'status') {
+            progress[polishStepIdx] = { ...progress[polishStepIdx]!, status: 'running', detail: ev.message };
+            opts.onStatus?.(ev.message);
+            opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+          } else if (ev.type === 'compiled') {
+            polishRes.compiled = ev.compiled;
+            polishRes.script = ev.script;
+            if (ev.modelUsed) modelUsed = ev.modelUsed;
+          } else if (ev.type === 'error') {
+            polishRes.err = ev.message;
+          }
+        },
+        opts.signal,
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      polishRes.err = err instanceof Error ? err.message : 'Polish skipped.';
+    }
+
+    if (polishRes.compiled && polishRes.script) {
+      const sc = polishRes.compiled;
+      buildState.currentScript = polishRes.script;
+      buildState.latestCompiled = sc;
+      if (sc.stepBase64) buildState.hasFinalStepSvg = true;
+      buildState.liveNodeId = upsertProgressiveScultaBoothNode({
+        existingNodeId: buildState.liveNodeId,
+        boothGroupId,
+        title: resolvedPlan.title,
+        compiled: sc,
+        modelUsed,
+        anchor: opts.anchor,
+        referenceImageDataUrl: opts.referenceImageDataUrl,
+        referenceImageTitle: opts.referenceImageTitle,
+        onInvalidate: opts.onInvalidate,
+      });
+      opts.onStageNodeReady?.({
+        nodeId: buildState.liveNodeId,
+        boothGroupId,
+        title: resolvedPlan.title,
+        modelUsed,
+        overallMm: sc.manifest.overallMm,
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        sourceScript: buildState.currentScript,
+        previewPngBase64: sc.previewPngBase64 ?? undefined,
+        stagesCompleted: buildState.stagesCompleted,
+        totalStages: buildableIndices.length,
+      });
+      progress[polishStepIdx] = {
+        ...progress[polishStepIdx]!,
+        status: 'done',
+        partCount: sc.manifest.parts.length,
+        clashCount: sc.manifest.clashCount,
+        detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
+      };
+      opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
+    } else {
+      progress[polishStepIdx] = {
+        ...progress[polishStepIdx]!,
+        status: 'skipped',
+        detail: 'Kept best staged build',
+      };
+      opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
+    }
   }
 
   // Ensure final STEP AP214 & 3-view SVG blueprint exist if last buildable stage failed
@@ -1008,6 +1116,116 @@ export async function runProgressiveScultaBoothBuild(opts: {
     stagesCompleted: buildState.stagesCompleted,
     totalStages: buildableIndices.length,
     warnings,
+  };
+}
+
+/**
+ * Runs a dedicated 1:1 Image-Only Visual Replica Refinement on an already-built
+ * Sculta booth, streaming live status and hot-swapping the existing 3D ItemNode in place!
+ */
+export async function runProgressiveScultaPolish(opts: {
+  existingNodeId: string;
+  boothGroupId: string;
+  title: string;
+  currentScript: string;
+  currentPreviewPngBase64?: string | null;
+  referenceImageDataUrl?: string;
+  referenceImageTitle?: string;
+  prompt?: string;
+  anchor: SceneAnchorContext;
+  preferredModel?: string | null;
+  signal?: AbortSignal;
+  onStatus?: (message: string) => void;
+  onInvalidate?: () => void;
+}): Promise<InstallFreeScultaBoothResult & { modelUsed: string | null }> {
+  opts.signal?.throwIfAborted();
+  const store = getSceneStore();
+  const existingNode = store.nodes[opts.existingNodeId];
+  const prevMeta = (existingNode?.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined)?.scultaAssembly;
+  const existingParts = (prevMeta?.manifest?.parts ?? []).map((p) => ({
+    name: p.name,
+    bboxMinMm: p.bboxMinMm,
+    bboxMaxMm: p.bboxMaxMm,
+  }));
+  const prevClashCount = prevMeta?.manifest?.clashCount ?? 0;
+
+  const res: {
+    compiled: ScultaCompiledAssemblyResult | null;
+    script: string;
+    modelUsed: string | null;
+    err: string | null;
+  } = {
+    compiled: null,
+    script: '',
+    modelUsed: opts.preferredModel ?? null,
+    err: null,
+  };
+
+  await callBoothStageStream(
+    {
+      stageKind: 'polish',
+      plan: {
+        title: opts.title,
+        overallMm: {
+          W: prevMeta?.manifest?.overallMm?.[0] ?? 5600,
+          D: prevMeta?.manifest?.overallMm?.[1] ?? 4400,
+          H: prevMeta?.manifest?.overallMm?.[2] ?? 3200,
+        },
+        floor: { mode: 'flat-carpet', heightMm: 20, description: 'Floor base' },
+        walls: [],
+        overhead: { mode: 'none', title: 'Top', description: '' },
+        wallDetails: [],
+        items: [],
+      },
+      currentScript: opts.currentScript,
+      currentPreviewPngBase64: opts.currentPreviewPngBase64 ?? undefined,
+      existingParts,
+      prevClashCount,
+      referenceImageDataUrl: opts.referenceImageDataUrl,
+      prompt: opts.prompt,
+      preferredModel: opts.preferredModel,
+    },
+    (ev) => {
+      if (ev.type === 'status') opts.onStatus?.(ev.message);
+      else if (ev.type === 'compiled') {
+        res.compiled = ev.compiled;
+        res.script = ev.script;
+        if (ev.modelUsed) res.modelUsed = ev.modelUsed;
+      } else if (ev.type === 'error') {
+        res.err = ev.message;
+      }
+    },
+    opts.signal,
+  );
+
+  if (!res.compiled || !res.script) {
+    throw new Error(res.err || '1:1 visual replica refinement failed.');
+  }
+
+  const nodeId = upsertProgressiveScultaBoothNode({
+    existingNodeId: existingNode ? opts.existingNodeId : null,
+    boothGroupId: opts.boothGroupId,
+    title: opts.title,
+    compiled: res.compiled,
+    modelUsed: res.modelUsed,
+    anchor: opts.anchor,
+    referenceImageDataUrl: opts.referenceImageDataUrl,
+    referenceImageTitle: opts.referenceImageTitle,
+    onInvalidate: opts.onInvalidate,
+  });
+
+  return {
+    boothGroupId: opts.boothGroupId,
+    nodeId,
+    title: opts.title,
+    anchorMode: opts.anchor.mode,
+    overallMm: res.compiled.manifest.overallMm,
+    partCount: res.compiled.manifest.parts.length,
+    clashCount: res.compiled.manifest.clashCount,
+    sourceScript: res.script,
+    previewPngBase64: res.compiled.previewPngBase64 ?? undefined,
+    modelUsed: res.modelUsed,
+    warnings: [],
   };
 }
 

@@ -155,6 +155,7 @@ interface DraftInput {
   apiKey?: string;
   enabled?: boolean;
   customModels?: unknown[];
+  replaceModels?: boolean;
   modelId?: string;
   verificationStatus?: string;
 }
@@ -207,8 +208,14 @@ export function patchProvider(existing: StoredProvider, input: DraftInput): Stor
     if (input.baseUrl === '') delete next.baseUrl;
     else next.baseUrl = String(input.baseUrl);
   }
-  const models = mergedModels(input);
-  if (models) next.customModels = models;
+  if (input.replaceModels && Array.isArray(input.customModels)) {
+    const fresh = input.customModels.map(String).filter(Boolean);
+    if (input.modelId && !fresh.includes(String(input.modelId))) fresh.unshift(String(input.modelId));
+    next.customModels = Array.from(new Set(fresh));
+  } else {
+    const models = mergedModels(input, existing.customModels);
+    if (models) next.customModels = models;
+  }
   if (input.verificationStatus === 'UNTESTED' || input.verificationStatus === 'VERIFIED' || input.verificationStatus === 'TEST_FAILED') {
     next.verificationStatus = input.verificationStatus;
   }

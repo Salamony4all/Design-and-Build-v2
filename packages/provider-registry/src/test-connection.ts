@@ -15,24 +15,41 @@ export interface TestConnectionResult {
   models?: string[];
 }
 
+function rankDiscoveredGeminiModel(name: string): number {
+  const lower = name.toLowerCase();
+  const verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
+  const ver = verMatch ? Number(verMatch[1]) : 0;
+  const heliumBonus = /helium|hydrogen|neon|carbon/i.test(lower) ? 10 : 0;
+  const tierBonus = /\bpro\b/i.test(lower) ? 3 : /\bflash\b/i.test(lower) ? 2 : 1;
+  const retiredPenalty = /^gemini-(?:1\.|2\.0-flash)/i.test(lower) ? -50 : 0;
+  return ver * 10 + heliumBonus + tierBonus + retiredPenalty;
+}
+
 export async function testGeminiConnection(apiKey: string): Promise<TestConnectionResult> {
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const pager = await ai.models.list();
+    const pager = await ai.models.list({ config: { pageSize: 100 } });
     const all: any[] = [];
     for await (const m of pager) all.push(m);
-    const list = all
-      .map((m: any) => String(m.name ?? '').replace(/^models\//, ''))
-      .filter((name: string) => name.length > 0)
-      // Keep generation-capable models. The SDK exposes this under
-      // `supportedActions` (not `supportedGenerationMethods`, which is the raw
-      // REST field). Fall back to a name heuristic when the field is absent.
-      .filter((name: string, _i: number, _arr: string[]) => {
-        const m: any = all.find((x: any) => String(x.name ?? '').replace(/^models\//, '') === name);
+    const byName = new Map<string, any>();
+    for (const m of all) {
+      const name = String(m?.name ?? '').replace(/^models\//, '').trim();
+      if (name) byName.set(name, m);
+    }
+    const list = Array.from(byName.entries())
+      .filter(([name, m]) => {
+        // Keep all generateContent-capable models (including new families like helium, gemini-3/4, pro, preview)
         const actions: string[] = m?.supportedActions ?? m?.supportedGenerationMethods ?? [];
-        if (actions.length) return actions.includes('generateContent');
-        return /gemini/i.test(name);
-      });
+        if (actions.length) {
+          if (!actions.includes('generateContent')) return false;
+        } else if (!/(gemini|helium|hydrogen|neon|carbon|learnlm|gemma)/i.test(name)) {
+          return false;
+        }
+        // Exclude pure non-text utility models (embeddings, audio/TTS/veo/imagen/aqa)
+        return !/(embedding|aqa|tts|native-audio|transcribe|veo-|imagen-|robotics)/i.test(name);
+      })
+      .map(([name]) => name)
+      .sort((a, b) => rankDiscoveredGeminiModel(b) - rankDiscoveredGeminiModel(a) || a.localeCompare(b));
     return { ok: true, models: list };
   } catch (e: any) {
     return { ok: false, error: String(e?.message ?? e).slice(0, 300) };

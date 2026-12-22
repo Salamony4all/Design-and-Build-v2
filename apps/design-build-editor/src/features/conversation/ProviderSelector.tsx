@@ -377,7 +377,7 @@ export function ProviderForm({
       const res = await testKey(draft);
       setTestResult(res);
       if (res.ok && res.models?.length) {
-        const models = Array.from(new Set([...(draft.customModels ?? []), ...res.models]));
+        const models = Array.from(new Set(res.models));
         set({ customModels: models, modelId: pickModel(modelAutomatic ? '' : draft.modelId, models, draft.providerType) });
       } else {
         setErr(res.ok ? 'The provider returned no models. Type a model name instead.' : friendlyTestError(res.error));
@@ -468,14 +468,23 @@ export function ProviderForm({
             <input type="text" value={draft.displayName} onChange={(e) => set({ displayName: e.target.value })} placeholder={preset?.name ?? 'My provider'} />
           </label>
           <label>
-            <span>Model for reading plans</span>
+            <span>Model for plans &amp; 3D AI Booth</span>
             {models.length > 0 ? (
-              <select value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }}>
-                {!models.includes(draft.modelId) && draft.modelId && <option value={draft.modelId}>{draft.modelId}</option>}
-                {models.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <select value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }}>
+                  {!models.includes(draft.modelId) && draft.modelId && <option value={draft.modelId}>{draft.modelId}</option>}
+                  {models.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+                <input
+                  type="text"
+                  value={draft.modelId}
+                  onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }}
+                  placeholder="Or type any model ID (e.g. gemini-3.5-helium)"
+                  style={{ fontSize: 11.5 }}
+                />
+              </div>
             ) : (
-              <input type="text" value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }} placeholder="e.g. gemini-3.8-flash" />
+              <input type="text" value={draft.modelId} onChange={(e) => { set({ modelId: e.target.value }); setModelAutomatic(false); }} placeholder="e.g. gemini-2.5-flash or gemini-3.5-helium" />
             )}
           </label>
           <div className="db-ais-more__row">
@@ -565,8 +574,11 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
   const [editInitial, setEditInitial] = useState<ProviderDraft | undefined>(undefined);
   const [err, setErr] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [testStatusMap, setTestStatusMap] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [modelQueryBySlot, setModelQueryBySlot] = useState<Record<string, string>>({});
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const autoSyncedIdsRef = React.useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
     try {
@@ -660,22 +672,120 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const syncLiveModelsForProvider = useCallback(
+    async (p: ProviderSummaryView, silent = false): Promise<TestResult | null> => {
+      if (!p.hasApiKey) return null;
+      if (!silent) setRefreshingId(p.id);
+      try {
+        const res = await api<TestResult>('/api/providers/test', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ providerType: p.providerType, baseUrl: p.baseUrl, providerId: p.id }),
+        });
+        if (res.ok && res.models && res.models.length > 0) {
+          const activeModelForProvider =
+            active.activeExtractionModel?.providerId === p.id
+              ? active.activeExtractionModel.modelId
+              : active.activeChatModel?.providerId === p.id
+                ? active.activeChatModel.modelId
+                : undefined;
+          await api(`/api/providers/${p.id}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              displayName: p.label,
+              providerType: p.providerType,
+              baseUrl: p.baseUrl ?? '',
+              customModels: res.models,
+              replaceModels: true,
+              ...(activeModelForProvider ? { modelId: activeModelForProvider } : {}),
+              verificationStatus: 'VERIFIED',
+            }),
+          });
+          setTestStatusMap((prev) => ({
+            ...prev,
+            [p.id]: { ok: true, message: `Live · ${res.models!.length} models synced` },
+          }));
+          await refresh();
+        } else if (!silent) {
+          setTestStatusMap((prev) => ({
+            ...prev,
+            [p.id]: {
+              ok: res.ok,
+              message: res.ok ? `Working · ${res.models?.length ?? 0} models` : friendlyTestError(res.error),
+            },
+          }));
+        }
+        return res;
+      } catch (e) {
+        if (!silent) {
+          setTestStatusMap((prev) => ({
+            ...prev,
+            [p.id]: { ok: false, message: e instanceof Error ? e.message : String(e) },
+          }));
+        }
+        return null;
+      } finally {
+        if (!silent) setRefreshingId(null);
+      }
+    },
+    [active.activeChatModel, active.activeExtractionModel, refresh],
+  );
+
+  // Dynamically fetch live models once per open dialog when switching to Models tab or when models list is stale/empty
+  useEffect(() => {
+    if (!loaded || editing || providers.length === 0) return;
+    const targets = providers.filter(
+      (p) => p.enabled && p.hasApiKey && !autoSyncedIdsRef.current.has(p.id),
+    );
+    if (targets.length === 0) return;
+    if (activeTab === 'roles' || targets.some((p) => (p.customModels?.length ?? 0) === 0)) {
+      for (const p of targets) {
+        autoSyncedIdsRef.current.add(p.id);
+        void syncLiveModelsForProvider(p, true);
+      }
+    }
+  }, [loaded, editing, activeTab, providers, syncLiveModelsForProvider]);
+
   const testProviderQuick = async (p: ProviderSummaryView) => {
     setTestingId(p.id);
     try {
-      const res = await api<TestResult>('/api/providers/test', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ providerType: p.providerType, baseUrl: p.baseUrl, providerId: p.id }),
-      });
-      setTestStatusMap((prev) => ({
-        ...prev,
-        [p.id]: { ok: res.ok, message: res.ok ? `Working · ${res.models?.length ?? 0} models` : friendlyTestError(res.error) },
-      }));
-    } catch (e) {
-      setTestStatusMap((prev) => ({ ...prev, [p.id]: { ok: false, message: e instanceof Error ? e.message : String(e) } }));
+      const res = await syncLiveModelsForProvider(p, false);
+      if (res && !res.ok) {
+        setTestStatusMap((prev) => ({
+          ...prev,
+          [p.id]: { ok: false, message: friendlyTestError(res.error) },
+        }));
+      }
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const applyCustomModelForSlot = async (
+    slot: ProviderKind,
+    provider: ProviderSummaryView,
+    rawModelId: string,
+  ) => {
+    const modelId = rawModelId.trim().replace(/^models\//i, '');
+    if (!modelId) return;
+    try {
+      const nextModels = Array.from(new Set([modelId, ...(provider.customModels ?? [])]));
+      await api(`/api/providers/${provider.id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          displayName: provider.label,
+          providerType: provider.providerType,
+          baseUrl: provider.baseUrl ?? '',
+          customModels: nextModels,
+          modelId,
+        }),
+      });
+      await selectSlot(slot, provider.id, modelId, false);
+      setModelQueryBySlot((prev) => ({ ...prev, [slot]: '' }));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -703,14 +813,34 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
   ) => {
     const selectedProvider = providers.find((p) => p.id === currentSelection?.providerId);
     const availableModels = selectedProvider?.customModels ?? [];
+    const query = (modelQueryBySlot[slot] ?? '').trim();
+    const filteredModels = query
+      ? availableModels.filter((m) => m.toLowerCase().includes(query.toLowerCase()))
+      : availableModels;
+    const exactMatch = query && availableModels.some((m) => m.toLowerCase() === query.toLowerCase());
+    const isSyncing = selectedProvider ? refreshingId === selectedProvider.id : false;
+    const syncNote = selectedProvider ? testStatusMap[selectedProvider.id]?.message : undefined;
     return (
       <div className="db-ais-role" key={slot}>
         <div className="db-ais-role__head">
           <span className="db-ais-role__icon" aria-hidden>{icon}</span>
-          <div>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <h4>{title}</h4>
             <p>{description}</p>
           </div>
+          {showModel && selectedProvider && (
+            <button
+              type="button"
+              className="db-btn-quiet"
+              disabled={isSyncing}
+              onClick={() => void syncLiveModelsForProvider(selectedProvider, false)}
+              title="Fetch the latest live models from this provider (including new releases like helium)"
+              style={{ flexShrink: 0 }}
+            >
+              <RefreshCw size={13} className={isSyncing ? 'db-spin' : ''} />
+              {isSyncing ? 'Syncing…' : `Refresh (${availableModels.length})`}
+            </button>
+          )}
         </div>
         <div className="db-ais-role__fields">
           <label>
@@ -730,7 +860,7 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
                   return;
                 }
                 const task = slot === 'chat' ? 'chat' : 'plan-extraction';
-                const modelId = rankAutomaticModels(p.customModels, p.providerType, task)[0];
+                const modelId = rankAutomaticModels(p.customModels, p.providerType, task)[0] ?? p.customModels?.[0];
                 if (modelId) selectSlot(slot, p.id, modelId, true);
               }}
             >
@@ -740,19 +870,68 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
           </label>
           {showModel && (
             <label>
-              <span>Model</span>
+              <span>Model {syncNote ? `· ${syncNote}` : ''}</span>
               <select
                 aria-label={`${title} model`}
                 value={currentSelection?.modelId ?? ''}
-                disabled={!currentSelection?.providerId || availableModels.length === 0}
+                disabled={!currentSelection?.providerId || (filteredModels.length === 0 && !currentSelection?.modelId)}
                 onChange={(e) => { if (currentSelection) selectSlot(slot, currentSelection.providerId, e.target.value); }}
               >
-                {availableModels.length === 0 && <option value={currentSelection?.modelId ?? ''}>{currentSelection?.modelId || 'No models found yet'}</option>}
-                {availableModels.map((m) => <option key={m} value={m}>{m}</option>)}
+                {currentSelection?.modelId && !filteredModels.includes(currentSelection.modelId) && (
+                  <option value={currentSelection.modelId}>{currentSelection.modelId}</option>
+                )}
+                {filteredModels.length === 0 && !currentSelection?.modelId && (
+                  <option value="">{query ? 'No matching model — click Use below' : 'No models found yet'}</option>
+                )}
+                {filteredModels.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
             </label>
           )}
         </div>
+        {showModel && selectedProvider && (
+          <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+            <input
+              type="text"
+              aria-label={`Search or enter custom ${title} model ID`}
+              value={modelQueryBySlot[slot] ?? ''}
+              onChange={(e) => setModelQueryBySlot((prev) => ({ ...prev, [slot]: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && query) {
+                  e.preventDefault();
+                  void applyCustomModelForSlot(slot, selectedProvider, query);
+                }
+              }}
+              placeholder="Search models (e.g. helium, pro, flash) or enter any custom model ID…"
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '6px 9px',
+                borderRadius: 7,
+                border: '1px solid rgba(148,163,184,0.45)',
+                background: 'rgba(255,255,255,0.8)',
+                color: '#0f172a',
+              }}
+            />
+            {query && !exactMatch && (
+              <button
+                type="button"
+                className="db-btn-quiet"
+                onClick={() => void applyCustomModelForSlot(slot, selectedProvider, query)}
+              >
+                Use &ldquo;{query}&rdquo;
+              </button>
+            )}
+            {query && exactMatch && (
+              <button
+                type="button"
+                className="db-btn-quiet"
+                onClick={() => void applyCustomModelForSlot(slot, selectedProvider, filteredModels[0] ?? query)}
+              >
+                Select
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -895,8 +1074,8 @@ export function ProviderSettingsPanel({ onClose }: { onClose: () => void }) {
               <div className="db-ais__body db-ais-roles">
                 {renderRoleCard(
                   'extraction',
-                  'Reading plans with AI',
-                  'Used when you choose AI on the start screen.',
+                  'Plans & 3D AI Booth',
+                  'Drives plan reading and progressive 3D booth sculpting. Refresh anytime to fetch new models (e.g. helium, pro, flash).',
                   <Layers size={18} />,
                   active.activeExtractionModel,
                   providers,

@@ -315,7 +315,14 @@ export function ViewerToolbar({
               type="button"
               className={`db-toolbar__text ${addOpen ? 'on' : ''}`}
               title="Add 3D Workspace Models (Meeting Rooms, Workstations, Cubicles, Pods) or fabricate a custom model with Sculta"
-              onClick={() => setAddOpen((v) => !v)}
+              onClick={() => {
+                setAddOpen((wasOpen) => {
+                  if (!wasOpen) {
+                    usePlacementPickStore.getState().resetBoothSession();
+                  }
+                  return !wasOpen;
+                });
+              }}
             >
               <Plus size={15} />
               <span>New Model</span>
