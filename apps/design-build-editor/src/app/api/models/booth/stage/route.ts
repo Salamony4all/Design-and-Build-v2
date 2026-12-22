@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
             FREE_SCULTA_PLAN_PROMPT,
             userPrompt,
             refImg ? [refImg] : [],
-            { jsonMode: true, thinkingBudget: 512, maxOutputTokens: 2048, timeoutMs: 90_000 },
+            { jsonMode: true, thinkingBudget: 512, maxOutputTokens: 4096, timeoutMs: 90_000 },
           );
           if (!aiRes.text) {
             emit({ type: 'error', message: aiRes.error || 'AI could not produce an architectural build plan.' });
@@ -237,6 +237,10 @@ export async function POST(req: NextRequest) {
 
           const obj = extractJsonObject(aiRes.text);
           if (!obj) {
+            console.warn(
+              `[Progressive Sculta Plan] Invalid JSON from ${aiRes.modelUsed}:`,
+              aiRes.text.slice(0, 400),
+            );
             emit({ type: 'error', message: 'AI returned invalid build plan JSON. Please retry.' });
             controller.close();
             return;
@@ -315,7 +319,7 @@ export async function POST(req: NextRequest) {
             imgs,
             {
               thinkingBudget: 768,
-              maxOutputTokens: 6144,
+              maxOutputTokens: 8192,
               timeoutMs: 105_000,
               preferredModel: body.preferredModel,
               requireScultaCode: true,
@@ -473,7 +477,7 @@ export async function POST(req: NextRequest) {
           images,
           {
             thinkingBudget: 640,
-            maxOutputTokens: 4096,
+            maxOutputTokens: 8192,
             timeoutMs: 90_000,
             preferredModel: body.preferredModel,
             requireScultaCode: true,

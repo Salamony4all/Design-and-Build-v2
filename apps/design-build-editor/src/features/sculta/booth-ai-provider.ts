@@ -50,17 +50,64 @@ export function stripCodeFences(raw: string): string {
   return body.replace(/^```[a-z0-9_-]*\s*/i, '').replace(/```\s*$/i, '').trim();
 }
 
+function stripJsonCommentsAndTrailingCommas(jsonText: string): string {
+  // Walk string-safely to strip // line comments and /* block comments */ outside string literals
+  let out = '';
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < jsonText.length; i++) {
+    const ch = jsonText[i]!;
+    const next = jsonText[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < jsonText.length && jsonText[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < jsonText.length && !(jsonText[i] === '*' && jsonText[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  // Remove trailing commas before } or ]
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
   const cleaned = stripCodeFences(raw);
   const s = cleaned.indexOf('{');
   const e = cleaned.lastIndexOf('}');
   if (s < 0 || e <= s) return null;
-  try {
-    const parsed = JSON.parse(cleaned.slice(s, e + 1));
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
+  const slice = cleaned.slice(s, e + 1);
+  for (const candidate of [slice, stripJsonCommentsAndTrailingCommas(slice)]) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // try next cleanup pass
+    }
   }
+  return null;
 }
 
 /**
@@ -292,6 +339,11 @@ export async function callBoothAi(
       }
       if (resp.ok && resp.text) {
         const cleaned = opts.jsonMode ? resp.text : stripCodeFences(resp.text);
+        if (opts.jsonMode && !extractJsonObject(cleaned)) {
+          lastErr = `${model}: returned truncated/invalid JSON (${cleaned.slice(0, 120).replace(/\s+/g, ' ')})`;
+          console.warn('[Booth AI] Gemini invalid JSON:', lastErr);
+          continue;
+        }
         if (!opts.requireScultaCode || VALID_SCULTA_CALL_RE.test(cleaned)) {
           return { text: cleaned, modelUsed: model };
         }

@@ -7,7 +7,7 @@ import {
   normalizeProgressiveBuildPlan,
   sanitizeScultaPipeCode,
 } from './booth-progressive';
-import { callBoothAi } from './booth-ai-provider';
+import { callBoothAi, extractJsonObject } from './booth-ai-provider';
 import { POST as postStage } from '../../app/api/models/booth/stage/route';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
@@ -407,5 +407,22 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     expect(after.pickedBoothPoint).toBeNull();
     expect(after.boothDraft).toEqual({ prompt: '', refImg: null, lastBuilt: null });
     expect(after.boothResetVersion).toBe(beforeReset + 1);
+  });
+
+  it('extracts JSON objects even with // comments, trailing commas, and fences while preserving URLs inside strings', () => {
+    const messy = [
+      '```json',
+      '{',
+      '  // Plan comment',
+      '  "title": "Pavilion // Main",',
+      '  "overallMm": { "W": 6000, "D": 5000, "H": 3400, },',
+      '  "walls": [],',
+      '}',
+      '```',
+    ].join('\n');
+    const obj = extractJsonObject(messy);
+    expect(obj).not.toBeNull();
+    expect(obj?.title).toBe('Pavilion // Main');
+    expect((obj?.overallMm as { W: number }).W).toBe(6000);
   });
 });

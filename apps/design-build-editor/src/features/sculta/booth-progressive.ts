@@ -387,38 +387,53 @@ function cleanCodeFragment(code: string): string {
 }
 
 export const FREE_SCULTA_PLAN_PROMPT = `You are a principal exhibition architect planning a 1:1 faithful progressive step-by-step 3D CAD replica from a reference photo (and optional brief).
-Inspect EVERY visual detail in the image (exact silhouette, organic curves/ribs, materials, exact RGB colors, emissive blue/warm LED accents, counters, seating, shelving, plants, logos, exact visible text strings) and output ONLY one valid JSON object matching this exact structure (NO markdown fences, NO commentary):
+Inspect EVERY visual detail in the image (exact silhouette, organic curves/ribs, materials, exact RGB colors, emissive blue/warm LED accents, counters, seating, shelving, plants, logos, exact visible text strings) and output ONLY one strict valid JSON object (NO markdown fences, NO comments, NO trailing commas, NO prose):
 
 {
-  "title": string,
-  "overallMm": { "W": number (1800..16000), "D": number (1500..14000), "H": number (2200..6500) },
+  "title": "Short descriptive booth title",
+  "overallMm": { "W": 6000, "D": 5000, "H": 3400 },
   "floor": {
-    "mode": "none" | "flat-carpet" | "raised-rect-plinth" | "raised-organic-plinth",
-    "heightMm": number (0 if none; 18..30 if flat-carpet; 80..180 if raised plinth),
+    "mode": "none | flat-carpet | raised-rect-plinth | raised-organic-plinth",
+    "heightMm": 100,
     "description": "Exact shape, organic edge curvature, sampled RGB color, and perimeter LED color/glow if visible"
   },
   "walls": [
-    // List 0 to 4 primary structural walls / piers / portal frames / curved bays visible in the photo.
-    // Use [] (empty array) if the booth has NO perimeter walls!
-    { "id": "wall_1", "title": "...", "locationHint": "exact side & coordinates hint (-X left, +X right, -Y front, +Y back)", "description": "exact shape, thickness, height, openings, organic curves/cutouts, sampled RGB color" }
+    {
+      "id": "wall_1",
+      "title": "Wall title",
+      "locationHint": "exact side & coordinates hint (-X left, +X right, -Y front, +Y back)",
+      "description": "exact shape, thickness, height, openings, organic curves/cutouts, sampled RGB color"
+    }
   ],
   "overhead": {
-    "mode": "none" | "hanging-rings" | "truss-headers" | "ribbed-canopy" | "solid-flat-roof" | "solid-organic-roof",
-    "title": "...",
+    "mode": "none | hanging-rings | truss-headers | ribbed-canopy | solid-flat-roof | solid-organic-roof",
+    "title": "Overhead title",
     "description": "Exact roof/canopy/hanging-rings geometry, elevations, cutouts/oculi, lobes, rib count & wave curve, sampled RGB color & underside LED color"
   },
   "wallDetails": [
-    // 0 to 3 groups of architectural detailing on/along walls (slat screens, recessed lit display grid/niches, circular medallions/logos, fluted bays, glass partitions, mounted TVs/posters)
-    { "id": "det_1", "title": "...", "locationHint": "...", "description": "exact counts, grid rows/cols, sampled RGB color, emissive LED color" }
+    {
+      "id": "det_1",
+      "title": "Detail group title",
+      "locationHint": "host wall or edge",
+      "description": "exact counts, grid rows/cols, sampled RGB color, emissive LED color"
+    }
   ],
   "items": [
-    // 0 to 4 groups of interior/foreground bespoke items (L-shaped/curved/organic reception counters with lit front panels, product shelving racks, tiered display plinths/trees/planters, tables, chairs, lounge seating)
-    { "id": "itm_1", "title": "...", "locationHint": "...", "description": "exact shape, count, dimensions, sampled RGB & LED colors" }
+    {
+      "id": "itm_1",
+      "title": "Item group title",
+      "locationHint": "floor coordinates hint",
+      "description": "exact shape, count, dimensions, sampled RGB & LED colors"
+    }
   ],
-  "lightingAndSignage": null | "Exact description of EVERY 3D brand lettering string visible in photo, glowing accent strips/coves (exact color e.g. cobalt blue or warm white), backlit panels, and their exact attachment surface"
+  "lightingAndSignage": "Exact description of EVERY 3D brand lettering string visible in photo, glowing accent strips/coves, backlit panels, and their exact attachment surface (or null)"
 }
 
 RULES:
+- Output STRICT RFC-8259 JSON ONLY (no // comments, no /* */ comments, no trailing commas).
+- "walls" must contain 0 to 4 entries (use [] if the booth has NO perimeter walls).
+- "wallDetails" must contain 0 to 3 entries; "items" must contain 0 to 4 entries; keep each description concise (<= 220 chars).
+- overallMm ranges: W 1800..16000, D 1500..14000, H 2200..6500. floor.heightMm: 0 if none, 18..30 if flat-carpet, 80..180 if raised plinth.
 - Replicate ONLY what is ACTUALLY visible in the photo at true 1:1 visual proportions — never invent walls or roofs not shown!
 - Always specify exact sampled material colors (e.g. warm sand plaster, matte white, cobalt blue LED glow, warm oak timber, dark charcoal carpet) in each stage description.
 - Coordinate convention: center=(0,0), -X=left, +X=right, -Y=front facing viewer, +Y=back, Z=0 floor.`;
