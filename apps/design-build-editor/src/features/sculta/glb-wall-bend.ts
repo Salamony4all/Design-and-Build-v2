@@ -419,11 +419,32 @@ function enhanceMaterialDefs(
     const isMirror = /MIRROR/.test(name);
 
     if (isEmissiveLed) {
-      const isCool = bcf[2]! > bcf[0]! + 0.08;
-      pbr.baseColorFactor = isCool ? [0.95, 0.97, 1.0, 1] : [1.0, 0.95, 0.82, 1];
+      const hasCustomEmissive =
+        Array.isArray(m.emissiveFactor) &&
+        m.emissiveFactor.length === 3 &&
+        (Number(m.emissiveFactor[0]) > 0.05 || Number(m.emissiveFactor[1]) > 0.05 || Number(m.emissiveFactor[2]) > 0.05);
+      const isVividColor =
+        Math.max(bcf[0] ?? 0, bcf[1] ?? 0, bcf[2] ?? 0) - Math.min(bcf[0] ?? 0, bcf[1] ?? 0, bcf[2] ?? 0) > 0.25;
       pbr.metallicFactor = 0.0;
-      pbr.roughnessFactor = 0.22;
-      m.emissiveFactor = isCool ? [0.86, 0.92, 1.0] : [1.0, 0.86, 0.54];
+      pbr.roughnessFactor = 0.18;
+      if (hasCustomEmissive) {
+        const ef = m.emissiveFactor as number[];
+        m.emissiveFactor = [
+          Math.min(1, Number(ef[0]) * 1.15),
+          Math.min(1, Number(ef[1]) * 1.15),
+          Math.min(1, Number(ef[2]) * 1.15),
+        ];
+      } else if (isVividColor) {
+        m.emissiveFactor = [
+          Math.min(1, (bcf[0] ?? 0.5) * 1.05),
+          Math.min(1, (bcf[1] ?? 0.5) * 1.05),
+          Math.min(1, (bcf[2] ?? 0.5) * 1.05),
+        ];
+      } else {
+        const isCool = (bcf[2] ?? 0) > (bcf[0] ?? 0) + 0.08;
+        pbr.baseColorFactor = isCool ? [0.95, 0.97, 1.0, 1] : [1.0, 0.95, 0.82, 1];
+        m.emissiveFactor = isCool ? [0.86, 0.92, 1.0] : [1.0, 0.88, 0.56];
+      }
     } else if (isMirror) {
       pbr.metallicFactor = 0.94;
       pbr.roughnessFactor = 0.06;

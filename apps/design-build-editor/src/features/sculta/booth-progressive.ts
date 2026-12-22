@@ -83,6 +83,13 @@ export interface ProgressiveStageStep {
   skipBuild?: boolean;
 }
 
+const ROOF_MODES_REQUIRING_SUPPORTS = new Set([
+  'solid-organic-roof',
+  'solid-flat-roof',
+  'ribbed-canopy',
+  'truss-headers',
+]);
+
 export function normalizeProgressiveBuildPlan(raw: unknown): ProgressiveBuildPlan {
   const parsed = ProgressiveBuildPlanSchema.parse(raw);
   const W = clamp(parsed.overallMm.W, 1800, 16000);
@@ -94,10 +101,38 @@ export function normalizeProgressiveBuildPlan(raw: unknown): ProgressiveBuildPla
       : parsed.floor.mode === 'flat-carpet'
         ? clamp(parsed.floor.heightMm || 20, 14, 40)
         : clamp(parsed.floor.heightMm || 110, 50, 240);
+
+  // Structural load-path rule: a solid roof, organic shell, ribbed canopy, or truss header
+  // can NEVER float in mid-air with `walls: []`! Synthesize supporting wall/pier stages
+  // so walls/piers/arches span continuously from floor_top up to roof_bottom.
+  let walls = parsed.walls;
+  if (walls.length === 0 && ROOF_MODES_REQUIRING_SUPPORTS.has(parsed.overhead.mode)) {
+    const isOrganic = parsed.overhead.mode === 'solid-organic-roof' || parsed.floor.mode === 'raised-organic-plinth';
+    walls = [
+      {
+        id: 'wall_1',
+        title: isOrganic ? 'Left & Back Sculpted Shell Wall' : 'Left & Back Structural Wall / Piers',
+        locationHint: `-X left side and +Y back perimeter spanning Z=${floorH}..${Math.round(H * 0.9)} mm`,
+        description: isOrganic
+          ? `Continuous thick sculpted clay/plaster enclosure (260..360 mm thick) wrapping from left (-X) across the back (+Y) wall to physically support the overhead canopy (${parsed.overhead.description || parsed.title}). Include smooth curved corners and openings visible in the photo.`
+          : `Solid load-bearing back/left structural walls or piers (200..300 mm thick) reaching cleanly from the floor up to the overhead header (${parsed.overhead.description || parsed.title}).`,
+      },
+      {
+        id: 'wall_2',
+        title: isOrganic ? 'Right Arched Portal / Support Pier' : 'Right Structural Frame / Columns',
+        locationHint: `+X right side spanning Z=${floorH}..${Math.round(H * 0.9)} mm`,
+        description: isOrganic
+          ? `Thick solid sculpted right portal arch / structural pier (240..320 mm thick) physically supporting the right side of the roof from floor to canopy, with any visible arch opening or slat bay.`
+          : `Solid right-side structural pier, portal frame, or load-bearing columns (200..300 mm thick) reaching cleanly from floor to overhead header.`,
+      },
+    ];
+  }
+
   return {
     ...parsed,
     overallMm: { W, D, H },
     floor: { ...parsed.floor, heightMm: floorH },
+    walls,
   };
 }
 
@@ -310,6 +345,129 @@ export function detectOutOfBoundsParts(
   return issues;
 }
 
+export interface ProgressiveContactLike {
+  a: string;
+  b: string;
+  kind: string;
+  minDistanceMm?: number;
+}
+
+export interface ProgressiveLintFindingLike {
+  code?: string;
+  part?: string;
+  message?: string;
+}
+
+/**
+ * Checks structural load-path continuity from the floor upward using both
+ * Sculta's B-Rep contact graph and millimeter bounding-box proximity (tolerance 45 mm).
+ * Any non-suspended part unreachable from the ground is flagged as FLOATING IN MID-AIR!
+ */
+export function detectFloatingParts(
+  parts: ProgressivePartBoundsLike[],
+  contacts: ProgressiveContactLike[] = [],
+  floorTopZmm = 120,
+  allowSuspendedOverhead = false,
+): string[] {
+  if (parts.length <= 1) return [];
+  const boundsByName = new Map<string, { min: [number, number, number]; max: [number, number, number] }>();
+  for (const p of parts) {
+    const b = getPartBounds(p);
+    if (b) boundsByName.set(p.name, b);
+  }
+  const names = Array.from(boundsByName.keys());
+  if (names.length <= 1) return [];
+
+  const adj = new Map<string, Set<string>>();
+  for (const n of names) adj.set(n, new Set());
+
+  for (const c of contacts) {
+    if ((c.kind === 'FlushContact' || c.kind === 'Intersecting' || (c.kind === 'NearGap' && (c.minDistanceMm ?? 99) <= 25)) && adj.has(c.a) && adj.has(c.b)) {
+      adj.get(c.a)!.add(c.b);
+      adj.get(c.b)!.add(c.a);
+    }
+  }
+
+  // Also link parts whose AABBs touch/overlap within 45 mm (covers subtle bevel/cove gaps)
+  const tol = 45;
+  for (let i = 0; i < names.length; i++) {
+    const aName = names[i]!;
+    const a = boundsByName.get(aName)!;
+    for (let j = i + 1; j < names.length; j++) {
+      const bName = names[j]!;
+      const b = boundsByName.get(bName)!;
+      const overlapX = a.min[0] <= b.max[0] + tol && b.min[0] <= a.max[0] + tol;
+      const overlapY = a.min[1] <= b.max[1] + tol && b.min[1] <= a.max[1] + tol;
+      const overlapZ = a.min[2] <= b.max[2] + tol && b.min[2] <= a.max[2] + tol;
+      if (overlapX && overlapY && overlapZ) {
+        adj.get(aName)!.add(bName);
+        adj.get(bName)!.add(aName);
+      }
+    }
+  }
+
+  const groundedMaxZ = Math.max(floorTopZmm + 55, 80);
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  for (const n of names) {
+    const b = boundsByName.get(n)!;
+    if (b.min[2] <= groundedMaxZ) {
+      visited.add(n);
+      queue.push(n);
+    }
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const nxt of adj.get(cur) ?? []) {
+      if (!visited.has(nxt)) {
+        visited.add(nxt);
+        queue.push(nxt);
+      }
+    }
+  }
+
+  const floating: string[] = [];
+  for (const n of names) {
+    if (visited.has(n)) continue;
+    if (allowSuspendedOverhead && /^(?:ovh_|lgt_ring|ring_|hang_)/i.test(n)) continue;
+    const b = boundsByName.get(n)!;
+    floating.push(
+      `Part "${n}" is FLOATING in mid-air at Z[${Math.round(b.min[2])}..${Math.round(b.max[2])}] mm with NO supporting floor/wall/pier contact!`,
+    );
+  }
+  return floating;
+}
+
+/** Formats exact clashing part pairs from Sculta lint findings & contacts so AI knows WHICH parts overlap. */
+export function formatClashReport(
+  lintFindings: ProgressiveLintFindingLike[] = [],
+  contacts: ProgressiveContactLike[] = [],
+): string[] {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const f of lintFindings) {
+    if (f.code === 'PART_INTERSECTION' || f.code === 'GRAZING_GAP') {
+      const msg = `- ${f.code} (${f.part ?? 'part'}): ${f.message ?? 'interpenetrating geometry'}`;
+      if (!seen.has(msg)) {
+        seen.add(msg);
+        lines.push(msg);
+      }
+    }
+  }
+  for (const c of contacts) {
+    if (c.kind === 'Intersecting') {
+      const pair = [c.a, c.b].sort().join(' <-> ');
+      const msg = `- INTERSECTING PAIR: ${pair} (separate by adjusting move()/align() by 2..5 mm or trimming cut depth)`;
+      if (!seen.has(msg)) {
+        seen.add(msg);
+        lines.push(msg);
+      }
+    }
+  }
+  return lines.slice(0, 14);
+}
+
 /**
  * Deterministically cleans common LLM Pythonisms / C-style comments that cause
  * Sculta-Pipe v0.4.6 lexer errors on organic scripts (`math.cos`, `// comment`,
@@ -431,10 +589,10 @@ Inspect EVERY visual detail in the image (exact silhouette, organic curves/ribs,
 
 RULES:
 - Output STRICT RFC-8259 JSON ONLY (no // comments, no /* */ comments, no trailing commas).
-- "walls" must contain 0 to 4 entries (use [] if the booth has NO perimeter walls).
-- "wallDetails" must contain 0 to 3 entries; "items" must contain 0 to 4 entries; keep each description concise (<= 220 chars).
+- STRUCTURAL LOAD-PATH RULE (CRITICAL): Sculpted organic clay walls, curved shell walls, monolithic corner piers, arched tunnel portals, back feature walls, and structural canopy frames ALL count as "walls"! NEVER emit "walls": [] if the photo has a solid roof, organic canopy, or portal frame! Use "walls": [] ONLY for open-top islands or hanging-ring expo stands with zero solid roof/wall enclosure.
+- "walls" must contain 0 to 4 entries; "wallDetails" must contain 0 to 3 entries; "items" must contain 0 to 4 entries; keep each description concise (<= 220 chars).
 - overallMm ranges: W 1800..16000, D 1500..14000, H 2200..6500. floor.heightMm: 0 if none, 18..30 if flat-carpet, 80..180 if raised plinth.
-- Replicate ONLY what is ACTUALLY visible in the photo at true 1:1 visual proportions — never invent walls or roofs not shown!
+- Replicate ONLY what is ACTUALLY visible in the photo at true 1:1 visual proportions — never invent roofs not shown, and never omit sculpted load-bearing walls/arches that ARE shown!
 - Always specify exact sampled material colors (e.g. warm sand plaster, matte white, cobalt blue LED glow, warm oak timber, dark charcoal carpet) in each stage description.
 - Coordinate convention: center=(0,0), -X=left, +X=right, -Y=front facing viewer, +Y=back, Z=0 floor.`;
 
@@ -446,25 +604,37 @@ CRITICAL SCULTA-PIPE v0.4.6 SYNTAX RULES (STRICTLY ENFORCED BY PARSER):
   * FORBIDDEN (WILL CRASH COMPILER): \`import\`, \`math.cos\`, \`math.sin\`, \`math.pi\`, \`floor()\`, \`round()\`, \`int()\`, \`min()\`, \`max()\`, \`pow()\`, \`**\`, \`%\`, \`//\`, \`:\`, \`def\`, \`lambda\`, \`if/else\`, \`for\` statement loops, \`bezier(...) | mat(...)\`!
   * COMMENTS: Use \`#\` ONLY — NEVER use \`//\`!
   * ALLOWED MATH BUILTINS ONLY: \`sin\`, \`cos\`, \`tan\`, \`asin\`, \`acos\`, \`atan\`, \`atan2\`, \`sqrt\`, \`abs\`, \`deg\`, \`rad\`, \`pi\` (bare names, NEVER \`math.cos\`!) and operators \`+ - * /\`.
+  * \`deform()\`: axis MUST be a quoted string \`axis="x"\` / \`axis="y"\` / \`axis="z"\` (e.g. \`deform("bend", axis="x", angle=30)\`).
+  * \`sheet(grid, t=40)\`: \`grid\` MUST have >= 2 rows of 3D points AND \`t > 0\`! Prefer \`extrude2d\` or \`loft\` for solid architecture.
   * ALLOWED CONSTRUCTS: assignments \`name = expr | op\`, list comprehensions \`[expr for i in range(n)]\` (NO \`if\` clause inside!), and verified primitives/ops:
     - Prims: \`box(sx,sy,sz)\`, \`cyl(r,h,segs=32,axis="z")\`, \`cone(r0,r1,h)\`, \`sphere(r)\`, \`torus(R,r)\`, \`pipe(ro,ri,h)\`, \`revolve([(r,z),...],segs=28)\`, \`extrude2d([(x,y),...],z0,z1,holes=[...])\`, \`loft([(z,[(x,y),...]),...],t=0)\`, \`sheet([[(x,y,z),...],...],t=40)\`, \`bezier([...],segs=24)\`, \`nurbs([...],degree=3,segs=32)\`, \`sweep(prof2d,path3d)\`, \`tube(path3d,r=)\`, \`arc_tube(center=,rx=,rz=,start=,end=,r=)\`, \`text3d("T",height=,depth=)\`
     - Ops: \`add(b)\`, \`cut(b)\`, \`intersect(b)\`, \`subsurf(levels=1|2)\`, \`solidify(t)\`, \`shell(t,open_top=true)\`, \`bevel(edges,w,segs=2)\` ("vertical"|"top_rim"|"bottom_rim"|"outer_rim"|"sharp"|"all"), \`deform("bend"|"twist"|"taper"|"curve",...)\`, \`move(x,y,z)\`, \`rot(rx,ry,rz)\`, \`scale(sx,sy,sz)\`, \`align(x|y|z,min|center|max,val)\`, \`on(base)\`, \`mirror("x"|"y"|"z")\`, \`inst(_p,at=,rot=,group=,name=)\`, \`array(n,(dx,dy,dz))\`, \`radial(n,r=,axis="z")\`, \`mat("CODE",color=(r,g,b),roughness=0.5,metallic=0,alpha=1,emissive=(r,g,b))\`, \`group("booth/...")\`
 
+ARCHITECTURAL MASSING & LOAD-PATH RULES (CRITICAL FOR 1:1 REALISM):
+- NEVER represent load-bearing walls, monolithic piers, or sculpted portal arches as skinny 20 mm wire tubes!
+- Every structural wall, curved clay shell, corner pier, and arched portal MUST have REAL SOLID ARCHITECTURAL THICKNESS (\`180..380 mm\` thick) spanning cleanly from \`Z = floor_top\` up to \`Z = roof_bottom\` so the roof NEVER floats in mid-air!
+- Reserve \`tube(bezier(...), r=14..22)\` STRICTLY for glowing LED strips mounted flush onto thick solid architecture.
+- For arched openings / sculpted portals: use \`extrude2d(outer_arch_poly, 0, depth, holes=[inner_arch_opening]) | rot(90, 0, 0) | bevel("sharp", 35, segs=2)\` so the arch has thick monolithic solidity!
+
 VERIFIED ORGANIC / CURVED CAD PATTERNS (100% COMPILER-SAFE):
-1. Organic lobed plinth or freeform roof with circular oculus:
+1. Thick monolithic arched portal / curved wall with cutout opening:
+   \`_ao = [(-950,0),(950,0),(950,2400)] + [(950*cos(pi*i/16), 2400+650*sin(pi*i/16)) for i in range(17)] + [(-950,2400)]\`
+   \`_ai = [(-650,0),(-650,2300)] + [(-650*cos(pi*i/16), 2300+450*sin(pi*i/16)) for i in range(17)] + [(650,2300),(650,0)]\`
+   \`w2_arch = extrude2d(_ao, -180, 180, holes=[_ai]) | rot(90, 0, 0) | align(z, min, 110) | mat("PLASTER", color=(0.86,0.80,0.72), roughness=0.72)\`
+2. Organic lobed plinth or freeform roof with circular oculus:
    \`_pts = [((W/2 + 240*sin(4*pi*i/40))*cos(2*pi*i/40), (D/2 + 180*cos(4*pi*i/40))*sin(2*pi*i/40)) for i in range(40)]\`
    \`_hole = [(700*cos(2*pi*i/24), -200 + 700*sin(2*pi*i/24)) for i in range(24)]\`
    \`ovh_roof = extrude2d(_pts, 0, 260, holes=[_hole]) | bevel("top_rim", 45, segs=2) | align(z, min, 3000) | mat("PLASTER", color=(0.86,0.80,0.72), roughness=0.7)\`
-2. Continuous sweeping parametric canopy fin/rib (NEVER self-crossing! Trace outer boundary forward, then inner boundary backward):
+3. Continuous sweeping parametric canopy fin/rib (NEVER self-crossing! Trace outer boundary forward, then inner boundary backward):
    \`_outer = [(-2200 + 4400*i/16, 2600 + 600*sin(pi*i/16)) for i in range(17)]\`
    \`_inner = [(-2200 + 4400*(16-i)/16, 2380 + 600*sin(pi*(16-i)/16)) for i in range(17)]\`
    \`_rib = extrude2d(_outer + _inner, -35, 35) | rot(90, 0, 0) | mat("RIB_OAK", color=(0.76,0.62,0.46), roughness=0.5)\`
-3. Sculpted clay pier / curved organic counter:
+4. Sculpted clay pier / curved organic counter:
    \`_r0 = [(rx*cos(2*pi*i/20), ry*sin(2*pi*i/20)) for i in range(20)]\`
    \`itm_counter = loft([(0, _r0), (500, _r1), (1050, _r2)]) | subsurf(levels=1) | align(z, min, 100) | mat("CLAY", color=(0.85,0.79,0.71), roughness=0.65)\`
-4. Glowing curved LED strip / lit arch frame (ALWAYS wrap \`bezier\` in \`tube()\` BEFORE \`| mat(...)\`!):
-   \`_arch = bezier([(-900, 0, 100), (-900, 0, 2900), (0, 0, 3250), (900, 0, 2900), (900, 0, 100)], segs=28)\`
-   \`lgt_arch = tube(_arch, r=22) | mat("LED_WARM", color=(1.0,0.95,0.82), emissive=(1.0,0.88,0.60))\`
+5. Glowing curved LED strip (ALWAYS wrap \`bezier\` in \`tube()\` BEFORE \`| mat(...)\` and seat flush ON solid wall/arch!):
+   \`_arch_led = bezier([(-720, 0, 120), (-720, 0, 2350), (0, 0, 2820), (720, 0, 2350), (720, 0, 120)], segs=28)\`
+   \`lgt_arch = tube(_arch_led, r=18) | mat("LED_WARM", color=(1.0,0.95,0.82), emissive=(1.0,0.88,0.60))\`
 
 - Coordinate convention (Z-up, mm): X center 0 (-X left, +X right); Y center 0 (**-Y FRONT facing camera**, +Y back); Z=0 floor.
 - Prefix all temporary helpers/cutters/prototypes with \`_\` so they don't export as parts.
@@ -472,18 +642,19 @@ VERIFIED ORGANIC / CURVED CAD PATTERNS (100% COMPILER-SAFE):
   \`# @part <name> | role=<carcass|sheet|metal|battens|worktop|plinth|glass|hardware|decor> | grain=<L|W|N> | edge=<ALL|F|NONE> | material=<CODE>\`
 - STRICT ALIGNMENT & ZERO CLASHES:
   * Read EXISTING PARTS bounding boxes provided in the user message!
-  * Leave 2..5 mm clearance or seat exact faces via \`align(z, min, ...)\` / \`on(...)\` so ZERO parts interpenetrate and ZERO parts float outside the booth envelope!
+  * Seat EVERY new part cleanly flush using exact \`align(z, min, ...)\`, \`on(...)\`, or \`align(y, ...)\` (leave 2..4 mm clearance between adjacent solids so ZERO parts interpenetrate and ZERO parts float!).
   * Every variable name in your appended snippet MUST be unique (never redefine an existing variable name).`;
 
-export const VISUAL_REPLICA_POLISH_SYSTEM_PROMPT = `You are a master architectural CAD reviewer performing a 1:1 VISUAL REPLICA POLISH of a compiled Sculta-Pipe v0.4.6 model.
+export const VISUAL_REPLICA_POLISH_SYSTEM_PROMPT = `You are a principal architectural CAD reviewer performing a REAL, SUBSTANTIVE 1:1 VISUAL REPLICA REBUILD & CLASH FIX of a Sculta-Pipe v0.4.6 model.
 You will receive:
-- IMAGE 1: The target Reference Photo (the exact truth to replicate 1:1).
+- IMAGE 1: The target Reference Photo (exact architectural truth to replicate 1:1).
 - IMAGE 2: The live 4-view orthographic + isometric render of the current 3D CAD model.
-- The current full Sculta-Pipe v0.4.6 script, exact part bounding boxes, and clash/lint findings.
+- The current full Sculta-Pipe v0.4.6 script, exact part bounding boxes, FLOATING/UNSUPPORTED parts list, and EXACT CLASHING PART PAIRS!
 
-YOUR MISSION:
-Output the COMPLETE, improved, directly executable Sculta-Pipe v0.4.6 script (NO markdown fences, NO prose) that makes the 3D model a significantly closer 1:1 visual replica of IMAGE 1 while driving clashes toward 0:
-1. Restore any major architectural component visible in IMAGE 1 that is missing or failed in an earlier stage (e.g. missing organic roof/oculus, missing sweeping curved ribs, missing wall lightboxes or vertical slat screen).
-2. Fix proportions, curvature, asymmetry, and exact material/emissive colors to match IMAGE 1 (e.g. cobalt blue LED coves, warm glowing arched frames, rounded L-counters, curved plaster walls).
-3. Eliminate interpenetrations/clashes reported in the lint findings by adjusting exact \`align(...)\` / \`move(...)\` coordinates (2..5 mm contact margin where needed) and removing any stray floating parts outside the booth envelope.
-4. Strictly follow Sculta-Pipe v0.4.6 syntax: ONLY bare \`sin, cos, tan, asin, acos, atan, atan2, sqrt, abs, deg, rad, pi\` — NEVER \`math.\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`pow\`, \`**\`, \`%\`, \`//\`, \`:\`, \`def\`, or \`bezier(...) | mat(...)\`!`;
+YOUR MISSION (DO NOT ECHO BACK THE SAME SCRIPT UNCHANGED!):
+Output a substantially improved, complete, directly executable Sculta-Pipe v0.4.6 script (NO markdown fences, NO prose) that fixes EVERY structural and visual gap between IMAGE 2 and IMAGE 1:
+1. ELIMINATE ALL FLOATING ROOFS & FLOATING DETAILS: If any roof, canopy, emblem, or niche is floating in mid-air, ADD the missing thick solid load-bearing sculpted walls, corner piers, curved back wall, or arched portal frames (200..360 mm thick) spanning continuously from \`floor_top\` up to \`roof_bottom\`!
+2. REPLACE SKINNY WIRE STICKS WITH SOLID ARCHITECTURE: Never leave 20 mm tubes acting as structural portals or columns — build solid \`extrude2d\` / \`loft | subsurf\` walls and arched frames, keeping \`tube()\` strictly for glowing LED strips mounted flush onto them.
+3. RESOLVE EVERY REPORTED INTERSECTING PAIR: For each clashing pair listed in the prompt, adjust \`align(...)\` / \`move(...)\` / dimensions by exact millimeters (2..5 mm clearance) so clashes drop dramatically toward 0!
+4. MATCH IMAGE 1 1:1: Match silhouette proportions, asymmetry, organic curves, vertical slat screens, recessed lit niches, sculpted counters, signage placement, and exact sampled RGB + emissive LED colors.
+5. Strictly follow Sculta-Pipe v0.4.6 syntax: ONLY bare \`sin, cos, tan, asin, acos, atan, atan2, sqrt, abs, deg, rad, pi\`, quoted \`axis="x"|"y"|"z"\` in \`deform()\`, NEVER \`math.\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`pow\`, \`**\`, \`%\`, \`//\`, \`:\`, \`def\`, or \`bezier(...) | mat(...)\`!`;

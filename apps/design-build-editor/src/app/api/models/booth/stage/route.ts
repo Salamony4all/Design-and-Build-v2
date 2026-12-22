@@ -22,7 +22,9 @@ import {
   VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
   ProgressiveBuildPlanSchema,
   buildProgressiveStageList,
+  detectFloatingParts,
   detectOutOfBoundsParts,
+  formatClashReport,
   formatExistingPartsTable,
   normalizeProgressiveBuildPlan,
   sanitizeScultaPipeCode,
@@ -57,6 +59,19 @@ const ExistingPartSummarySchema = z.object({
     .optional(),
 });
 
+const LintFindingSummarySchema = z.object({
+  code: z.string().max(64).optional(),
+  part: z.string().max(120).optional(),
+  message: z.string().max(320).optional(),
+});
+
+const ContactSummarySchema = z.object({
+  a: z.string().min(1).max(120),
+  b: z.string().min(1).max(120),
+  kind: z.string().max(40),
+  minDistanceMm: z.number().finite().optional(),
+});
+
 const StageRequestSchema = z.object({
   stageKind: z.enum(['plan', 'build-stage', 'polish', 'finalize']),
   stageId: z.string().max(48).optional(),
@@ -67,6 +82,8 @@ const StageRequestSchema = z.object({
   currentScript: z.string().max(65_536).optional(),
   currentPreviewPngBase64: z.string().max(2_000_000).optional(),
   existingParts: z.array(ExistingPartSummarySchema).max(160).optional(),
+  existingLintFindings: z.array(LintFindingSummarySchema).max(60).optional(),
+  existingContacts: z.array(ContactSummarySchema).max(200).optional(),
   prevClashCount: z.number().int().min(0).optional(),
   failedStagesSummary: z.array(z.string().max(240)).max(12).optional(),
   referenceImageDataUrl: z
@@ -227,7 +244,13 @@ export async function POST(req: NextRequest) {
             FREE_SCULTA_PLAN_PROMPT,
             userPrompt,
             refImg ? [refImg] : [],
-            { jsonMode: true, thinkingBudget: 512, maxOutputTokens: 4096, timeoutMs: 90_000 },
+            {
+              jsonMode: true,
+              thinkingBudget: 512,
+              maxOutputTokens: 4096,
+              timeoutMs: 90_000,
+              onStatus: (m) => emit({ type: 'status', message: m }),
+            },
           );
           if (!aiRes.text) {
             emit({ type: 'error', message: aiRes.error || 'AI could not produce an architectural build plan.' });
@@ -284,7 +307,9 @@ export async function POST(req: NextRequest) {
           }
 
           const title = body.plan?.title || 'AI Sculpted Booth';
-          emit({ type: 'status', message: 'Comparing live 4-view render against reference photo for 1:1 fidelity…' });
+          const floorH = body.plan?.floor?.heightMm ?? 100;
+          const allowSuspended = body.plan?.overhead?.mode === 'hanging-rings';
+          emit({ type: 'status', message: 'Auditing floating roofs, clashes & comparing 4-view render against photo…' });
 
           const imgs: InlineImage[] = [];
           if (refImg) imgs.push(refImg);
@@ -295,103 +320,186 @@ export async function POST(req: NextRequest) {
           const existingParts = body.existingParts ?? [];
           const prevPartCount = existingParts.length;
           const prevClashCount = body.prevClashCount ?? 0;
-
-          const polishPrompt = [
-            refImg && body.currentPreviewPngBase64
-              ? 'IMAGE 1 is the target reference photo. IMAGE 2 is the current 4-view 3D render. Refine the complete Sculta-Pipe v0.4.6 script so IMAGE 2 matches IMAGE 1 as a 1:1 architectural replica (correct organic curves, missing elements, exact material & glowing LED colors, accurate proportions, and 0 clashes).'
-              : refImg
-                ? 'IMAGE 1 is the target reference photo. Refine the complete Sculta-Pipe v0.4.6 script to match IMAGE 1 1:1 with 0 clashes.'
-                : 'Refine the complete Sculta-Pipe v0.4.6 script according to the user notes with 0 clashes.',
-            body.prompt?.trim() ? `USER REFINEMENT REQUEST: ${body.prompt.trim()}` : 'USER REFINEMENT REQUEST: Match the reference photo 1:1 — restore any missing architectural features, refine organic curves and colors, and resolve overlaps.',
-            body.failedStagesSummary?.length
-              ? `STAGES THAT FAILED EARLIER AND NEED TO BE RESTORED CLEANLY:\n${body.failedStagesSummary.map((s) => `- ${s}`).join('\n')}`
-              : '',
-            `CURRENT COMPILED PARTS (${prevPartCount} parts, ${prevClashCount} clashes):\n${formatExistingPartsTable(existingParts)}`,
-            `CURRENT FULL SCULTA SCRIPT TO REFINE (output the complete improved script starting from \`# @assembly\` / \`units("mm")\`):\n${baseScript}`,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
-
-          const aiRes = await callBoothAi(
-            resolvedProvider!,
-            VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
-            polishPrompt,
-            imgs,
-            {
-              thinkingBudget: 768,
-              maxOutputTokens: 8192,
-              timeoutMs: 105_000,
-              preferredModel: body.preferredModel,
-              requireScultaCode: true,
-            },
+          const initialFloating = detectFloatingParts(
+            existingParts,
+            body.existingContacts ?? [],
+            floorH,
+            allowSuspended,
+          );
+          const initialClashLines = formatClashReport(
+            body.existingLintFindings ?? [],
+            body.existingContacts ?? [],
           );
 
-          if (!aiRes.text) {
-            emit({ type: 'error', message: aiRes.error || '1:1 visual replica polish failed.' });
+          const buildPolishPrompt = (extraDirective?: string) =>
+            [
+              refImg && body.currentPreviewPngBase64
+                ? 'IMAGE 1 is the target reference photo. IMAGE 2 is the current 4-view 3D render. Perform a SUBSTANTIVE 1:1 visual & structural rebuild of the Sculta-Pipe v0.4.6 script so IMAGE 2 matches IMAGE 1 faithfully (solid load-bearing walls/piers/arches, accurate organic curves, exact material & emissive LED colors, 0 floating parts, 0 clashes).'
+                : refImg
+                  ? 'IMAGE 1 is the target reference photo. Refine the complete Sculta-Pipe v0.4.6 script to match IMAGE 1 1:1 with 0 floating parts and 0 clashes.'
+                  : 'Refine the complete Sculta-Pipe v0.4.6 script according to the user notes with 0 clashes.',
+              body.prompt?.trim()
+                ? `USER REFINEMENT REQUEST: ${body.prompt.trim()}`
+                : 'USER REFINEMENT REQUEST: Make this a true 1:1 architectural replica of IMAGE 1 — add any missing solid walls/enclosures/arches, thicken skinny sticks to real architectural thickness (200..360 mm), anchor all floating roofs/details, and resolve every clash.',
+              extraDirective ? `CRITICAL MANDATORY CORRECTIONS:\n${extraDirective}` : '',
+              initialFloating.length
+                ? `FLOATING / UNSUPPORTED PARTS DETECTED (MUST BE SUPPORTED BY SOLID FLOOR-TO-ROOF WALLS/PIERS!):\n${initialFloating.map((s) => `- ${s}`).join('\n')}`
+                : '',
+              initialClashLines.length
+                ? `EXACT INTERSECTING / CLASHING PART PAIRS TO SEPARATE (currently ${prevClashCount} clashes):\n${initialClashLines.join('\n')}`
+                : prevClashCount > 0
+                  ? `CLASHES TO RESOLVE: ${prevClashCount} part overlaps detected — add 2..5 mm clearance at every contact.`
+                  : '',
+              body.failedStagesSummary?.length
+                ? `STAGES THAT FAILED EARLIER AND MUST BE RESTORED:\n${body.failedStagesSummary.map((s) => `- ${s}`).join('\n')}`
+                : '',
+              `CURRENT COMPILED PARTS (${prevPartCount} parts, ${prevClashCount} clashes):\n${formatExistingPartsTable(existingParts)}`,
+              `CURRENT FULL SCULTA SCRIPT (modify & expand substantially — DO NOT return unchanged!):\n${baseScript}`,
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+
+          const attemptPolish = async (extraDirective?: string, modelOverride?: string | null) => {
+            const aiRes = await callBoothAi(
+              resolvedProvider!,
+              VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
+              buildPolishPrompt(extraDirective),
+              imgs,
+              {
+                thinkingBudget: 768,
+                maxOutputTokens: 8192,
+                timeoutMs: 105_000,
+                preferredModel: modelOverride,
+                requireScultaCode: true,
+                onStatus: (m) => emit({ type: 'status', message: m }),
+              },
+            );
+            if (!aiRes.text) {
+              return { ok: false as const, error: aiRes.error || '1:1 visual replica polish failed.' };
+            }
+            let script = sanitizeScultaPipeCode(aiRes.text).trim();
+            if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
+            emit({ type: 'status', message: 'Compiling 1:1 polished model in Sculta v0.4.6…' });
+            let compiledRes = await compileStageScript(script, title, true);
+            let repairs = 0;
+
+            if (!compiledRes.ok) {
+              repairs++;
+              emit({ type: 'status', message: 'Auto-repairing Sculta syntax on 1:1 replica…' });
+              const rep = await callBoothAi(
+                resolvedProvider!,
+                VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
+                `SCULTA COMPILER ERROR:\n${compiledRes.error}\n\nFix ONLY the syntax error (no math.*, no //, no %, no :, no floor/round/int/min/max, quoted axis="x"|"y"|"z" in deform) and return the complete fixed script:\n${script}`,
+                refImg ? [refImg] : [],
+                {
+                  thinkingBudget: 384,
+                  maxOutputTokens: 8192,
+                  timeoutMs: 65_000,
+                  preferredModel: aiRes.modelUsed,
+                  requireScultaCode: true,
+                  onStatus: (m) => emit({ type: 'status', message: m }),
+                },
+              );
+              if (rep.text) {
+                script = sanitizeScultaPipeCode(rep.text).trim();
+                if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
+                compiledRes = await compileStageScript(script, title, true);
+              }
+            }
+
+            if (!compiledRes.ok || !compiledRes.compiled) {
+              return { ok: false as const, error: compiledRes.error || 'Polished 1:1 script could not compile in Sculta.' };
+            }
+
+            const floatingAfter = detectFloatingParts(
+              compiledRes.compiled.manifest.parts,
+              compiledRes.compiled.manifest.contacts ?? [],
+              floorH,
+              allowSuspended,
+            );
+            return {
+              ok: true as const,
+              script,
+              compiled: compiledRes.compiled,
+              repairs,
+              floatingAfter,
+              modelUsed: aiRes.modelUsed,
+            };
+          };
+
+          // Always start polish with user's configured primary model (do NOT lock to old fallback!)
+          let best = await attemptPolish(undefined, null);
+          if (!best.ok) {
+            emit({ type: 'error', message: best.error });
             controller.close();
             return;
           }
 
-          let polishedScript = sanitizeScultaPipeCode(aiRes.text).trim();
-          if (!/^\s*units\s*\(/im.test(polishedScript)) {
-            polishedScript = `units("mm")\n${polishedScript}`;
-          }
+          // Anti-no-op check: if the model echoed back an unchanged script or failed to fix floating parts/clashes, force one targeted second pass!
+          const unchangedScript = best.script.replace(/\s+/g, '') === baseScript.replace(/\s+/g, '');
+          const stillHasIssues =
+            (initialFloating.length > 0 && best.floatingAfter.length >= initialFloating.length) ||
+            (prevClashCount >= 4 && best.compiled.manifest.clashCount >= prevClashCount);
 
-          emit({ type: 'status', message: 'Compiling 1:1 polished model in Sculta v0.4.6…' });
-          let compileRes = await compileStageScript(polishedScript, title, true);
-          let repairsUsed = 0;
-
-          if (!compileRes.ok) {
-            repairsUsed++;
-            emit({ type: 'status', message: 'Auto-repairing Sculta syntax on 1:1 replica…' });
-            const rep = await callBoothAi(
-              resolvedProvider!,
-              VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
-              `SCULTA COMPILER ERROR:\n${compileRes.error}\n\nFix ONLY the syntax error (no math.*, no //, no %, no :, no floor/round/int/min/max) and return the complete fixed script:\n${polishedScript}`,
-              refImg ? [refImg] : [],
-              {
-                thinkingBudget: 384,
-                maxOutputTokens: 6144,
-                timeoutMs: 65_000,
-                preferredModel: aiRes.modelUsed ?? body.preferredModel,
-                requireScultaCode: true,
-              },
+          if (unchangedScript || stillHasIssues) {
+            emit({
+              type: 'status',
+              message: `Refining further (${best.floatingAfter.length} floating, ${best.compiled.manifest.clashCount} overlaps remaining)…`,
+            });
+            const remainingClashes = formatClashReport(
+              best.compiled.lintFindings ?? [],
+              best.compiled.manifest.contacts ?? [],
             );
-            if (rep.text) {
-              polishedScript = sanitizeScultaPipeCode(rep.text).trim();
-              if (!/^\s*units\s*\(/im.test(polishedScript)) polishedScript = `units("mm")\n${polishedScript}`;
-              compileRes = await compileStageScript(polishedScript, title, true);
+            const directive = [
+              unchangedScript
+                ? 'Your previous output was identical to the input script! You MUST make real structural improvements.'
+                : '',
+              best.floatingAfter.length
+                ? `STILL FLOATING (MUST ADD SOLID WALLS/PIERS FROM Z=${floorH} TO ROOF BOTTOM!):\n${best.floatingAfter.join('\n')}`
+                : '',
+              remainingClashes.length ? `STILL INTERSECTING (SEPARATE THESE EXACT PAIRS!):\n${remainingClashes.join('\n')}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+
+            const second = await attemptPolish(directive, null);
+            if (second.ok) {
+              const firstScore = best.floatingAfter.length * 10 + best.compiled.manifest.clashCount;
+              const secondScore = second.floatingAfter.length * 10 + second.compiled.manifest.clashCount;
+              const secondAddedMass =
+                second.compiled.manifest.parts.length >= best.compiled.manifest.parts.length &&
+                second.floatingAfter.length <= best.floatingAfter.length;
+              if (secondScore < firstScore || (unchangedScript && secondAddedMass)) {
+                best = second;
+              }
             }
           }
 
-          if (!compileRes.ok || !compileRes.compiled) {
-            emit({ type: 'error', message: compileRes.error || 'Polished 1:1 script could not compile in Sculta.' });
-            controller.close();
-            return;
-          }
-
           // Monotonic safety guard: never wipe out the model with a tiny degenerate script
-          if (prevPartCount >= 4 && compileRes.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.5))) {
+          if (
+            prevPartCount >= 4 &&
+            best.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.5))
+          ) {
             emit({
               type: 'error',
-              message: `Polish produced too few parts (${compileRes.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current model.`,
+              message: `Polish produced too few parts (${best.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current model.`,
             });
             controller.close();
             return;
           }
 
           console.info(
-            `[Progressive Sculta Polish] "${title}" -> ${compileRes.compiled.manifest.parts.length} parts, ${compileRes.compiled.manifest.clashCount} clashes (was ${prevPartCount} parts, ${prevClashCount} clashes), repairs=${repairsUsed}`,
+            `[Progressive Sculta Polish] ${best.modelUsed ?? 'ai'} "${title}" -> ${best.compiled.manifest.parts.length} parts, ${best.compiled.manifest.clashCount} clashes, ${best.floatingAfter.length} floating (was ${prevPartCount} parts, ${prevClashCount} clashes, ${initialFloating.length} floating), repairs=${best.repairs}`,
           );
 
           emit({
             type: 'compiled',
             stageId: 'polish',
-            script: polishedScript,
-            compiled: compileRes.compiled,
-            repairsUsed,
-            warnings: [],
-            modelUsed: aiRes.modelUsed ?? body.preferredModel ?? null,
+            script: best.script,
+            compiled: best.compiled,
+            repairsUsed: best.repairs,
+            warnings: best.floatingAfter.slice(0, 2),
+            modelUsed: best.modelUsed ?? null,
           });
           controller.close();
           return;
@@ -479,8 +587,10 @@ export async function POST(req: NextRequest) {
             thinkingBudget: 640,
             maxOutputTokens: 8192,
             timeoutMs: 90_000,
+            // Do NOT lock stages to a previous fallback model; try user's primary model first unless explicitly requested
             preferredModel: body.preferredModel,
             requireScultaCode: true,
+            onStatus: (m) => emit({ type: 'status', message: m }),
           },
         );
 
@@ -548,31 +658,40 @@ export async function POST(req: NextRequest) {
         let bestCompiled = compileRes.compiled;
         let bestScript = fullScript;
 
-        // ---- Repair Pass 2: Alignment / Out-of-Bounds / New Clashes Check ----
+        // ---- Repair Pass 2: Alignment / Out-of-Bounds / Floating / New Clashes Check ----
         const oobIssues = detectOutOfBoundsParts(bestCompiled.manifest.parts, plan.overallMm, existingNameSet);
+        const floatingIssues = detectFloatingParts(
+          bestCompiled.manifest.parts,
+          bestCompiled.manifest.contacts ?? [],
+          plan.floor.heightMm,
+          plan.overhead.mode === 'hanging-rings',
+        ).filter((msg) => !existingParts.some((ep) => msg.includes(`"${ep.name}"`)));
         const newClashes = Math.max(0, bestCompiled.manifest.clashCount - prevClashCount);
 
-        if (oobIssues.length > 0 || newClashes > 0) {
+        if (oobIssues.length > 0 || floatingIssues.length > 0 || newClashes > 0) {
           repairsUsed++;
           emit({
             type: 'status',
             message:
               oobIssues.length > 0
                 ? `Re-anchoring stray part on ${shortLabel}…`
-                : `Fixing ${newClashes} overlap(s) on ${shortLabel}…`,
+                : floatingIssues.length > 0
+                  ? `Grounding floating part on ${shortLabel}…`
+                  : `Fixing ${newClashes} overlap(s) on ${shortLabel}…`,
           });
 
-          const lintLines = (bestCompiled.lintFindings ?? [])
-            .filter((f) => f.code === 'PART_INTERSECTION' || f.code === 'GRAZING_GAP')
-            .slice(0, 8)
-            .map((f) => `- ${f.code} (${f.part}): ${f.message}`);
+          const clashLines = formatClashReport(
+            bestCompiled.lintFindings ?? [],
+            bestCompiled.manifest.contacts ?? [],
+          );
 
           const fixPrompt = [
             `GEOMETRY ALIGNMENT CHECK FOR STAGE "${stageTitle}" FAILED:`,
             ...(oobIssues.length ? ['OUT-OF-BOUNDS FLOATING PARTS:', ...oobIssues] : []),
-            ...(lintLines.length ? ['CLASH / OVERLAP FINDINGS:', ...lintLines] : []),
+            ...(floatingIssues.length ? ['FLOATING / UNSUPPORTED PARTS (ANCHOR TO FLOOR OR WALL!):', ...floatingIssues] : []),
+            ...(clashLines.length ? ['CLASH / OVERLAP FINDINGS:', ...clashLines] : []),
             `CURRENT COMPILED PART BOUNDS:\n${formatExistingPartsTable(bestCompiled.manifest.parts)}`,
-            `STAGE SNIPPET TO FIX (adjust move()/align()/rot() coordinates so every new part sits strictly flush inside envelope and clash-free; output ONLY the fixed snippet lines for THIS stage):\n${snippet}`,
+            `STAGE SNIPPET TO FIX (adjust move()/align()/rot()/dimensions so every new part is physically supported, inside envelope, and clash-free; output ONLY the fixed snippet lines for THIS stage):\n${snippet}`,
           ].join('\n\n');
 
           const fixImgs: InlineImage[] = [];
@@ -590,8 +709,9 @@ export async function POST(req: NextRequest) {
               thinkingBudget: 384,
               maxOutputTokens: 3500,
               timeoutMs: 60_000,
-              preferredModel: aiRes.modelUsed ?? body.preferredModel,
+              preferredModel: aiRes.modelUsed,
               requireScultaCode: true,
+              onStatus: (m) => emit({ type: 'status', message: m }),
             },
           );
 
@@ -606,11 +726,15 @@ export async function POST(req: NextRequest) {
                 plan.overallMm,
                 existingNameSet,
               );
-              const improvedOob = fixedOob.length < oobIssues.length;
-              const improvedClash =
-                fixedOob.length <= oobIssues.length &&
-                fixedCompile.compiled.manifest.clashCount < bestCompiled.manifest.clashCount;
-              if (improvedOob || improvedClash) {
+              const fixedFloat = detectFloatingParts(
+                fixedCompile.compiled.manifest.parts,
+                fixedCompile.compiled.manifest.contacts ?? [],
+                plan.floor.heightMm,
+                plan.overhead.mode === 'hanging-rings',
+              ).filter((msg) => !existingParts.some((ep) => msg.includes(`"${ep.name}"`)));
+              const beforeScore = oobIssues.length * 10 + floatingIssues.length * 5 + bestCompiled.manifest.clashCount;
+              const afterScore = fixedOob.length * 10 + fixedFloat.length * 5 + fixedCompile.compiled.manifest.clashCount;
+              if (afterScore < beforeScore) {
                 bestCompiled = fixedCompile.compiled;
                 bestScript = fixedFull;
               }

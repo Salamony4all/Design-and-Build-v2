@@ -253,6 +253,7 @@ export async function callBoothAi(
     timeoutMs?: number;
     preferredModel?: string | null;
     requireScultaCode?: boolean;
+    onStatus?: (message: string) => void;
   } = {},
 ): Promise<{ text: string | null; modelUsed: string | null; error?: string }> {
   const timeoutMs = opts.timeoutMs ?? 90_000;
@@ -300,22 +301,48 @@ export async function callBoothAi(
   }
 
   const geminiBase = resolved.baseUrl || DEFAULT_GEMINI_BASE;
-  const isRealModel = (m?: string | null): m is string =>
-    Boolean(m && !/^auto(matic)?$/i.test(m.trim()) && !/^gemini-2\.0-flash(?:-|$)/i.test(m.trim()));
+  const isUsableGeminiModel = (m?: string | null): m is string => {
+    const id = (m ?? '').trim();
+    if (!id || /^auto(matic)?$/i.test(id)) return false;
+    if (/^gemini-(?:1\.|2\.0-flash)/i.test(id)) return false;
+    if (/(embedding|aqa|tts|audio|live|transcribe|veo-|imagen-|robotics|deep-research)/i.test(id)) return false;
+    return true;
+  };
 
-  // Honor the user's selected AI Studio model FIRST, then candidate fallbacks (never retired gemini-2.0-flash)
+  // Rank discovered backup candidates so strong reasoning models (helium/hydrogen/pro/3.x) precede lightweight flash fallbacks
+  const scoreBackupModel = (id: string): number => {
+    const l = id.toLowerCase();
+    const ver = Number(l.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0);
+    const frontier = /helium|hydrogen|neon|carbon/i.test(l) ? 20 : 0;
+    const pro = /\bpro\b/i.test(l) ? 8 : /\bflash\b/i.test(l) ? 3 : 1;
+    const litePenalty = /lite/i.test(l) ? -5 : 0;
+    return ver * 10 + frontier + pro + litePenalty;
+  };
+
+  const rankedDiscovered = (resolved.modelCandidates ?? [])
+    .filter(isUsableGeminiModel)
+    .map((m) => m.trim())
+    .sort((a, b) => scoreBackupModel(b) - scoreBackupModel(a) || a.localeCompare(b))
+    .slice(0, 5);
+
+  // ALWAYS honor the user's selected AI Studio model FIRST, then ranked live discovered models,
+  // then strong spatial CAD fallbacks (gemini-2.5-pro BEFORE gemini-2.5-flash; NEVER retired gemini-2.0-flash!)
   const rawCandidates = [
-    ...(isRealModel(opts.preferredModel) ? [opts.preferredModel.trim()] : []),
-    ...(isRealModel(resolved.modelId) ? [resolved.modelId.trim()] : []),
-    ...(resolved.modelCandidates ?? []).filter(isRealModel).map((m) => m.trim()),
-    'gemini-2.5-flash',
+    ...(isUsableGeminiModel(opts.preferredModel) ? [opts.preferredModel.trim()] : []),
+    ...(isUsableGeminiModel(resolved.modelId) ? [resolved.modelId.trim()] : []),
+    ...rankedDiscovered,
     'gemini-2.5-pro',
     'gemini-3.8-flash',
+    'gemini-2.5-flash',
   ];
-  const candidates = rawCandidates.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+  const candidates = rawCandidates.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx).slice(0, 6);
 
   let lastErr = '';
-  for (const model of candidates) {
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const model = candidates[ci]!;
+    if (ci > 0) {
+      opts.onStatus?.(`${candidates[ci - 1]} busy — trying ${model}…`);
+    }
     try {
       const invoke = async (withThinking: boolean) =>
         callGeminiOnce(resolved.apiKey, geminiBase, model, systemPrompt, userPrompt, images, {
@@ -329,12 +356,13 @@ export async function callBoothAi(
 
       let resp = await invoke((opts.thinkingBudget ?? 0) > 0);
       const isBillingCap = resp.status === 429 && /spending cap|billing|monthly spend/i.test(resp.errorText ?? '');
-      // Retry once after short backoff on transient 503 UNAVAILABLE / rate-limit 429 spikes (never on billing cap)
+      // Retry primary/current model once after short backoff on transient 503 UNAVAILABLE / rate-limit 429 (never on billing cap)
       if (!resp.ok && !isBillingCap && (resp.status === 503 || resp.status === 429)) {
-        await new Promise((r) => setTimeout(r, 900));
+        opts.onStatus?.(`${model} busy (${resp.status}) — retrying once…`);
+        await new Promise((r) => setTimeout(r, 1400));
         resp = await invoke((opts.thinkingBudget ?? 0) > 0);
       }
-      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType/i.test(resp.errorText ?? '')) {
+      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType|json/i.test(resp.errorText ?? '')) {
         resp = await invoke(false);
       }
       if (resp.ok && resp.text) {

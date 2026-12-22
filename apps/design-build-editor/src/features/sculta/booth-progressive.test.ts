@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import {
   buildProgressiveStageList,
+  detectFloatingParts,
   detectOutOfBoundsParts,
+  formatClashReport,
   formatExistingPartsTable,
   normalizeProgressiveBuildPlan,
   sanitizeScultaPipeCode,
@@ -424,5 +426,81 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     expect(obj).not.toBeNull();
     expect(obj?.title).toBe('Pavilion // Main');
     expect((obj?.overallMm as { W: number }).W).toBe(6000);
+  });
+
+  it('auto-synthesizes load-bearing walls when a solid organic roof has walls=[] so roofs never float', () => {
+    const plan = normalizeProgressiveBuildPlan({
+      title: 'Organic Shell Pavilion',
+      overallMm: { W: 5500, D: 4500, H: 3500 },
+      floor: { mode: 'raised-organic-plinth', heightMm: 110, description: 'Organic plinth' },
+      walls: [],
+      overhead: { mode: 'solid-organic-roof', title: 'Organic Roof with Oculus', description: 'Curved roof slab' },
+      wallDetails: [],
+      items: [],
+    });
+    expect(plan.walls.length).toBeGreaterThanOrEqual(2);
+    const steps = buildProgressiveStageList(plan);
+    expect(steps.some((s) => s.id === 'no-walls')).toBe(false);
+    expect(steps.map((s) => s.shortLabel)).toContain('Wall 1');
+    expect(steps.map((s) => s.shortLabel)).toContain('Wall 2');
+  });
+
+  it('detects floating unsupported roofs via contact graph and clears once bridged by a floor-to-roof wall', () => {
+    const floatingScene = [
+      { name: 'floor_slab', bboxMinMm: [-2500, -2000, 0] as [number, number, number], bboxMaxMm: [2500, 2000, 110] as [number, number, number] },
+      { name: 'ovh_roof', bboxMinMm: [-2500, -2000, 3000] as [number, number, number], bboxMaxMm: [2500, 2000, 3300] as [number, number, number] },
+    ];
+    const floating = detectFloatingParts(floatingScene, [], 110, false);
+    expect(floating).toHaveLength(1);
+    expect(floating[0]).toContain('ovh_roof');
+
+    const supportedScene = [
+      ...floatingScene,
+      { name: 'w1_shell', bboxMinMm: [-2400, 1700, 110] as [number, number, number], bboxMaxMm: [2400, 2000, 3000] as [number, number, number] },
+    ];
+    expect(detectFloatingParts(supportedScene, [], 110, false)).toEqual([]);
+
+    const clashes = formatClashReport(
+      [{ code: 'PART_INTERSECTION', part: 'itm_tree', message: 'overlaps floor_slab' }],
+      [{ a: 'itm_tree', b: 'floor_slab', kind: 'Intersecting' }],
+    );
+    expect(clashes.length).toBe(2);
+    expect(clashes.join('\n')).toContain('floor_slab <-> itm_tree');
+  });
+
+  it('falls back from busy helium to strongest discovered/pro model BEFORE flash and streams status notes', async () => {
+    const calledModels: string[] = [];
+    const statusMessages: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const m = url.match(/models\/([^:]+):generateContent/);
+      const modelName = m ? decodeURIComponent(m[1]!) : 'unknown';
+      calledModels.push(modelName);
+      if (modelName === 'gemini-4-helium') {
+        return new Response(JSON.stringify({ error: { code: 503, message: 'High demand' } }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: 'floor_slab = box(4000, 3000, 100)' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const res = await callBoothAi(
+      {
+        providerType: 'gemini',
+        apiKey: 'AIzaTestFallbackOrder123',
+        modelId: 'gemini-4-helium',
+        modelCandidates: ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-4-hydrogen', 'gemini-2.5-pro'],
+      },
+      'sys',
+      'user',
+      [],
+      { requireScultaCode: true, onStatus: (msg) => statusMessages.push(msg) },
+    );
+
+    // Retried helium once (2 calls), then picked gemini-4-hydrogen (NOT gemini-2.5-flash!)
+    expect(calledModels).toEqual(['gemini-4-helium', 'gemini-4-helium', 'gemini-4-hydrogen']);
+    expect(res.modelUsed).toBe('gemini-4-hydrogen');
+    expect(statusMessages.some((s) => /trying gemini-4-hydrogen/i.test(s))).toBe(true);
   });
 });

@@ -47,9 +47,10 @@ import type { ScultaCompiledAssemblyResult } from './sculta-templates';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { ItemNode } from '@pascal-app/core';
 import { notifySceneMutated } from '../viewer-interaction/scene-history';
-import type {
-  ProgressiveBuildPlan,
-  ProgressiveStageStep,
+import {
+  detectFloatingParts,
+  type ProgressiveBuildPlan,
+  type ProgressiveStageStep,
 } from './booth-progressive';
 
 import type { PickedPlacementPoint } from '../viewer-interaction/placement-pick-store';
@@ -125,10 +126,40 @@ function getSelectedNodeIds(): string[] {
  * and `render` slots, and finally any enabled browser-stored provider carrying a key.
  */
 function resolveAiHeaders(): Record<string, string> {
+  // Always enrich the x-db-provider payload with the provider's live discovered customModels
+  // as ranked fallback candidates so a transient 503 on the primary model falls back cleanly
+  // to the user's other strong live models (instead of dropping straight to a weak default!).
+  const enrichWithBackupModels = (headers: Record<string, string>): Record<string, string> => {
+    const raw = headers[PROVIDER_HEADER];
+    if (!raw) return headers;
+    try {
+      const parsed = JSON.parse(atob(raw)) as {
+        providerId?: string;
+        modelId?: string;
+        modelCandidates?: string[];
+      };
+      if (parsed.providerId) {
+        const reg = loadBrowserRegistry();
+        const prov = reg.providers.find((p) => p.id === parsed.providerId);
+        if (prov?.customModels?.length) {
+          const merged = Array.from(new Set([...(parsed.modelCandidates ?? []), ...prov.customModels])).slice(0, 12);
+          const next = { ...parsed, modelCandidates: merged };
+          const bytes = new TextEncoder().encode(JSON.stringify(next));
+          let bin = '';
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+          return { ...headers, [PROVIDER_HEADER]: btoa(bin) };
+        }
+      }
+    } catch {
+      // leave header as-is
+    }
+    return headers;
+  };
+
   for (const slot of ['extraction', 'chat', 'render'] as const) {
     try {
       const h = providerRequestHeaders(slot);
-      if (h && Object.keys(h).length > 0) return h;
+      if (h && Object.keys(h).length > 0) return enrichWithBackupModels(h);
     } catch {
       // try next slot
     }
@@ -146,6 +177,7 @@ function resolveAiHeaders(): Record<string, string> {
         providerId: prov.id,
         providerType: prov.providerType,
         ...(prov.baseUrl ? { baseUrl: prov.baseUrl } : {}),
+        ...(prov.customModels?.length ? { modelCandidates: prov.customModels.slice(0, 12) } : {}),
         apiKey,
         label: prov.label,
       };
@@ -774,7 +806,9 @@ export async function runProgressiveScultaBoothBuild(opts: {
   // ---- Stage 0: Visual Architectural Plan ----
   let plan: ProgressiveBuildPlan | null = null;
   let stages: ProgressiveStageStep[] = [];
-  let modelUsed: string | null = null;
+  const usedModels = new Set<string>();
+  const summarizeModels = (): string | null =>
+    usedModels.size > 0 ? Array.from(usedModels).join(' + ') : null;
   let planError: string | null = null;
 
   await callBoothStageStream(
@@ -789,7 +823,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
       else if (ev.type === 'plan') {
         plan = ev.plan;
         stages = ev.stages;
-        modelUsed = ev.modelUsed;
+        if (ev.modelUsed) usedModels.add(ev.modelUsed);
       } else if (ev.type === 'error') {
         planError = ev.message;
       }
@@ -882,7 +916,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
           sceneAnchor: sceneAnchorPayload,
           isFirstBuildStage,
           isFinalStage,
-          preferredModel: modelUsed,
+          // NEVER lock subsequent stages to a fallback model from Stage 0 — let EVERY stage try user's primary model first!
         },
         (ev) => {
           if (ev.type === 'status') {
@@ -893,7 +927,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
             stageRes.compiled = ev.compiled;
             stageRes.script = ev.script;
             stageRes.warnings = ev.warnings ?? [];
-            if (ev.modelUsed) modelUsed = ev.modelUsed;
+            if (ev.modelUsed) usedModels.add(ev.modelUsed);
           } else if (ev.type === 'error') {
             stageRes.err = ev.message;
           }
@@ -921,7 +955,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         boothGroupId,
         title: resolvedPlan.title,
         compiled: sc,
-        modelUsed,
+        modelUsed: summarizeModels(),
         anchor: opts.anchor,
         referenceImageDataUrl: opts.referenceImageDataUrl,
         referenceImageTitle: opts.referenceImageTitle,
@@ -931,7 +965,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         nodeId: buildState.liveNodeId,
         boothGroupId,
         title: resolvedPlan.title,
-        modelUsed,
+        modelUsed: summarizeModels(),
         overallMm: sc.manifest.overallMm,
         partCount: sc.manifest.parts.length,
         clashCount: sc.manifest.clashCount,
@@ -962,10 +996,18 @@ export async function runProgressiveScultaBoothBuild(opts: {
   }
 
   // Automatic final 1:1 Visual Replica Polish pass whenever a reference photo is present
-  // and either an earlier stage failed OR overlaps remain.
+  // and either an earlier stage failed, floating parts remain, OR overlaps remain.
+  const prePolishFloating = detectFloatingParts(
+    buildState.latestCompiled.manifest.parts,
+    buildState.latestCompiled.manifest.contacts ?? [],
+    resolvedPlan.floor.heightMm,
+    resolvedPlan.overhead.mode === 'hanging-rings',
+  );
   if (
     opts.referenceImageDataUrl &&
-    (failedStagesSummary.length > 0 || buildState.latestCompiled.manifest.clashCount > 0)
+    (failedStagesSummary.length > 0 ||
+      prePolishFloating.length > 0 ||
+      buildState.latestCompiled.manifest.clashCount > 0)
   ) {
     const polishStepIdx = progress.length;
     progress.push({
@@ -994,11 +1036,12 @@ export async function runProgressiveScultaBoothBuild(opts: {
             bboxMinMm: p.bboxMinMm,
             bboxMaxMm: p.bboxMaxMm,
           })),
+          existingLintFindings: (buildState.latestCompiled.lintFindings ?? []).slice(0, 40),
+          existingContacts: (buildState.latestCompiled.manifest.contacts ?? []).slice(0, 120),
           prevClashCount: buildState.latestCompiled.manifest.clashCount,
           failedStagesSummary,
           referenceImageDataUrl: opts.referenceImageDataUrl,
           prompt: opts.prompt,
-          preferredModel: modelUsed,
         },
         (ev) => {
           if (ev.type === 'status') {
@@ -1008,7 +1051,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
           } else if (ev.type === 'compiled') {
             polishRes.compiled = ev.compiled;
             polishRes.script = ev.script;
-            if (ev.modelUsed) modelUsed = ev.modelUsed;
+            if (ev.modelUsed) usedModels.add(ev.modelUsed);
           } else if (ev.type === 'error') {
             polishRes.err = ev.message;
           }
@@ -1030,7 +1073,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         boothGroupId,
         title: resolvedPlan.title,
         compiled: sc,
-        modelUsed,
+        modelUsed: summarizeModels(),
         anchor: opts.anchor,
         referenceImageDataUrl: opts.referenceImageDataUrl,
         referenceImageTitle: opts.referenceImageTitle,
@@ -1040,7 +1083,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
         nodeId: buildState.liveNodeId,
         boothGroupId,
         title: resolvedPlan.title,
-        modelUsed,
+        modelUsed: summarizeModels(),
         overallMm: sc.manifest.overallMm,
         partCount: sc.manifest.parts.length,
         clashCount: sc.manifest.clashCount,
@@ -1076,7 +1119,6 @@ export async function runProgressiveScultaBoothBuild(opts: {
           stageKind: 'finalize',
           plan: resolvedPlan,
           currentScript: buildState.currentScript,
-          preferredModel: modelUsed,
         },
         (ev) => {
           if (ev.type === 'status') opts.onStatus?.(ev.message);
@@ -1087,7 +1129,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
               boothGroupId,
               title: resolvedPlan.title,
               compiled: ev.compiled,
-              modelUsed,
+              modelUsed: summarizeModels(),
               anchor: opts.anchor,
               referenceImageDataUrl: opts.referenceImageDataUrl,
               referenceImageTitle: opts.referenceImageTitle,
@@ -1107,7 +1149,7 @@ export async function runProgressiveScultaBoothBuild(opts: {
     boothGroupId,
     nodeId: buildState.liveNodeId,
     title: resolvedPlan.title,
-    modelUsed,
+    modelUsed: summarizeModels(),
     overallMm: finalCompiled.manifest.overallMm,
     partCount: finalCompiled.manifest.parts.length,
     clashCount: finalCompiled.manifest.clashCount,
@@ -1147,6 +1189,8 @@ export async function runProgressiveScultaPolish(opts: {
     bboxMinMm: p.bboxMinMm,
     bboxMaxMm: p.bboxMaxMm,
   }));
+  const existingLintFindings = (prevMeta?.lintFindings ?? []).slice(0, 40);
+  const existingContacts = (prevMeta?.manifest?.contacts ?? []).slice(0, 120);
   const prevClashCount = prevMeta?.manifest?.clashCount ?? 0;
 
   const res: {
@@ -1157,7 +1201,7 @@ export async function runProgressiveScultaPolish(opts: {
   } = {
     compiled: null,
     script: '',
-    modelUsed: opts.preferredModel ?? null,
+    modelUsed: null,
     err: null,
   };
 
@@ -1171,7 +1215,7 @@ export async function runProgressiveScultaPolish(opts: {
           D: prevMeta?.manifest?.overallMm?.[1] ?? 4400,
           H: prevMeta?.manifest?.overallMm?.[2] ?? 3200,
         },
-        floor: { mode: 'flat-carpet', heightMm: 20, description: 'Floor base' },
+        floor: { mode: 'raised-organic-plinth', heightMm: 100, description: 'Floor base' },
         walls: [],
         overhead: { mode: 'none', title: 'Top', description: '' },
         wallDetails: [],
@@ -1180,10 +1224,12 @@ export async function runProgressiveScultaPolish(opts: {
       currentScript: opts.currentScript,
       currentPreviewPngBase64: opts.currentPreviewPngBase64 ?? undefined,
       existingParts,
+      existingLintFindings,
+      existingContacts,
       prevClashCount,
       referenceImageDataUrl: opts.referenceImageDataUrl,
       prompt: opts.prompt,
-      preferredModel: opts.preferredModel,
+      // Do NOT pass preferredModel from an earlier fallback — always try user's currently configured AI Studio model first!
     },
     (ev) => {
       if (ev.type === 'status') opts.onStatus?.(ev.message);
