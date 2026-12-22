@@ -1089,11 +1089,17 @@ export function extractFineOrganicShapes(
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
       const lumaDiff = Math.max(0, signedContrast(luma));
       const colorDist = Math.hypot(r - bgR, g - bgG, b - bgB) * 0.65;
-      // Unsigned RGB distance also boosts the opposite-polarity light halo,
-      // turning it into a dark branch. Restrict disc detail to the selected
-      // polarity, with a small noise floor to keep plaster gradients white.
+      // Preserve chromatic contrast (e.g. warm bronze/gold/colored motifs on neutral plaster discs)
+      // while suppressing opposite-polarity neutral white rim halos.
+      const dr = (r - luma) - (bgR - bgL);
+      const dg = (g - luma) - (bgG - bgL);
+      const db = (b - luma) - (bgB - bgL);
+      const chromaDiff = Math.hypot(dr, dg, db) * 0.72;
       const fgStrength = circle
-        ? Math.max(0, lumaDiff - clamp(peak * 0.09, 6, 15))
+        ? Math.max(
+            0,
+            Math.max(lumaDiff - clamp(peak * 0.09, 6, 15), chromaDiff - 14),
+          )
         : Math.max(lumaDiff, colorDist);
       const v = Math.round(clamp(255 - fgStrength * 2.2, 0, 255));
       rgba[out] = v;
@@ -1238,7 +1244,13 @@ export function extractFineOrganicShapes(
     // Reject washed-out background artifacts with negligible color/luma separation from host surface
     const sep = Math.hypot(rMed - bgR, gMed - bgG, bMed - bgB);
     if (sep < 16) continue;
-    if (circle && signedContrast(0.299 * rMed + 0.587 * gMed + 0.114 * bMed) < 8) continue;
+    const medLuma = 0.299 * rMed + 0.587 * gMed + 0.114 * bMed;
+    const medChroma = Math.hypot(
+      (rMed - medLuma) - (bgR - bgL),
+      (gMed - medLuma) - (bgG - bgL),
+      (bMed - medLuma) - (bgB - bgL),
+    );
+    if (circle && signedContrast(medLuma) < 8 && medChroma < 18) continue;
 
     const areaPx = Math.abs(signedArea(pxPoly));
     const perimPx = polygonPerimeter(pxPoly);

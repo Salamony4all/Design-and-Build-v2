@@ -838,7 +838,7 @@ export async function recompileScultaItemNode(
       includeStep: true,
     });
   } else {
-    const templateId = prev.templateId as ScultaTemplateId | undefined;
+    const templateId = updates.script ? undefined : (prev.templateId as ScultaTemplateId | undefined);
     const nextScript = updates.script ?? (!prev.photoWall && !templateId && prev.sourceScript ? applyScultaParamOverrides(prev.sourceScript, mergedParams).script : undefined);
     const isCyl = !hostWall && /revolve\(|sculpted_core|tulip/i.test(nextScript ?? prev.sourceScript ?? '');
     const refSkin: ReferenceSkinOptions | null =
@@ -861,6 +861,7 @@ export async function recompileScultaItemNode(
       basRelief: (prev.basReliefSpec as BasReliefDisplacementSpec | undefined) ?? null,
       referenceImageDataUrl: nextRefUrl,
       includeStep: true,
+      includeSvg: Boolean(updates.script || prev.blueprintSvg),
       includePng: true,
       boqRef: prev.manifest?.boqRef,
     });
@@ -901,6 +902,7 @@ export async function recompileScultaItemNode(
   }
 
   scene.updateNode(nodeId, patch);
+  (scene as unknown as { markDirty?: (id: string) => void }).markDirty?.(nodeId);
   updates.onInvalidate?.();
   return compiled;
 }

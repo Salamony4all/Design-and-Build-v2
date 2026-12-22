@@ -363,4 +363,39 @@ describe('Botanical & motif wall workflow (vtracer Fine mode + 6 audited bug fix
       pasteElement(draft144, { width: 4000, height: 3000, kind: 'shape', shape: makeLeaf(0.5, 0.5) }, hostWall),
     ).toThrow(/wall detail limit/);
   });
+
+  it('auto-upgrades sparse circular medallions in Auto mode to vtracer fine organic shapes and preserves chromatic gold motifs', () => {
+    const img = synthesizeMedallionBotanicalPhoto();
+    // Auto mode with zero coarse traces MUST NOT return a blank circular disc!
+    const autoFit = fitTracedWall(img, [], 'auto', 4000 / 3000, true, {
+      traceRgba: traceRgbaWithVtracer,
+    });
+    expect(autoFit.circle).toBeDefined();
+    const organic = (autoFit.shapes ?? []).filter((s) => s.kind === 'branch' || s.kind === 'leaf');
+    expect(organic.length).toBeGreaterThanOrEqual(4);
+
+    // Warm gold motif on bright neutral cream disc (similar luminance, strong chroma diff)
+    const goldImg = synthesizeMedallionBotanicalPhoto();
+    const cx = goldImg.width * 0.5;
+    const cy = goldImg.height * 0.5;
+    for (let y = 0; y < goldImg.height; y++) {
+      for (let x = 0; x < goldImg.width; x++) {
+        const i = y * goldImg.width + x;
+        const r = goldImg.rgb[i * 3]!;
+        const g = goldImg.rgb[i * 3 + 1]!;
+        const b = goldImg.rgb[i * 3 + 2]!;
+        // Recolor the dark bronze tree pixels to bright warm gold (high luminance ~200, high chroma)
+        if (Math.hypot(x - cx, y - cy) < 120 && r < 110 && g < 90 && b < 60) {
+          goldImg.rgb[i * 3] = 228;
+          goldImg.rgb[i * 3 + 1] = 186;
+          goldImg.rgb[i * 3 + 2] = 92;
+        }
+      }
+    }
+    const goldAuto = fitTracedWall(goldImg, [], 'auto', 4000 / 3000, true, {
+      traceRgba: traceRgbaWithVtracer,
+    });
+    expect(goldAuto.circle).toBeDefined();
+    expect((goldAuto.shapes ?? []).length).toBeGreaterThanOrEqual(4);
+  });
 });

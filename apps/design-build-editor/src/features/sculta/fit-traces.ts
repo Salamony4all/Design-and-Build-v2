@@ -212,6 +212,32 @@ export function fitTracedWall(
   // Auto it would cover the paint behind an isolated ornament.
   if (baseMode === 'auto' && result === architecture && (result.circle || result.sweep || fullBanks.length))
     result.panels = result.panels.filter((p) => p.slats);
+
+  // Auto-upgrade to fine organic vtracer when Auto fit detected a circular medallion
+  // with missing/sparse interior artwork (< 3 shapes) OR found zero distinct outlines/panels
+  // on a detailed decorative wall photo (preventing blank discs & unnecessary relief fallback).
+  if (mode === 'auto' && options.traceRgba) {
+    const existingShapes = result.shapes ?? [];
+    const sparseMedallion = Boolean(result.circle) && existingShapes.length < 3;
+    const emptyAutoResult =
+      !existingShapes.length && !result.panels.length && !result.circle && !result.sweep;
+    if (sparseMedallion || emptyAutoResult) {
+      const fineShapes = extractFineOrganicShapes(source, {
+        detail: 'fine',
+        circle: result.circle,
+        panels: result.panels,
+        traceRgba: options.traceRgba,
+      });
+      if (fineShapes.length > 0) {
+        const room = Math.max(0, MAX_WALL_SHAPES - existingShapes.length);
+        result = {
+          ...result,
+          shapes: [...existingShapes, ...fineShapes.slice(0, room)],
+        };
+      }
+    }
+  }
+
   if (!result.shapes?.length && !result.panels.length && !result.circle && !result.sweep) {
     if (frame) {
       const original = vectorShapes(img, traces);

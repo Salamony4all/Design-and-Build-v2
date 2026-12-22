@@ -106,7 +106,7 @@ async function readPhoto(
     keepAspect,
     {
       detail,
-      traceRgba: detail === 'fine' || detail === 'ultra' ? traceRgbaWithVtracer : undefined,
+      traceRgba: traceRgbaWithVtracer,
     },
   );
   if (!fit.panels.length && !fit.circle && !fit.sweep && !fit.shapes?.length) {

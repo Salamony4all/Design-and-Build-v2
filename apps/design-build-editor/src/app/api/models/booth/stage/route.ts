@@ -607,19 +607,28 @@ export async function POST(req: NextRequest) {
         emit({ type: 'status', message: `Compiling ${shortLabel} in Sculta v0.4.6…` });
         let compileRes = await compileStageScript(fullScript, plan.title, isFinal);
 
-        // ---- Repair Pass 1 (up to 2 attempts): Syntax / Eval / Organic Self-Intersection Error ----
+        // ---- Repair Pass 1 (up to 2 attempts): Syntax / Eval / Organic Watertight Error ----
         for (let syntaxAttempt = 1; syntaxAttempt <= 2 && !compileRes.ok; syntaxAttempt++) {
           repairsUsed++;
+          const errStr = compileRes.error ?? 'Evaluation failed.';
+          const isWatertightErr = /WT=false|invalid solid|self-intersecting/i.test(errStr);
+          const isListOrArithErr = /expected 'range|arithmetic: expected number/i.test(errStr);
           emit({
             type: 'status',
-            message:
-              syntaxAttempt === 1
+            message: isWatertightErr
+              ? `Fixing watertight mesh on ${shortLabel}…`
+              : syntaxAttempt === 1
                 ? `Auto-repairing Sculta syntax on ${shortLabel}…`
                 : `Retrying clean organic geometry on ${shortLabel}…`,
           });
+          const specificHint = isWatertightErr
+            ? 'WATERTIGHTNESS FIX REQUIRED: Do NOT boolean `| add(...)` a curved `tube()` onto vertical cylinders/boxes (causes WT=BAD seams!). Build curved/arched LED strips as ONE single continuous `tube(pts, r=18)` without `| add(...)`!'
+            : isListOrArithErr
+              ? 'SYNTAX FIX REQUIRED: List comprehensions ONLY allow `[expr for i in range(N)]` (NEVER `for p in _list`, NEVER `p[0]` tuple indexing, NEVER `len()`). Compute coordinates directly from integer `i`!'
+              : 'REMEMBER: NEVER use `math.`, `//`, `%`, `:`, `floor`, `round`, `int`, `min`, `max`, `len`, `**`, or `bezier(...) | mat(...)`!';
           const repairPrompt = [
-            `SCULTA COMPILER ERROR ON STAGE "${stageTitle}":\n${compileRes.error ?? 'Evaluation failed.'}`,
-            `REMEMBER: NEVER use \`math.\`, \`//\`, \`%\`, \`:\`, \`floor\`, \`round\`, \`int\`, \`min\`, \`max\`, \`**\`, or \`bezier(...) | mat(...)\`! For curved ribs/organic profiles, use closed non-crossing CCW \`extrude2d\` or \`loft() | subsurf(levels=1)\` or \`tube(bezier(...), r=...)\`!`,
+            `SCULTA COMPILER ERROR ON STAGE "${stageTitle}":\n${errStr}`,
+            specificHint,
             `EXISTING PARTS:\n${formatExistingPartsTable(existingParts)}`,
             `FAILING STAGE SNIPPET (fix ONLY this stage snippet — output ONLY the fixed snippet lines to append):\n${snippet}`,
           ].join('\n\n');

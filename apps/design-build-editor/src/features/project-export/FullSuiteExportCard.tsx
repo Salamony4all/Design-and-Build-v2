@@ -13,7 +13,7 @@ export function FullSuiteExportCard({ visible }: { visible: boolean }) {
     '  Presentation/ Design_and_Build_Presentation.pptx, Design_and_Build_Presentation.pdf',
     '  FF&E/ FF&E_Schedule.xlsx, Mood_Board.pdf',
     '  Renders/ Perspective_01.png',
-    '  Model/ Pascal_Scene.json',
+    '  Model/ Project_Model.glb, Pascal_Scene.json',
     '  Reports/ Extraction_Audit.pdf',
   ];
   return (

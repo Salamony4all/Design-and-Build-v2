@@ -196,6 +196,145 @@ describe('computeSceneGeometricTakeoff', () => {
     expect(t.wetFloorAreaM2).toBe(0);
     expect(t.dryFloorAreaM2).toBeGreaterThan(180);
   });
+
+  it('subtracts slab holes, counts expanded/multi-slab areas, and adds custom built booth plinth flooring across the session', () => {
+    const nodes: Record<string, unknown> = {
+      // Main slab 20x15 m = 300 m² with a 4x5 m = 20 m² stairwell hole -> 280 m² net slab
+      slab_main: {
+        id: 'slab_main',
+        type: 'slab',
+        polygon: [[0, 0], [20, 0], [20, 15], [0, 15]],
+        holes: [[[1, 1], [5, 1], [5, 6], [1, 6]]],
+      },
+      // Additional separate outdoor/expo terrace slab (6x5 m = 30 m²)
+      slab_terrace: {
+        id: 'slab_terrace',
+        type: 'slab',
+        polygon: [[22, 0], [28, 0], [28, 5], [22, 5]],
+      },
+      // Enclosed office room (10x10 m = 100 m² gross inside the larger 280 m² main slab)
+      w1: { id: 'w1', type: 'wall', start: [0, 0], end: [10, 0], height: 3, thickness: 0.2 },
+      w2: { id: 'w2', type: 'wall', start: [10, 0], end: [10, 10], height: 3, thickness: 0.2 },
+      w3: { id: 'w3', type: 'wall', start: [10, 10], end: [0, 10], height: 3, thickness: 0.2 },
+      w4: { id: 'w4', type: 'wall', start: [0, 10], end: [0, 0], height: 3, thickness: 0.2 },
+      // Custom AI-sculpted Free-Sculta Exhibition Booth built in the session (6.6 x 5.4 m = 35.64 m² plinth!)
+      booth_1: {
+        id: 'booth_1',
+        type: 'item',
+        name: 'MODON Organic Pavilion',
+        position: [15, 0, 10],
+        metadata: {
+          source: 'sculta-parametric',
+          kind: 'booth',
+          subtype: 'free-sculta-booth',
+          boothGroupId: 'booth_abc',
+          scultaAssembly: {
+            engineVersion: 'sculta-0.4.6',
+            sourceScript: 'floor_slab = box(6600, 5400, 120)',
+            params: {},
+            paramSchema: [],
+            manifest: {
+              assemblyId: 'booth_1',
+              name: 'MODON Organic Pavilion',
+              overallMm: [6600, 5400, 4200],
+              clashCount: 0,
+              verified: true,
+              parts: [
+                {
+                  partTag: 'P01',
+                  name: 'floor_slab',
+                  materialCode: 'TRAVERTINE_STONE',
+                  qty: 1,
+                  cutMm: [6600, 5400, 120],
+                  bboxMinMm: [-3300, -2700, 0],
+                  bboxMaxMm: [3300, 2700, 120],
+                  cncOps: [],
+                },
+                {
+                  partTag: 'P02',
+                  name: 'left_pier',
+                  materialCode: 'VENETIAN_PLASTER',
+                  qty: 1,
+                  cutMm: [1200, 3200, 4000],
+                  bboxMinMm: [-3100, -1600, 120],
+                  bboxMaxMm: [-1900, 1600, 4120],
+                  cncOps: [],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const t = computeSceneGeometricTakeoff(nodes);
+    // Total raw slab area = (300 - 20) + 30 = 310 m² (NOT truncated to only the 100 m² enclosed room!)
+    expect(t.slabBoxAreaM2).toBeCloseTo(310, 1);
+    expect(t.netFloorAreaM2).toBeGreaterThan(290);
+    // Custom booth plinth flooring captured separately & accurately: 6.6 * 5.4 = 35.64 m²
+    expect(t.boothFloorAreaM2).toBeCloseTo(35.64, 2);
+    expect(t.customBoothBoq?.length).toBe(1);
+    expect(t.customBoothBoq?.[0]?.description).toContain('MODON Organic Pavilion');
+
+    const boq = synthesizeStandaloneBoqFromTakeoff(t);
+    const mainFloor = boq.find((r) => r.code === 'FL-POR-01');
+    const boothFloor = boq.find((r) => r.code === 'FL-BTH-01');
+    const boothFab = boq.find((r) => r.code.startsWith('FAB-BTH'));
+    expect(mainFloor).toBeDefined();
+    expect(mainFloor!.qty).toBeGreaterThan(290);
+    expect(boothFloor).toBeDefined();
+    expect(boothFloor!.qty).toBeCloseTo(35.64, 1);
+    expect(boothFab).toBeDefined();
+    expect(boothFab!.division).toBe('joinery');
+  });
+
+  it('uses custom booth plinth flooring cleanly when building a standalone booth with no host Pascal slab', () => {
+    const nodes: Record<string, unknown> = {
+      booth_only: {
+        id: 'booth_only',
+        type: 'item',
+        name: 'FTS Exhibition Booth',
+        position: [0, 0, 0],
+        metadata: {
+          source: 'sculta-parametric',
+          kind: 'booth',
+          subtype: 'free-sculta-booth',
+          scultaAssembly: {
+            engineVersion: 'sculta-0.4.6',
+            sourceScript: 'plinth = box(6000, 5000, 100)',
+            params: {},
+            paramSchema: [],
+            manifest: {
+              assemblyId: 'booth_only',
+              name: 'FTS Exhibition Booth',
+              overallMm: [6000, 5000, 4000],
+              clashCount: 0,
+              verified: true,
+              parts: [
+                {
+                  partTag: 'P01',
+                  name: 'plinth',
+                  materialCode: 'CARPET_TILE',
+                  qty: 1,
+                  cutMm: [6000, 5000, 100],
+                  bboxMinMm: [-3000, -2500, 0],
+                  bboxMaxMm: [3000, 2500, 100],
+                  cncOps: [],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const t = computeSceneGeometricTakeoff(nodes);
+    expect(t.boothFloorAreaM2).toBeCloseTo(30, 1);
+    expect(t.netFloorAreaM2).toBeCloseTo(30, 1);
+    const boq = synthesizeStandaloneBoqFromTakeoff(t);
+    expect(boq.find((r) => r.code === 'FL-BTH-01')?.qty).toBeCloseTo(30, 1);
+    // Avoid double-counting the same 30 m² as FL-POR-01 when there is no separate building slab!
+    expect(boq.find((r) => r.code === 'FL-POR-01')).toBeUndefined();
+  });
 });
 
 /** Plan-furniture items as the model holds them. */

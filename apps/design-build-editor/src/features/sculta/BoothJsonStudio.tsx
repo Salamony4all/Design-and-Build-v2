@@ -13,6 +13,7 @@ import {
   MapPin,
   Maximize2,
   MinusCircle,
+  Play,
   Sparkles,
   Trash2,
   Upload,
@@ -24,9 +25,11 @@ import {
   removeBoothFromScene,
   runProgressiveScultaBoothBuild,
   runProgressiveScultaPolish,
+  type ProgressiveResumeCheckpoint,
   type ProgressiveStageProgress,
   type SceneAnchorContext,
 } from './booth-builder-client';
+import { exportSelectedItem3D, type Item3DExportFormat } from './model-3d-export';
 import { resizeReferenceImageFile } from './wall-image';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
@@ -84,6 +87,8 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [previewModal, setPreviewModal] = useState<PreviewModalState | null>(null);
+  const [resumeCheckpoint, setResumeCheckpoint] = useState<ProgressiveResumeCheckpoint | null>(null);
+  const [exportBusy, setExportBusy] = useState<Item3DExportFormat | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const refInput = useRef<HTMLInputElement | null>(null);
@@ -107,6 +112,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
       setError(null);
       setWarnings([]);
       setPreviewModal(null);
+      setResumeCheckpoint(null);
     }
   }, [boothResetVersion]);
 
@@ -129,11 +135,13 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingBoothAutoBuild, pickedBoothPoint]);
 
-  async function handleProgressiveBuild(skipPointPrompt = false) {
-    if (!refImg && !prompt.trim()) return;
+  async function handleProgressiveBuild(skipPointPrompt = false, resumeFrom?: ProgressiveResumeCheckpoint | null) {
+    if (!resumeFrom && !refImg && !prompt.trim()) return;
 
-    const liveAnchor = inspectBoothPlacementContext(usePlacementPickStore.getState().pickedBoothPoint);
-    if (!skipPointPrompt && liveAnchor.mode === 'open-floor' && onRequestPickPoint) {
+    const liveAnchor = resumeFrom
+      ? resumeFrom.anchor
+      : inspectBoothPlacementContext(usePlacementPickStore.getState().pickedBoothPoint);
+    if (!resumeFrom && !skipPointPrompt && liveAnchor.mode === 'open-floor' && onRequestPickPoint) {
       onRequestPickPoint(true);
       return;
     }
@@ -145,20 +153,28 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     setBusy(true);
     setError(null);
     setWarnings([]);
-    setStageProgress([]);
-    setLivePreviewPng(null);
-    setPlanTitle(null);
-    setStepText('Inspecting photo & planning progressive stages…');
+    if (!resumeFrom) {
+      setResumeCheckpoint(null);
+      setStageProgress([]);
+      setLivePreviewPng(null);
+      setPlanTitle(null);
+      setStepText('Inspecting photo & planning progressive stages…');
+    } else {
+      setPlanTitle(resumeFrom.plan.title);
+      setStepText(`Resuming "${resumeFrom.plan.title}" from stage ${Math.min(resumeFrom.nextStageIndex + 1, resumeFrom.stages.length)}…`);
+    }
 
-    let clearedPin = false;
+    let clearedPin = Boolean(resumeFrom?.liveNodeId);
     try {
       const built = await runProgressiveScultaBoothBuild({
         prompt: prompt.trim() || undefined,
         referenceImageDataUrl: refImg?.dataUrl,
         referenceImageTitle: refImg?.title,
         anchor: liveAnchor,
+        resumeFrom: resumeFrom ?? undefined,
         signal: ac.signal,
         onStatus: (msg) => setStepText(msg),
+        onCheckpoint: (cp) => setResumeCheckpoint(cp),
         onPlanReady: (plan, progress) => {
           setPlanTitle(plan.title);
           setStageProgress(progress);
@@ -191,6 +207,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
       });
 
       if (!clearedPin) clearBoothPoint();
+      setResumeCheckpoint(null);
       setWarnings(built.warnings);
       const dimsLabel = `${(built.overallMm[0] / 1000).toFixed(1)}×${(built.overallMm[1] / 1000).toFixed(1)}×${(built.overallMm[2] / 1000).toFixed(1)} m`;
       const partsSummary = `${dimsLabel} · ${built.partCount} CAD parts · ${built.stagesCompleted}/${built.totalStages} stages · ${built.clashCount === 0 ? '0 Clash' : `${built.clashCount} overlap`}`;
@@ -210,13 +227,27 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
       onBuilt?.({ scultaItemIds: [built.nodeId], boothGroupId: built.boothGroupId });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setStepText('Stopped (stages built so far remain in your 3D model).');
+        setStepText('Paused mid-flight (stages built so far remain in 3D — click Resume to continue).');
       } else {
         setError(err instanceof Error ? err.message : 'Progressive booth build failed.');
         setStepText(null);
       }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleExportBuilt3D(format: Item3DExportFormat) {
+    if (!lastBuilt || exportBusy) return;
+    setExportBusy(format);
+    setError(null);
+    try {
+      const res = await exportSelectedItem3D(lastBuilt.nodeId, format);
+      setStepText(`Downloaded ${res.filename}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Export .${format.toUpperCase()} failed.`);
+    } finally {
+      setExportBusy(null);
     }
   }
 
@@ -289,11 +320,20 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     if (!lastBuilt || busy) return;
     removeBoothFromScene(lastBuilt.boothGroupId, onInvalidate);
     setBoothDraft({ lastBuilt: null });
+    setResumeCheckpoint(null);
     setStageProgress([]);
     setLivePreviewPng(null);
     setWarnings([]);
     setStepText('Removed booth from current model.');
   }
+
+  const remainingResumeStages = useMemo(() => {
+    if (!resumeCheckpoint) return 0;
+    const remStages = resumeCheckpoint.stages
+      .slice(resumeCheckpoint.nextStageIndex)
+      .filter((s) => !s.skipBuild).length;
+    return remStages > 0 ? remStages : 1; // 1 = polish/finalize pass remaining
+  }, [resumeCheckpoint]);
 
   const hasExactAnchor = anchor.mode === 'picked-point' || anchor.mode === 'selected-wall';
 
@@ -744,13 +784,37 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
       )}
 
       {/* Primary Unified Action */}
-      <div style={{ display: 'flex', gap: 6 }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {resumeCheckpoint && !busy && (
+          <button
+            type="button"
+            className="db-wall-btn"
+            style={{
+              flex: '1 1 100%',
+              justifyContent: 'center',
+              padding: '8px 12px',
+              fontSize: 11.5,
+              background: '#0f766e',
+              color: '#ffffff',
+            }}
+            onClick={() => void handleProgressiveBuild(true, resumeCheckpoint)}
+          >
+            <Play size={13} />
+            Resume Build ({remainingResumeStages}{' '}
+            {resumeCheckpoint.nextStageIndex >= resumeCheckpoint.stages.length
+              ? 'polish pass left'
+              : remainingResumeStages === 1
+                ? 'stage left'
+                : 'stages left'}
+            )
+          </button>
+        )}
         <button
           type="button"
           className="db-wall-btn"
           style={{ flex: 1, justifyContent: 'center', padding: '8px 12px', fontSize: 11.5 }}
           disabled={busy || (!refImg && !prompt.trim())}
-          onClick={() => void handleProgressiveBuild(false)}
+          onClick={() => void handleProgressiveBuild(false, null)}
         >
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
           {busy
@@ -875,8 +939,24 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
               </button>
             </div>
             <div style={{ fontSize: 10.5, color: '#334155' }}>{lastBuilt.summary}</div>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+              {(['glb', 'step', 'obj'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  className="db-wall-chip"
+                  disabled={busy || exportBusy !== null}
+                  onClick={() => void handleExportBuilt3D(fmt)}
+                  style={{ fontSize: 9.5, padding: '2px 6px' }}
+                  title={`Export this 3D booth as .${fmt.toUpperCase()}`}
+                >
+                  {exportBusy === fmt ? <Loader2 size={9} className="animate-spin" /> : <Download size={9} />}
+                  .{fmt.toUpperCase()}
+                </button>
+              ))}
+            </div>
             <div style={{ fontSize: 10, color: '#64748b' }}>
-              {lastBuilt.modelUsed ? `Progressive Sculta by ${lastBuilt.modelUsed}` : 'Progressive Sculta'} · Click thumbnail to enlarge, drag in 3D, or click Refine 1:1.
+              {lastBuilt.modelUsed ? `Progressive Sculta by ${lastBuilt.modelUsed}` : 'Progressive Sculta'} · Click thumbnail to enlarge, select in 3D → Edit to stretch points.
             </div>
           </div>
         </div>
@@ -974,6 +1054,30 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
                       </button>
                     </div>
                   )}
+                  {lastBuilt && (['glb', 'step', 'obj'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleExportBuilt3D(fmt)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '5px 9px',
+                        borderRadius: 7,
+                        border: '1px solid #cbd5e1',
+                        background: '#f8fafc',
+                        color: '#0f172a',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {exportBusy === fmt ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                      .{fmt.toUpperCase()}
+                    </button>
+                  ))}
                   {previewModal.cadPngDataUrl && (
                     <a
                       href={previewModal.cadPngDataUrl}

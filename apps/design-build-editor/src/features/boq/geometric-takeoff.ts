@@ -31,6 +31,12 @@ export interface GeometricTakeoff {
   dryFloorAreaM2?: number;
   /** Raw slab polygon / bounding ROI area before net deductions (m²). */
   slabBoxAreaM2?: number;
+  /** Number of Pascal floor slabs measured across the session. */
+  slabCount?: number;
+  /** Additional open/plaza slab area outside enclosed walls (m²). */
+  openSlabAreaM2?: number;
+  /** Total floor/plinth area contributed by custom built 3D booths/pavilions in the session (m²). */
+  boothFloorAreaM2?: number;
   /** Count of enclosed rooms detected by 2D wall-enclosure analysis. */
   roomCount?: number;
   /** How floor/ceiling areas were measured. */
@@ -82,6 +88,8 @@ export interface GeometricTakeoff {
   structureAddonBoq?: StructureAddonBoqRow[];
   /** Deterministic Division 2 BOQ rows for saved Sculta Medallion / Botanical Feature Walls. */
   featureWallAddonBoq?: FeatureWallBoqRow[];
+  /** Deterministic Division 2 BOQ rows for custom AI/Sculta built booths & pavilions in the session. */
+  customBoothBoq?: StandaloneBoqRow[];
 }
 
 export interface StandaloneBoqRow {
@@ -153,6 +161,8 @@ export function computeSceneGeometricTakeoff(
   let maxZ = -Infinity;
 
   let slabAreaM2 = 0;
+  let slabCount = 0;
+  let hasUserEditedSlab = false;
   let doorsTotal = 0;
   let doorsSingle = 0;
   let doorsDouble = 0;
@@ -200,7 +210,24 @@ export function computeSceneGeometricTakeoff(
       const poly = (n.polygon as unknown[])
         .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
         .map((p) => [Number(p[0]), Number(p[1])] as [number, number]);
-      slabAreaM2 += shoelaceArea(poly);
+      let thisArea = shoelaceArea(poly);
+      if (Array.isArray(n.holes)) {
+        for (const rawHole of n.holes as unknown[]) {
+          if (!Array.isArray(rawHole)) continue;
+          const hole = rawHole
+            .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+            .map((p) => [Number(p[0]), Number(p[1])] as [number, number]);
+          thisArea = Math.max(0, thisArea - shoelaceArea(hole));
+        }
+      }
+      if (thisArea > 0.05) {
+        slabAreaM2 += thisArea;
+        slabCount++;
+        const sMeta = (n.metadata && typeof n.metadata === 'object' ? (n.metadata as Record<string, unknown>) : {});
+        if (sMeta.userEdited || sMeta.userModified || sMeta.manualSlabTreatment || sMeta.boothGroupId) {
+          hasUserEditedSlab = true;
+        }
+      }
       continue;
     }
 
@@ -361,18 +388,122 @@ export function computeSceneGeometricTakeoff(
     items: itemInputs,
   });
 
-  // Floor & ceiling area: prefer true enclosed net internal area (excluding exterior
-  // courtyards/H-shape recesses AND solid wall/column footprints) whenever walls form
-  // valid closed spaces. Fall back cleanly to explicit slab polygon or wall envelope for
-  // open/partial test scenes without enclosed walls.
+  // Floor & ceiling area:
+  // 1. When walls form enclosed rooms, start from exact Net Internal Room Area (excluding
+  //    H-shaped exterior courtyards and solid wall footprints).
+  // 2. Account properly for ALL Pascal slabs in the session: if the user expanded the floor
+  //    slab beyond the building's wall envelope (e.g. plaza / exhibition hall floor), edited
+  //    slab geometry, or added extra slabs in the session, include the open slab area beyond
+  //    the enclosed wall bounding box without breaking tight H-shape ROI slab tests.
+  // 3. Measure every custom AI/Sculta built booth/pavilion's floor/plinth area in the
+  //    session (excluding Track 1 structureAddon platforms already counted by FAB-PLT).
   let netFloorAreaM2 = slabAreaM2;
+  let ceilingAreaM2 = slabAreaM2;
+  let openSlabAreaM2 = 0;
   let measurementMethod: GeometricTakeoff['measurementMethod'] = slabAreaM2 > 1 ? 'slab-polygon' : 'envelope-fallback';
+  const wallBboxAreaM2 =
+    Number.isFinite(minX) && maxX > minX && maxZ > minZ ? (maxX - minX) * (maxZ - minZ) : 0;
+
   if (enclosed.hasEnclosedSpace) {
     netFloorAreaM2 = enclosed.netInternalFloorAreaM2;
+    ceilingAreaM2 = enclosed.netInternalFloorAreaM2;
     measurementMethod = 'enclosed-rooms';
-  } else if (!(netFloorAreaM2 > 1) && Number.isFinite(minX) && maxX > minX && maxZ > minZ) {
-    netFloorAreaM2 = (maxX - minX) * (maxZ - minZ) * 0.85;
+    const extraBeyondWallBox =
+      slabAreaM2 > 0 && wallBboxAreaM2 > 0
+        ? Math.max(0, slabAreaM2 - wallBboxAreaM2)
+        : 0;
+    if (extraBeyondWallBox > 1.0 || slabCount > 1 || (hasUserEditedSlab && slabAreaM2 > enclosed.grossEnclosedAreaM2 + 1)) {
+      openSlabAreaM2 =
+        extraBeyondWallBox > 1.0
+          ? extraBeyondWallBox
+          : Math.max(0, slabAreaM2 - enclosed.grossEnclosedAreaM2);
+      netFloorAreaM2 += openSlabAreaM2;
+    }
+  } else if (!(netFloorAreaM2 > 1) && wallBboxAreaM2 > 0) {
+    netFloorAreaM2 = wallBboxAreaM2 * 0.85;
+    ceilingAreaM2 = netFloorAreaM2;
     measurementMethod = 'envelope-fallback';
+  }
+
+  // Measure custom built AI/Sculta booths & pavilions in the session (free-sculta-booth / kind=booth)
+  let boothFloorAreaM2 = 0;
+  const customBoothBoq: StandaloneBoqRow[] = [];
+  for (const n of nodes) {
+    if (n.type !== 'item') continue;
+    const meta = (n.metadata && typeof n.metadata === 'object' ? (n.metadata as Record<string, unknown>) : {});
+    if (meta.structureAddon) continue;
+    const sculta = meta.scultaAssembly as
+      | {
+          photoWall?: unknown;
+          manifest?: {
+            name?: string;
+            overallMm?: [number, number, number];
+            parts?: Array<{
+              name: string;
+              role?: string;
+              qty?: number;
+              bboxMinMm?: [number, number, number];
+              bboxMaxMm?: [number, number, number];
+            }>;
+          };
+        }
+      | undefined;
+    if (!sculta?.manifest || sculta.photoWall) continue;
+    const isBooth =
+      meta.subtype === 'free-sculta-booth' ||
+      meta.kind === 'booth' ||
+      typeof meta.boothGroupId === 'string';
+    if (!isBooth) continue;
+
+    const m = sculta.manifest;
+    const parts = Array.isArray(m.parts) ? m.parts : [];
+    const floorPart = parts.find(
+      (p) =>
+        p.role === 'plinth' ||
+        /^(?:floor_slab|floor_deck|platform_deck|booth_floor|base_slab|carpet)/i.test(p.name),
+    );
+    let areaM2 = 0;
+    if (floorPart?.bboxMinMm && floorPart?.bboxMaxMm) {
+      const dx = Math.abs(floorPart.bboxMaxMm[0] - floorPart.bboxMinMm[0]) / 1000;
+      const dy = Math.abs(floorPart.bboxMaxMm[1] - floorPart.bboxMinMm[1]) / 1000;
+      areaM2 = dx * dy;
+    } else if (Array.isArray(m.overallMm) && m.overallMm.length >= 2) {
+      areaM2 = (Math.abs(m.overallMm[0]) / 1000) * (Math.abs(m.overallMm[1]) / 1000);
+    }
+    if (areaM2 > 0.25) boothFloorAreaM2 += areaM2;
+
+    const [wMm = 4000, dMm = 3000, hMm = 3000] = m.overallMm ?? [];
+    const title = String(n.name || meta.boothTitle || m.name || 'Custom Sculpted Booth');
+    const footprintM2 = r2(Math.max(1, areaM2 || (wMm * dMm) / 1e6));
+    const estRate = Math.max(1800, Math.round((footprintM2 * 380) / 50) * 50);
+    customBoothBoq.push({
+      id: `std_FAB-BTH_${String(n.id || customBoothBoq.length + 1)}`,
+      sn: '',
+      code: 'FAB-BTH',
+      division: 'joinery',
+      category: 'Custom Joinery & Fabrication',
+      brand: 'Custom Sculta CAD',
+      model: title,
+      description: `Bespoke 3D fabricated exhibition pavilion / booth "${title}" (${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm, ${parts.length} CAD parts, ${footprintM2} m² footprint) complete with structural shell, joinery, lighting and signage.`,
+      qty: 1,
+      unit: 'Set',
+      rate: estRate,
+      amount: estRate,
+      basis: `Measured from compiled 3D Sculta booth (${Math.round(wMm)}×${Math.round(dMm)}×${Math.round(hMm)} mm · ${parts.length} parts · ${footprintM2} m² floor plinth)`,
+      dimensionsMm: `${Math.round(wMm)}x${Math.round(dMm)}x${Math.round(hMm)}mm`,
+      leadTimeDays: 28,
+      finishes: [
+        { role: 'Primary Shell', code: 'Sculpted Finish', name: 'Bespoke architectural finish', hex: '#D8CFC2' },
+        { role: 'Lighting / Accents', code: 'LED 2700K/RGB', name: 'Integrated architectural LED', hex: '#FDE68A' },
+      ],
+      tagKeys: [`node:${String(n.id || '')}`],
+    });
+  }
+
+  if (!(slabAreaM2 > 1) && !enclosed.hasEnclosedSpace && boothFloorAreaM2 > 0.25) {
+    netFloorAreaM2 = boothFloorAreaM2;
+    ceilingAreaM2 = boothFloorAreaM2;
+    measurementMethod = 'slab-polygon';
   }
 
   // Compute exact interior-face wall paint & skirting when enclosed room geometry is known
@@ -478,7 +609,7 @@ export function computeSceneGeometricTakeoff(
 
   return {
     netFloorAreaM2: r2(netFloorAreaM2),
-    ceilingAreaM2: r2(netFloorAreaM2),
+    ceilingAreaM2: r2(ceilingAreaM2),
     ...(enclosed.hasEnclosedSpace
       ? {
           grossEnclosedAreaM2: r2(enclosed.grossEnclosedAreaM2),
@@ -489,7 +620,9 @@ export function computeSceneGeometricTakeoff(
           rooms: enclosed.rooms,
         }
       : {}),
-    ...(slabAreaM2 > 0 ? { slabBoxAreaM2: r2(slabAreaM2) } : {}),
+    ...(slabAreaM2 > 0 ? { slabBoxAreaM2: r2(slabAreaM2), slabCount } : {}),
+    ...(openSlabAreaM2 > 0 ? { openSlabAreaM2: r2(openSlabAreaM2) } : {}),
+    ...(boothFloorAreaM2 > 0 ? { boothFloorAreaM2: r2(boothFloorAreaM2) } : {}),
     measurementMethod,
     solidWallLengthLm: r2(solidWallLengthLm),
     solidWallGrossAreaM2: r2(solidWallGrossAreaM2),
@@ -525,6 +658,7 @@ export function computeSceneGeometricTakeoff(
     furnitureGroups,
     ...(structureAddonBoq.length ? { structureAddonBoq } : {}),
     ...(featureWallAddonBoq.length ? { featureWallAddonBoq } : {}),
+    ...(customBoothBoq.length ? { customBoothBoq } : {}),
   };
 }
 
@@ -874,8 +1008,8 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
     });
   }
 
-  // Append deterministic Division 2 rows for saved Structure Add-ons (Canopy & Shell)
-  // and Botanical / Medallion Feature Walls without duplicating parent walls or items.
+  // Append deterministic Division 2 rows for saved Structure Add-ons (Canopy & Shell),
+  // Botanical / Medallion Feature Walls, and custom AI/Sculta built Booths without duplicating parent walls or items.
   for (const sRow of [...(takeoff.structureAddonBoq ?? []), ...(takeoff.featureWallAddonBoq ?? [])]) {
     rows.push({
       id: sRow.id,
@@ -896,6 +1030,9 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
       finishes: sRow.finishes.map((f) => ({ ...f })),
       tagKeys: [...sRow.tagKeys],
     });
+  }
+  for (const bRow of takeoff.customBoothBoq ?? []) {
+    rows.push({ ...bRow, finishes: bRow.finishes.map((f) => ({ ...f })), tagKeys: [...(bRow.tagKeys ?? [])] });
   }
 
   // Division 3: Architectural Fit-Out & MEP Measured Surfaces
@@ -950,23 +1087,45 @@ export function synthesizeStandaloneBoqFromTakeoff(takeoff: GeometricTakeoff): S
   );
   const floorBasis =
     takeoff.measurementMethod === 'enclosed-rooms' && takeoff.grossEnclosedAreaM2
-      ? `Net internal ${takeoff.netFloorAreaM2} m² across ${takeoff.roomCount ?? 1} enclosed spaces (gross ${takeoff.grossEnclosedAreaM2} m² less ${takeoff.wallFootprintAreaM2 ?? 0} m² wall footprint; excl. exterior recesses)`
-      : `3D slab area ${takeoff.netFloorAreaM2} m²`;
-  addFitout(
-    'FL-POR-01',
-    'Commercial Porcelain / Carpet Floor Finish',
-    'Floor Finishes',
-    'Supply and installation of RAK Ceramics 600x600mm porcelain / Interface carpet tile floor finish over Mapei cementitious self-leveling screed across measured net internal floor area.',
-    takeoff.netFloorAreaM2,
-    'Sqm',
-    18,
-    floorBasis,
-    [
-      { role: 'Field Tile / Carpet', code: 'RAK Atlas Warm', name: 'Warm Limestone Matt', hex: '#D8CFC2' },
-      { role: 'Grout / Trim', code: 'RAL 7035', name: 'Light Grey Epox', hex: '#CBD0D3' },
-    ],
-    'RAK Ceramics',
-  );
+      ? takeoff.openSlabAreaM2 && takeoff.openSlabAreaM2 > 0
+        ? `Net internal ${r2(takeoff.netFloorAreaM2 - takeoff.openSlabAreaM2)} m² (${takeoff.roomCount ?? 1} enclosed spaces) + ${takeoff.openSlabAreaM2} m² open/additional slab area across ${takeoff.slabCount ?? 1} slab(s) = ${takeoff.netFloorAreaM2} m²`
+        : `Net internal ${takeoff.netFloorAreaM2} m² across ${takeoff.roomCount ?? 1} enclosed spaces (gross ${takeoff.grossEnclosedAreaM2} m² less ${takeoff.wallFootprintAreaM2 ?? 0} m² wall footprint; excl. exterior recesses)`
+      : `3D slab area ${takeoff.netFloorAreaM2} m²${takeoff.slabCount && takeoff.slabCount > 1 ? ` across ${takeoff.slabCount} slabs` : ''}`;
+  const hasHostSlabOrRooms = (takeoff.slabBoxAreaM2 ?? 0) > 1 || takeoff.measurementMethod === 'enclosed-rooms';
+  const boothFloorM2 = takeoff.boothFloorAreaM2 ?? 0;
+  if (hasHostSlabOrRooms || boothFloorM2 <= 0.25) {
+    addFitout(
+      'FL-POR-01',
+      'Commercial Porcelain / Carpet Floor Finish',
+      'Floor Finishes',
+      'Supply and installation of RAK Ceramics 600x600mm porcelain / Interface carpet tile floor finish over Mapei cementitious self-leveling screed across measured net floor slab area.',
+      takeoff.netFloorAreaM2,
+      'Sqm',
+      18,
+      floorBasis,
+      [
+        { role: 'Field Tile / Carpet', code: 'RAK Atlas Warm', name: 'Warm Limestone Matt', hex: '#D8CFC2' },
+        { role: 'Grout / Trim', code: 'RAL 7035', name: 'Light Grey Epox', hex: '#CBD0D3' },
+      ],
+      'RAK Ceramics',
+    );
+  }
+  if (boothFloorM2 > 0.25) {
+    addFitout(
+      'FL-BTH-01',
+      'Custom Exhibition Booth Raised Plinth / Carpet Flooring',
+      'Floor Finishes',
+      'Supply and installation of raised architectural plinth / exhibition floor finish across custom 3D built booth(s) in this session, complete with leveling sub-frame and edge trim.',
+      boothFloorM2,
+      'Sqm',
+      28,
+      `Measured across custom built 3D booth plinth(s) in session (${boothFloorM2} m²)`,
+      [
+        { role: 'Plinth Surface', code: 'Exhibition Deck', name: 'Raised plinth / commercial carpet', hex: '#D8CFC2' },
+      ],
+      'Custom Fabrication',
+    );
+  }
   addFitout(
     'CL-GYP-01',
     'Suspended Gypsum Board Ceiling System',

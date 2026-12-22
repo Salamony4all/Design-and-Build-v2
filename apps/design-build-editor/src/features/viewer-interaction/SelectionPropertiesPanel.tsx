@@ -9,11 +9,13 @@ import {
   ArrowLeftRight,
   Box,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   Layers,
   Link2,
   Loader2,
+  Maximize2,
   MoveHorizontal,
   Paintbrush,
   PenLine,
@@ -30,6 +32,8 @@ import { useScene } from '@pascal-app/core';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { useWallDone, wallEditRequests, type WallDoneRef } from '../sculta/wall-edit-session';
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
+import { BoothEditStudio } from '../sculta/BoothEditStudio';
+import { exportSelectedItem3D, type Item3DExportFormat } from '../sculta/model-3d-export';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { StructureAddonStudio } from '../sculta/StructureAddonStudio';
 import { WALL_IMAGE_ACCEPT } from '../sculta/wall-image';
@@ -908,11 +912,14 @@ function ScultaItemStudioSection({
   React.useLayoutEffect(() => requests.cancel, [requests]);
   const [pending, setPending] = useState<'params' | 'reference' | null>(null);
   const [canvasItem, setCanvasItem] = useState<string | null>(null);
+  const [boothCanvasItem, setBoothCanvasItem] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState<Item3DExportFormat | null>(null);
   const scultaKey = sculta?.sourceScript ? `${sculta.sourceScript.length}:${JSON.stringify(sculta.params)}` : '';
   useEffect(() => {
     setShowSliders(false);
     setAddStructure(false);
     setCanvasItem(null);
+    setBoothCanvasItem(null);
   }, [itemId]);
   function discard() {
     requests.cancel();
@@ -932,7 +939,7 @@ function ScultaItemStudioSection({
   }
   React.useLayoutEffect(resetDraft, [itemId, scultaKey, sculta?.referenceImageDataUrl, sculta?.photoWall]);
 
-  useWallDone(done, !structureAddon && !addStructure && !canvasItem && sculta && (pending || busy) ? async (close) => {
+  useWallDone(done, !structureAddon && !addStructure && !canvasItem && !boothCanvasItem && sculta && (pending || busy) ? async (close) => {
     if (busy || !pending) return;
     await commit(pending, close);
   } : undefined);
@@ -1014,6 +1021,35 @@ function ScultaItemStudioSection({
           onInvalidate={onInvalidate}
           savedManifest={sculta?.manifest}
         />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginTop: 8, paddingTop: 6, borderTop: '1px solid rgba(148,163,184,0.22)' }}>
+          <span style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginRight: 2 }}>Export 3D:</span>
+          {(['glb', 'step', 'obj', 'stl', 'svg'] as const).map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              className="db-wall-chip"
+              disabled={exportBusy !== null}
+              onClick={async () => {
+                setExportBusy(fmt);
+                setStatus(null);
+                try {
+                  const res = await exportSelectedItem3D(itemId, fmt);
+                  setStatus(`Downloaded ${res.filename}`);
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : `Export .${fmt.toUpperCase()} failed`);
+                } finally {
+                  setExportBusy(null);
+                }
+              }}
+              style={{ fontSize: 10, padding: '2px 6px' }}
+              title={`Download this 3D structure as .${fmt.toUpperCase()}`}
+            >
+              {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+              .{fmt.toUpperCase()}
+            </button>
+          ))}
+        </div>
+        {status && <div style={{ fontSize: 11, color: '#0f766e', marginTop: 4 }}>{status}</div>}
       </section>
     );
   }
@@ -1040,6 +1076,31 @@ function ScultaItemStudioSection({
     const hostId = typeof node.wallId === 'string' ? node.wallId : sculta.hostWallContext?.wallId;
     return <SavedPhotoWallEditor done={done} wallPaint={hostId ? getManualWallTreatment(hostId).paintHex : undefined} itemId={itemId} onInvalidate={onInvalidate} onClose={() => setCanvasItem(null)} />;
   }
+
+  if (boothCanvasItem === itemId && sculta?.manifest && !sculta.photoWall) {
+    return (
+      <BoothEditStudio
+        itemId={itemId}
+        sculta={sculta}
+        nodeName={typeof node.name === 'string' && node.name.trim() ? node.name : '3D Booth'}
+        onClose={() => setBoothCanvasItem(null)}
+        onInvalidate={onInvalidate}
+      />
+    );
+  }
+
+  const handleExport3D = async (format: Item3DExportFormat) => {
+    setExportBusy(format);
+    setStatus(null);
+    try {
+      const res = await exportSelectedItem3D(itemId, format);
+      setStatus(`Downloaded ${res.filename}`);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : `Export .${format.toUpperCase()} failed`);
+    } finally {
+      setExportBusy(null);
+    }
+  };
 
   if (sculta?.manifest) {
     const m = sculta.manifest;
@@ -1074,10 +1135,38 @@ function ScultaItemStudioSection({
               Edit on canvas
             </button>
           ) : (
-            <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
-              <Layers size={11} /> Attach Canopy / Shell
-            </button>
+            <>
+              <button
+                type="button"
+                className="db-wall-chip on"
+                disabled={busy}
+                onClick={() => { discard(); setBoothCanvasItem(itemId); }}
+                title="Open interactive 2D Plan & Front canvas to stretch booth, move/resize parts, or drag straight/curved points"
+              >
+                <Maximize2 size={11} /> Edit Geometry (Points / Stretch)
+              </button>
+              <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
+                <Layers size={11} /> Attach Canopy / Shell
+              </button>
+            </>
           )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+          <span style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginRight: 2 }}>Export 3D:</span>
+          {(['glb', 'step', 'obj', 'stl', 'svg'] as const).map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              className="db-wall-chip"
+              disabled={busy || exportBusy !== null}
+              onClick={() => void handleExport3D(fmt)}
+              style={{ fontSize: 10, padding: '2px 6px' }}
+              title={`Download this 3D model as .${fmt.toUpperCase()}`}
+            >
+              {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+              .{fmt.toUpperCase()}
+            </button>
+          ))}
         </div>
         {sculta.aiNote && (
           <div
@@ -1265,7 +1354,7 @@ function ScultaItemStudioSection({
       <div className="db-wall-studio__head">
         <span><Box size={13} /> Standalone Booth / Kiosk / Joinery</span>
       </div>
-      <div style={{ marginBottom: 6 }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
         <button
           type="button"
           className="db-wall-chip"
@@ -1275,6 +1364,20 @@ function ScultaItemStudioSection({
         >
           <Layers size={11} /> Attach Canopy / Shell Add-on
         </button>
+        {(['glb', 'obj'] as const).map((fmt) => (
+          <button
+            key={fmt}
+            type="button"
+            className="db-wall-chip"
+            disabled={busy || exportBusy !== null}
+            onClick={() => void handleExport3D(fmt)}
+            style={{ fontSize: 10, padding: '2px 6px' }}
+            title={`Download this 3D item as .${fmt.toUpperCase()}`}
+          >
+            {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+            .{fmt.toUpperCase()}
+          </button>
+        ))}
       </div>
       {itemAssetDims && itemAssetDims.length >= 3 && (
         <div

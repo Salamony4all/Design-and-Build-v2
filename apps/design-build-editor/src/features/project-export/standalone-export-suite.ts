@@ -47,6 +47,9 @@ export type StandaloneExportKind =
   | 'FF&E Schedule'
   | 'Shop Drawings (CAD/PDF)'
   | 'Drawing Package'
+  | '3D Model (.glb)'
+  | '3D Model (.obj)'
+  | '3D Model (.stl)'
   | 'Scene JSON'
   | 'Photorealistic Renders'
   | 'Extraction Audit'
@@ -1897,7 +1900,14 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
   }
 
   const snap = resolveSnapshotData(effectiveCtx);
-  if (kind !== 'Drawing Package' && kind !== 'Scene JSON' && kind !== 'Photorealistic Renders') {
+  if (
+    kind !== 'Drawing Package' &&
+    kind !== 'Scene JSON' &&
+    kind !== '3D Model (.glb)' &&
+    kind !== '3D Model (.obj)' &&
+    kind !== '3D Model (.stl)' &&
+    kind !== 'Photorealistic Renders'
+  ) {
     progress('Finding products in the brand catalogue…', 0.1);
     await applyBrandCatalogue(snap);
   }
@@ -1997,6 +2007,16 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     downloadBlob(blob, filename);
     return { fileCount: 1, filename };
   }
+  if (kind === '3D Model (.glb)' || kind === '3D Model (.obj)' || kind === '3D Model (.stl)') {
+    const fmt = kind === '3D Model (.glb)' ? 'glb' : kind === '3D Model (.obj)' ? 'obj' : 'stl';
+    progress(`Exporting full 3D model (.${fmt.toUpperCase()})…`, 0.4);
+    const { buildFullScene3DBlob } = await import('@/features/sculta/model-3d-export');
+    const blob = await buildFullScene3DBlob(fmt);
+    const filename = `${snap.slug}_3D_Model.${fmt}`;
+    downloadBlob(blob, filename);
+    progress('Download ready', 1);
+    return { fileCount: 1, filename };
+  }
   if (kind === 'Scene JSON') {
     const blob = new Blob([JSON.stringify(snap.safeNodes, null, 2)], { type: 'application/json' });
     const filename = `${snap.slug}_Pascal_Scene.json`;
@@ -2039,6 +2059,15 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
     addFile('FF&E/FF&E_Schedule.xlsx', await makeFfeScheduleBlob(snap, await pictures()));
     addFile('FF&E/Mood_Board.pdf', await makeMoodBoardPdfBlob(snap, await pictures(), renders[0]?.imageUrl || views.overview));
     addFile('Model/Pascal_Scene.json', new Blob([JSON.stringify(snap.safeNodes, null, 2)], { type: 'application/json' }));
+    if (typeof window !== 'undefined') {
+      try {
+        progress('Exporting 3D Model (.glb)…', 0.72);
+        const { buildFullScene3DBlob } = await import('@/features/sculta/model-3d-export');
+        addFile('Model/Project_Model.glb', await buildFullScene3DBlob('glb'));
+      } catch {
+        // Non-fatal in headless / empty-mesh tests
+      }
+    }
     addFile('Reports/Extraction_Audit.pdf', await makeExtractionAuditPdfBlob(snap, await pictures()));
   }
 

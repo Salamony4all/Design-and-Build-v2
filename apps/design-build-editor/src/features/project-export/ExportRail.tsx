@@ -55,7 +55,10 @@ const GROUPS: { title: string; options: ExportOption[] }[] = [
     options: [
       { label: 'Shop Drawings (CAD/PDF)', name: 'Shop drawings', badge: 'DWG / DXF / PDF', Icon: Ruler },
       { label: 'Drawing Package', name: 'Drawing package', badge: 'ZIP', Icon: Ruler },
-      { label: 'Scene JSON', name: '3D model', badge: 'Scene JSON', Icon: Cuboid },
+      { label: '3D Model (.glb)', name: '3D model', badge: 'GLB', Icon: Cuboid },
+      { label: '3D Model (.obj)', name: '3D model (OBJ)', badge: 'OBJ', Icon: Cuboid },
+      { label: '3D Model (.stl)', name: '3D model (STL)', badge: 'STL', Icon: Cuboid },
+      { label: 'Scene JSON', name: 'Scene data', badge: 'JSON', Icon: Cuboid },
       { label: 'Extraction Audit', name: 'Extraction audit', badge: '3D takeoff', Icon: ScanSearch },
     ],
   },

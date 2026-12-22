@@ -555,6 +555,32 @@ export interface ProgressiveBoothBuildResult {
   warnings: string[];
 }
 
+export interface ProgressiveResumeCheckpoint {
+  plan: ProgressiveBuildPlan;
+  stages: ProgressiveStageStep[];
+  progress: ProgressiveStageProgress[];
+  boothGroupId: string;
+  liveNodeId: string | null;
+  currentScript: string;
+  latestCompiled: ScultaCompiledAssemblyResult | null;
+  hasFinalStepSvg: boolean;
+  stagesCompleted: number;
+  nextStageIndex: number;
+  failedStagesSummary: string[];
+  usedModels: string[];
+  anchor: SceneAnchorContext;
+  referenceImageDataUrl?: string;
+  referenceImageTitle?: string;
+  prompt?: string;
+}
+
+function isQuotaOrBillingStop(msg: string | null | undefined): boolean {
+  if (!msg) return false;
+  return /spending cap|spend cap|quota|billing|credit|limit exceeded|insufficient|resource_exhausted|\b429\b|invalid api key|unauthorized/i.test(
+    msg,
+  );
+}
+
 type StageStreamEvent =
   | { type: 'status'; message: string }
   | { type: 'plan'; plan: ProgressiveBuildPlan; stages: ProgressiveStageStep[]; modelUsed: string | null }
@@ -770,10 +796,12 @@ export async function runProgressiveScultaBoothBuild(opts: {
   referenceImageTitle?: string;
   anchor: SceneAnchorContext;
   replaceBoothGroupId?: string | null;
+  resumeFrom?: ProgressiveResumeCheckpoint | null;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
   onPlanReady?: (plan: ProgressiveBuildPlan, progress: ProgressiveStageProgress[]) => void;
   onStagesUpdate?: (progress: ProgressiveStageProgress[], latestPreviewPng?: string) => void;
+  onCheckpoint?: (checkpoint: ProgressiveResumeCheckpoint | null) => void;
   onStageNodeReady?: (partial: {
     nodeId: string;
     boothGroupId: string;
@@ -791,58 +819,72 @@ export async function runProgressiveScultaBoothBuild(opts: {
 }): Promise<ProgressiveBoothBuildResult> {
   opts.signal?.throwIfAborted();
 
-  if (opts.replaceBoothGroupId) {
+  const resume = opts.resumeFrom ?? null;
+  const activeAnchor = resume ? resume.anchor : opts.anchor;
+  const activeRefUrl = resume ? (resume.referenceImageDataUrl ?? opts.referenceImageDataUrl) : opts.referenceImageDataUrl;
+  const activeRefTitle = resume ? (resume.referenceImageTitle ?? opts.referenceImageTitle) : opts.referenceImageTitle;
+  const activePrompt = resume ? (opts.prompt?.trim() || resume.prompt) : opts.prompt;
+
+  if (!resume && opts.replaceBoothGroupId) {
     removeBoothFromScene(opts.replaceBoothGroupId, opts.onInvalidate);
   }
 
   const sceneAnchorPayload = {
-    mode: opts.anchor.mode,
-    ceilingHeightMm: opts.anchor.ceilingHeightMm,
-    selectedWallLengthMm: opts.anchor.selectedWallLengthMm,
-    selectedWallHeightMm: opts.anchor.selectedWallHeightMm,
-    availableFloorMm: opts.anchor.availableFloorMm,
+    mode: activeAnchor.mode,
+    ceilingHeightMm: activeAnchor.ceilingHeightMm,
+    selectedWallLengthMm: activeAnchor.selectedWallLengthMm,
+    selectedWallHeightMm: activeAnchor.selectedWallHeightMm,
+    availableFloorMm: activeAnchor.availableFloorMm,
   };
 
-  // ---- Stage 0: Visual Architectural Plan ----
-  let plan: ProgressiveBuildPlan | null = null;
-  let stages: ProgressiveStageStep[] = [];
-  const usedModels = new Set<string>();
+  // ---- Stage 0: Visual Architectural Plan (skipped when resuming mid-flight) ----
+  let plan: ProgressiveBuildPlan | null = resume ? resume.plan : null;
+  let stages: ProgressiveStageStep[] = resume ? resume.stages : [];
+  const usedModels = new Set<string>(resume ? resume.usedModels : []);
   const summarizeModels = (): string | null =>
     usedModels.size > 0 ? Array.from(usedModels).join(' + ') : null;
   let planError: string | null = null;
 
-  await callBoothStageStream(
-    {
-      stageKind: 'plan',
-      prompt: opts.prompt,
-      referenceImageDataUrl: opts.referenceImageDataUrl,
-      sceneAnchor: sceneAnchorPayload,
-    },
-    (ev) => {
-      if (ev.type === 'status') opts.onStatus?.(ev.message);
-      else if (ev.type === 'plan') {
-        plan = ev.plan;
-        stages = ev.stages;
-        if (ev.modelUsed) usedModels.add(ev.modelUsed);
-      } else if (ev.type === 'error') {
-        planError = ev.message;
-      }
-    },
-    opts.signal,
-  );
+  if (!resume) {
+    await callBoothStageStream(
+      {
+        stageKind: 'plan',
+        prompt: activePrompt,
+        referenceImageDataUrl: activeRefUrl,
+        sceneAnchor: sceneAnchorPayload,
+      },
+      (ev) => {
+        if (ev.type === 'status') opts.onStatus?.(ev.message);
+        else if (ev.type === 'plan') {
+          plan = ev.plan;
+          stages = ev.stages;
+          if (ev.modelUsed) usedModels.add(ev.modelUsed);
+        } else if (ev.type === 'error') {
+          planError = ev.message;
+        }
+      },
+      opts.signal,
+    );
 
-  if (planError || !plan) {
-    throw new Error(planError || 'Could not create progressive build plan.');
+    if (planError || !plan) {
+      throw new Error(planError || 'Could not create progressive build plan.');
+    }
   }
   const resolvedPlan = plan as ProgressiveBuildPlan;
 
-  const progress: ProgressiveStageProgress[] = stages.map((st) => ({
-    id: st.id,
-    shortLabel: st.shortLabel,
-    title: st.title,
-    status: st.skipBuild ? 'skipped' : 'pending',
-    detail: st.skipBuild ? st.title : undefined,
-  }));
+  const progress: ProgressiveStageProgress[] = resume
+    ? resume.progress.map((p, idx) =>
+        idx >= resume.nextStageIndex && p.status === 'failed'
+          ? { ...p, status: 'pending', detail: undefined }
+          : { ...p },
+      )
+    : stages.map((st) => ({
+        id: st.id,
+        shortLabel: st.shortLabel,
+        title: st.title,
+        status: st.skipBuild ? 'skipped' : 'pending',
+        detail: st.skipBuild ? st.title : undefined,
+      }));
   opts.onPlanReady?.(resolvedPlan, [...progress]);
 
   const buildableIndices = stages
@@ -853,30 +895,69 @@ export async function runProgressiveScultaBoothBuild(opts: {
   }
   const lastBuildableIdx = buildableIndices[buildableIndices.length - 1]!;
 
-  const boothGroupId = opts.replaceBoothGroupId ?? uid('booth');
+  const boothGroupId = resume ? resume.boothGroupId : opts.replaceBoothGroupId ?? uid('booth');
   const buildState: {
     liveNodeId: string | null;
     currentScript: string;
     latestCompiled: ScultaCompiledAssemblyResult | null;
     hasFinalStepSvg: boolean;
     stagesCompleted: number;
-  } = {
-    liveNodeId: null,
-    currentScript: '',
-    latestCompiled: null,
-    hasFinalStepSvg: false,
-    stagesCompleted: 0,
-  };
-  const failedStagesSummary: string[] = [];
+  } = resume
+    ? {
+        liveNodeId: resume.liveNodeId,
+        currentScript: resume.currentScript,
+        latestCompiled: resume.latestCompiled,
+        hasFinalStepSvg: resume.hasFinalStepSvg,
+        stagesCompleted: resume.stagesCompleted,
+      }
+    : {
+        liveNodeId: null,
+        currentScript: '',
+        latestCompiled: null,
+        hasFinalStepSvg: false,
+        stagesCompleted: 0,
+      };
+  const failedStagesSummary: string[] = resume ? [...resume.failedStagesSummary] : [];
   const warnings: string[] = [];
 
-  for (let i = 0; i < stages.length; i++) {
-    opts.signal?.throwIfAborted();
+  const emitCheckpoint = (nextStageIndex: number) => {
+    opts.onCheckpoint?.({
+      plan: resolvedPlan,
+      stages,
+      progress: progress.map((p) => ({ ...p })),
+      boothGroupId,
+      liveNodeId: buildState.liveNodeId,
+      currentScript: buildState.currentScript,
+      latestCompiled: buildState.latestCompiled,
+      hasFinalStepSvg: buildState.hasFinalStepSvg,
+      stagesCompleted: buildState.stagesCompleted,
+      nextStageIndex,
+      failedStagesSummary: [...failedStagesSummary],
+      usedModels: Array.from(usedModels),
+      anchor: activeAnchor,
+      referenceImageDataUrl: activeRefUrl,
+      referenceImageTitle: activeRefTitle,
+      prompt: activePrompt,
+    });
+  };
+
+  if (resume && buildState.latestCompiled?.previewPngBase64) {
+    opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64);
+  }
+
+  const startStageIndex = resume ? Math.max(0, Math.min(stages.length, resume.nextStageIndex)) : 0;
+
+  for (let i = startStageIndex; i < stages.length; i++) {
+    if (opts.signal?.aborted) {
+      emitCheckpoint(i);
+      opts.signal.throwIfAborted();
+    }
     const st = stages[i]!;
     if (st.skipBuild) continue;
 
     progress[i] = { ...progress[i]!, status: 'running', detail: 'Starting…' };
     opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+    emitCheckpoint(i);
 
     const isFirstBuildStage = !buildState.currentScript.trim();
     const isFinalStage = i === lastBuildableIdx;
@@ -911,8 +992,8 @@ export async function runProgressiveScultaBoothBuild(opts: {
           currentPreviewPngBase64: buildState.latestCompiled?.previewPngBase64 ?? undefined,
           existingParts,
           prevClashCount: buildState.latestCompiled?.manifest.clashCount ?? 0,
-          referenceImageDataUrl: opts.referenceImageDataUrl,
-          prompt: opts.prompt,
+          referenceImageDataUrl: activeRefUrl,
+          prompt: activePrompt,
           sceneAnchor: sceneAnchorPayload,
           isFirstBuildStage,
           isFinalStage,
@@ -935,7 +1016,12 @@ export async function runProgressiveScultaBoothBuild(opts: {
         opts.signal,
       );
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        progress[i] = { ...progress[i]!, status: 'pending', detail: 'Paused — click Resume' };
+        opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+        emitCheckpoint(i);
+        throw err;
+      }
       stageRes.err = err instanceof Error ? err.message : 'Stage request failed.';
     }
 
@@ -956,9 +1042,9 @@ export async function runProgressiveScultaBoothBuild(opts: {
         title: resolvedPlan.title,
         compiled: sc,
         modelUsed: summarizeModels(),
-        anchor: opts.anchor,
-        referenceImageDataUrl: opts.referenceImageDataUrl,
-        referenceImageTitle: opts.referenceImageTitle,
+        anchor: activeAnchor,
+        referenceImageDataUrl: activeRefUrl,
+        referenceImageTitle: activeRefTitle,
         onInvalidate: opts.onInvalidate,
       });
       opts.onStageNodeReady?.({
@@ -982,12 +1068,23 @@ export async function runProgressiveScultaBoothBuild(opts: {
         detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
       };
       opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
+      emitCheckpoint(i + 1);
     } else {
       const msg = stageRes.err || `Skipped ${st.shortLabel}`;
+      if (isQuotaOrBillingStop(msg)) {
+        progress[i] = { ...progress[i]!, status: 'failed', detail: 'Paused (API limit / cap)' };
+        opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+        emitCheckpoint(i);
+        const remainingCount = stages.slice(i).filter((s) => !s.skipBuild).length;
+        throw new Error(
+          `Build paused at "${st.shortLabel}" (${remainingCount} stage${remainingCount === 1 ? '' : 's'} left): ${msg}. Your completed 3D parts are saved — update your API key/limit in AI Studio and click Resume.`,
+        );
+      }
       progress[i] = { ...progress[i]!, status: 'failed', detail: msg.slice(0, 90) };
       warnings.push(`${st.shortLabel}: ${msg}`);
       failedStagesSummary.push(`${st.title}: ${st.instruction.slice(0, 140)}`);
       opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+      emitCheckpoint(i + 1);
     }
   }
 
@@ -1004,20 +1101,24 @@ export async function runProgressiveScultaBoothBuild(opts: {
     resolvedPlan.overhead.mode === 'hanging-rings',
   );
   if (
-    opts.referenceImageDataUrl &&
+    activeRefUrl &&
     (failedStagesSummary.length > 0 ||
       prePolishFloating.length > 0 ||
       buildState.latestCompiled.manifest.clashCount > 0)
   ) {
-    const polishStepIdx = progress.length;
-    progress.push({
+    const existingPolishIdx = progress.findIndex((p) => p.id === 'visual_polish');
+    const polishStepIdx = existingPolishIdx >= 0 ? existingPolishIdx : progress.length;
+    const polishEntry: ProgressiveStageProgress = {
       id: 'visual_polish',
       shortLabel: '1:1 Replica Polish',
       title: '1:1 Visual Replica & Clash Polish',
       status: 'running',
       detail: 'Comparing 4-view render against photo…',
-    });
+    };
+    if (existingPolishIdx >= 0) progress[polishStepIdx] = polishEntry;
+    else progress.push(polishEntry);
     opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
+    emitCheckpoint(stages.length);
 
     const polishRes: { compiled: ScultaCompiledAssemblyResult | null; script: string; err: string | null } = {
       compiled: null,
@@ -1040,8 +1141,8 @@ export async function runProgressiveScultaBoothBuild(opts: {
           existingContacts: (buildState.latestCompiled.manifest.contacts ?? []).slice(0, 120),
           prevClashCount: buildState.latestCompiled.manifest.clashCount,
           failedStagesSummary,
-          referenceImageDataUrl: opts.referenceImageDataUrl,
-          prompt: opts.prompt,
+          referenceImageDataUrl: activeRefUrl,
+          prompt: activePrompt,
         },
         (ev) => {
           if (ev.type === 'status') {
@@ -1059,7 +1160,12 @@ export async function runProgressiveScultaBoothBuild(opts: {
         opts.signal,
       );
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        progress[polishStepIdx] = { ...progress[polishStepIdx]!, status: 'pending', detail: 'Paused — click Resume' };
+        opts.onStagesUpdate?.([...progress], buildState.latestCompiled?.previewPngBase64 ?? undefined);
+        emitCheckpoint(stages.length);
+        throw err;
+      }
       polishRes.err = err instanceof Error ? err.message : 'Polish skipped.';
     }
 
@@ -1074,9 +1180,9 @@ export async function runProgressiveScultaBoothBuild(opts: {
         title: resolvedPlan.title,
         compiled: sc,
         modelUsed: summarizeModels(),
-        anchor: opts.anchor,
-        referenceImageDataUrl: opts.referenceImageDataUrl,
-        referenceImageTitle: opts.referenceImageTitle,
+        anchor: activeAnchor,
+        referenceImageDataUrl: activeRefUrl,
+        referenceImageTitle: activeRefTitle,
         onInvalidate: opts.onInvalidate,
       });
       opts.onStageNodeReady?.({
@@ -1100,6 +1206,13 @@ export async function runProgressiveScultaBoothBuild(opts: {
         detail: `${sc.manifest.parts.length} parts · ${sc.manifest.clashCount === 0 ? '0 clash' : `${sc.manifest.clashCount} overlap`}`,
       };
       opts.onStagesUpdate?.([...progress], sc.previewPngBase64 ?? undefined);
+    } else if (isQuotaOrBillingStop(polishRes.err)) {
+      progress[polishStepIdx] = { ...progress[polishStepIdx]!, status: 'failed', detail: 'Paused (API limit / cap)' };
+      opts.onStagesUpdate?.([...progress], buildState.latestCompiled.previewPngBase64 ?? undefined);
+      emitCheckpoint(stages.length);
+      throw new Error(
+        `1:1 Replica Polish paused due to API limit: ${polishRes.err}. Your built booth is saved — update your API key/limit in AI Studio and click Resume.`,
+      );
     } else {
       progress[polishStepIdx] = {
         ...progress[polishStepIdx]!,
@@ -1130,9 +1243,9 @@ export async function runProgressiveScultaBoothBuild(opts: {
               title: resolvedPlan.title,
               compiled: ev.compiled,
               modelUsed: summarizeModels(),
-              anchor: opts.anchor,
-              referenceImageDataUrl: opts.referenceImageDataUrl,
-              referenceImageTitle: opts.referenceImageTitle,
+              anchor: activeAnchor,
+              referenceImageDataUrl: activeRefUrl,
+              referenceImageTitle: activeRefTitle,
               onInvalidate: opts.onInvalidate,
             });
           }
@@ -1143,6 +1256,9 @@ export async function runProgressiveScultaBoothBuild(opts: {
       // Non-fatal: keep live GLB model already installed
     }
   }
+
+  // All stages + polish finished — clear resume checkpoint
+  opts.onCheckpoint?.(null);
 
   const finalCompiled = buildState.latestCompiled;
   return {
