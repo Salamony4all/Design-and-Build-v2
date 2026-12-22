@@ -155,7 +155,11 @@ async function callGeminiOnce(
     maxOutputTokens: opts.maxOutputTokens ?? 4096,
     ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
   };
-  if (opts.withThinking && /gemini-2\.5|gemini-3/i.test(model) && (opts.thinkingBudget ?? 0) > 0) {
+  if (
+    opts.withThinking &&
+    /gemini-2\.5|gemini-3|gemini-4|helium|hydrogen|neon|carbon/i.test(model) &&
+    (opts.thinkingBudget ?? 0) > 0
+  ) {
     generationConfig.thinkingConfig = { thinkingBudget: opts.thinkingBudget };
   }
 
@@ -168,7 +172,7 @@ async function callGeminiOnce(
       contents: [{ role: 'user', parts }],
       generationConfig,
     }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 32_000),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
   });
 
   if (!res.ok) {
@@ -204,7 +208,7 @@ export async function callBoothAi(
     requireScultaCode?: boolean;
   } = {},
 ): Promise<{ text: string | null; modelUsed: string | null; error?: string }> {
-  const timeoutMs = opts.timeoutMs ?? 32_000;
+  const timeoutMs = opts.timeoutMs ?? 90_000;
   const maxOutputTokens = opts.maxOutputTokens ?? 4096;
 
   if (resolved.providerType === 'openai-compatible' && resolved.baseUrl) {
@@ -277,8 +281,9 @@ export async function callBoothAi(
         });
 
       let resp = await invoke((opts.thinkingBudget ?? 0) > 0);
-      // Retry once after short backoff on transient 503 UNAVAILABLE / 429 overload spikes
-      if (!resp.ok && (resp.status === 503 || resp.status === 429)) {
+      const isBillingCap = resp.status === 429 && /spending cap|billing|monthly spend/i.test(resp.errorText ?? '');
+      // Retry once after short backoff on transient 503 UNAVAILABLE / rate-limit 429 spikes (never on billing cap)
+      if (!resp.ok && !isBillingCap && (resp.status === 503 || resp.status === 429)) {
         await new Promise((r) => setTimeout(r, 900));
         resp = await invoke((opts.thinkingBudget ?? 0) > 0);
       }
@@ -294,7 +299,7 @@ export async function callBoothAi(
       } else {
         lastErr = `${model}: ${resp.errorText || `HTTP ${resp.status}`}`;
         console.warn('[Booth AI] Gemini candidate failed:', lastErr);
-        if (resp.status === 401 || resp.status === 403) break;
+        if (resp.status === 401 || resp.status === 403 || isBillingCap) break;
       }
     } catch (err) {
       lastErr = `${model}: ${err instanceof Error ? err.message : String(err)}`;

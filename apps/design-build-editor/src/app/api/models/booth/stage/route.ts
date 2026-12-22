@@ -32,7 +32,7 @@ import type { ScultaCompiledAssemblyResult } from '../../../../../features/scult
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 const SceneAnchorSchema = z
   .object({
@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
             FREE_SCULTA_PLAN_PROMPT,
             userPrompt,
             refImg ? [refImg] : [],
-            { jsonMode: true, thinkingBudget: 512, maxOutputTokens: 2048, timeoutMs: 32_000 },
+            { jsonMode: true, thinkingBudget: 512, maxOutputTokens: 2048, timeoutMs: 90_000 },
           );
           if (!aiRes.text) {
             emit({ type: 'error', message: aiRes.error || 'AI could not produce an architectural build plan.' });
@@ -316,7 +316,7 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 768,
               maxOutputTokens: 6144,
-              timeoutMs: 42_000,
+              timeoutMs: 105_000,
               preferredModel: body.preferredModel,
               requireScultaCode: true,
             },
@@ -348,7 +348,7 @@ export async function POST(req: NextRequest) {
               {
                 thinkingBudget: 384,
                 maxOutputTokens: 6144,
-                timeoutMs: 32_000,
+                timeoutMs: 65_000,
                 preferredModel: aiRes.modelUsed ?? body.preferredModel,
                 requireScultaCode: true,
               },
@@ -474,7 +474,7 @@ export async function POST(req: NextRequest) {
           {
             thinkingBudget: 640,
             maxOutputTokens: 4096,
-            timeoutMs: 32_000,
+            timeoutMs: 90_000,
             preferredModel: body.preferredModel,
             requireScultaCode: true,
           },
@@ -517,7 +517,7 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 384,
               maxOutputTokens: 3500,
-              timeoutMs: 24_000,
+              timeoutMs: 60_000,
               preferredModel: aiRes.modelUsed ?? body.preferredModel,
               requireScultaCode: true,
             },
@@ -585,7 +585,7 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 384,
               maxOutputTokens: 3500,
-              timeoutMs: 24_000,
+              timeoutMs: 60_000,
               preferredModel: aiRes.modelUsed ?? body.preferredModel,
               requireScultaCode: true,
             },
