@@ -1,20 +1,27 @@
 // apps/design-build-editor/src/app/api/models/booth/generate/route.ts
-// Thin, Vercel-safe Vision-AI endpoint that analyzes an uploaded booth photo
-// (and optional design brief + live scene scale/selected wall context) to emit
-// a strict, Zod-validated `BoothSpec` JSON driving both Pascal and Sculta CAD.
-// NEVER silently falls back to a hardcoded mock booth on AI failure.
+// Thin, Vercel-safe Free Sculta-Direct Vision-AI CAD generator.
+//
+// Pipeline (ZERO rigid booth JSON middleman schema, ZERO mocks):
+//   1. Vision AI writes native Sculta-Pipe v0.4.6 CAD directly from the photo + brief
+//      (building its own clay-modeled/curved walls, roofs, hanging rings, counters,
+//      shelving, lighting, arches, and 3D signage).
+//   2. Compiles live through the isolated GPLv3 Sculta v0.4.6 worker (`SCULTA_WORKER_URL`)
+//      with up to 2 automatic compile-repair rounds if Sculta reports any eval error.
+//   3. Runs 1 closed-loop visual critique pass (when a reference photo is attached)
+//      showing Gemini BOTH the reference photo AND Sculta's 4-view quad PNG render
+//      + lint findings, accepting the upgrade under a strict monotonic safety gate.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getApiKey, getProvider, loadRegistry } from 'design-build-provider-registry';
 import { readRequestProvider, type RequestProvider } from '../../../../../features/providers/request-provider';
+import { compileScultaServerRequest } from '../../../../../features/sculta/compile-sculta-server';
 import {
-  BoothSpecSchema,
-  compileBoothSpecToPascalExtraction,
-  parseAndNormalizeBoothSpec,
-  type BoothSpec,
-} from '../../../../../features/sculta/booth-spec';
-import { BOOTH_VISION_SYSTEM_PROMPT } from '../../../../../features/sculta/booth-prompt';
+  FREE_SCULTA_REPAIR_PROMPT,
+  FREE_SCULTA_SYSTEM_PROMPT,
+  FREE_SCULTA_VISUAL_CRITIQUE_PROMPT,
+} from '../../../../../features/sculta/booth-prompt';
+import type { ScultaCompiledAssemblyResult } from '../../../../../features/sculta/sculta-templates';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,9 +30,9 @@ export const maxDuration = 60;
 const SceneAnchorContextSchema = z
   .object({
     mode: z.enum(['picked-point', 'selected-wall', 'open-floor']).optional(),
-    ceilingHeightMm: z.number().finite().min(2400).max(6500).optional(),
-    selectedWallLengthMm: z.number().finite().min(1500).max(30000).optional(),
-    selectedWallHeightMm: z.number().finite().min(2200).max(6500).optional(),
+    ceilingHeightMm: z.number().finite().min(2000).max(8000).optional(),
+    selectedWallLengthMm: z.number().finite().min(1000).max(30000).optional(),
+    selectedWallHeightMm: z.number().finite().min(2000).max(8000).optional(),
     availableFloorMm: z.tuple([z.number().finite(), z.number().finite()]).optional(),
     paletteHints: z.array(z.string().max(80)).max(8).optional(),
   })
@@ -38,35 +45,16 @@ const RequestBodySchema = z.object({
     .max(3_800_000)
     .regex(/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i)
     .optional(),
-  currentSpec: z.unknown().optional(),
+  currentScript: z.string().max(65_536).optional(),
+  currentPreviewPngBase64: z.string().max(2_000_000).optional(),
   sceneAnchor: SceneAnchorContextSchema,
+  enableVisualCritique: z.boolean().optional(),
 });
-
-function parseDataImageUrl(dataUrl?: string): { mimeType: string; base64: string } | null {
-  if (!dataUrl) return null;
-  const m = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (!m) return null;
-  return {
-    mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(),
-    base64: m[2].replace(/\s+/g, ''),
-  };
-}
-
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-  const s = cleaned.indexOf('{');
-  const e = cleaned.lastIndexOf('}');
-  if (s < 0 || e <= s) return null;
-  try {
-    const parsed = JSON.parse(cleaned.slice(s, e + 1));
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
 
 const SERVER_SENTINEL = '__SERVER_RESOLVED_FROM_ENV__';
 const DEFAULT_GEMINI_BASE = 'https://generativelanguage.googleapis.com';
+const VALID_SCULTA_CALL_RE =
+  /\b(box|cyl|pipe|cone|sphere|torus|extrude2d|loft|sheet|revolve|tube|arc_tube|sweep|text3d)\s*\(/;
 
 function envGeminiKey(): string {
   return (
@@ -77,7 +65,7 @@ function envGeminiKey(): string {
   );
 }
 
-interface ResolvedBoothProvider {
+interface ResolvedProvider {
   providerType: 'gemini' | 'openai-compatible';
   apiKey: string;
   baseUrl?: string;
@@ -86,14 +74,36 @@ interface ResolvedBoothProvider {
   headers?: Record<string, string>;
 }
 
-/**
- * Resolves the active AI credentials in the same priority order as `/api/render`
- * and `/api/extraction/ai`:
- *   1. Browser-supplied `x-db-provider` key (Vercel / browser localStorage)
- *   2. Local server `design-build-provider-registry` (`.data/provider-registry.json`)
- *   3. Server env vars (`GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` / `GOOGLE_API_KEY`)
- */
-function resolveBoothProvider(fromBrowser: RequestProvider | null): ResolvedBoothProvider | null {
+interface InlineImage {
+  mimeType: string;
+  base64: string;
+}
+
+function parseDataImageUrl(dataUrl?: string): InlineImage | null {
+  if (!dataUrl) return null;
+  const m = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!m) return null;
+  return {
+    mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(),
+    base64: m[2].replace(/\s+/g, ''),
+  };
+}
+
+function stripScultaCodeFences(raw: string): string {
+  const fenced = raw.match(/```(?:sculta|python|dsl|pipe|text)?\s*\n([\s\S]*?)```/i);
+  const body = (fenced ? fenced[1]! : raw).trim();
+  return body.replace(/^```[a-z0-9_-]*\s*/i, '').replace(/```\s*$/i, '').trim();
+}
+
+function extractTitleFromScript(script: string, fallback = 'AI Sculpted Booth'): string {
+  const m = script.match(/#\s*@assembly[^\n]*\btitle\s*=\s*([^|\r\n]+)/i);
+  if (m && m[1]?.trim()) return m[1].trim().slice(0, 80);
+  const c = script.match(/^#\s*(?!@)([^\r\n]{4,64})/m);
+  if (c && c[1]?.trim()) return c[1].trim().slice(0, 80);
+  return fallback;
+}
+
+function resolveBoothProvider(fromBrowser: RequestProvider | null): ResolvedProvider | null {
   if (fromBrowser?.apiKey && fromBrowser.apiKey !== SERVER_SENTINEL) {
     return {
       providerType: fromBrowser.providerType,
@@ -137,7 +147,7 @@ function resolveBoothProvider(fromBrowser: RequestProvider | null): ResolvedBoot
       };
     }
   } catch {
-    // Read-only / stateless serverless host without local .data registry
+    // Stateless serverless host without .data registry
   }
 
   const envKey = envGeminiKey();
@@ -153,24 +163,28 @@ function resolveBoothProvider(fromBrowser: RequestProvider | null): ResolvedBoot
   return null;
 }
 
-async function callGeminiBoothOnce(
+async function callGeminiTextOnce(
   apiKey: string,
   baseUrl: string,
   model: string,
+  systemPrompt: string,
   userPrompt: string,
-  img: { mimeType: string; base64: string } | null,
+  images: InlineImage[],
   withThinking: boolean,
-): Promise<{ ok: boolean; status: number; raw?: string; errorText?: string }> {
+  thinkingBudget: number,
+  timeoutMs = 35_000,
+): Promise<{ ok: boolean; status: number; text?: string; errorText?: string }> {
   const parts: Record<string, unknown>[] = [{ text: userPrompt }];
-  if (img) parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
+  for (const img of images) {
+    parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
+  }
 
   const generationConfig: Record<string, unknown> = {
-    temperature: 0.15,
+    temperature: 0.2,
     maxOutputTokens: 8192,
-    responseMimeType: 'application/json',
   };
   if (withThinking && /gemini-2\.5|gemini-3/i.test(model)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+    generationConfig.thinkingConfig = { thinkingBudget };
   }
 
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -178,11 +192,11 @@ async function callGeminiBoothOnce(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      system_instruction: { parts: [{ text: BOOTH_VISION_SYSTEM_PROMPT }] },
+      system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts }],
       generationConfig,
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) {
@@ -191,31 +205,34 @@ async function callGeminiBoothOnce(
   }
 
   const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
-  const raw = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim();
-  return raw ? { ok: true, status: 200, raw } : { ok: false, status: 502, errorText: 'Empty response from Gemini' };
+  const text = data.candidates?.[0]?.content?.parts
+    ?.filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  return text
+    ? { ok: true, status: 200, text }
+    : { ok: false, status: 502, errorText: 'Empty response from Gemini' };
 }
 
-async function callAiForBoothJson(
-  fromBrowser: RequestProvider | null,
+async function callAiForScultaScript(
+  resolved: ResolvedProvider,
+  systemPrompt: string,
   userPrompt: string,
-  img: { mimeType: string; base64: string } | null,
-): Promise<{ raw: string | null; modelUsed: string | null; error?: string }> {
-  const resolved = resolveBoothProvider(fromBrowser);
-  if (!resolved) {
-    return {
-      raw: null,
-      modelUsed: null,
-      error: 'No AI API key configured. Open AI Studio (top right) and add your Gemini or OpenAI API key.',
-    };
-  }
+  images: InlineImage[],
+  opts: { thinkingBudget?: number; timeoutMs?: number; preferredModel?: string | null } = {},
+): Promise<{ script: string | null; modelUsed: string | null; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? 35_000;
+  const thinkingBudget = opts.thinkingBudget ?? 1024;
 
   if (resolved.providerType === 'openai-compatible' && resolved.baseUrl) {
     const model =
-      resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? resolved.modelId : 'gpt-4o-mini';
+      opts.preferredModel ||
+      (resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? resolved.modelId : 'gpt-4o-mini');
     const content: unknown[] = [{ type: 'text', text: userPrompt }];
-    if (img) {
+    for (const img of images) {
       content.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } });
     }
     const res = await fetch(`${resolved.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
@@ -227,28 +244,30 @@ async function callAiForBoothJson(
       },
       body: JSON.stringify({
         model,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
+        temperature: 0.2,
+        max_tokens: 6144,
         messages: [
-          { role: 'system', content: BOOTH_VISION_SYSTEM_PROMPT },
+          { role: 'system', content: systemPrompt },
           { role: 'user', content },
         ],
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      return { raw: null, modelUsed: model, error: `OpenAI-compatible error (${res.status}): ${txt.slice(0, 200)}` };
+      return { script: null, modelUsed: model, error: `OpenAI-compatible error (${res.status}): ${txt.slice(0, 200)}` };
     }
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-    const text = data.choices?.[0]?.message?.content?.trim();
-    return text
-      ? { raw: text, modelUsed: model }
-      : { raw: null, modelUsed: model, error: 'AI provider returned empty JSON output.' };
+    const raw = data.choices?.[0]?.message?.content?.trim();
+    const cleaned = raw ? stripScultaCodeFences(raw) : '';
+    return cleaned && VALID_SCULTA_CALL_RE.test(cleaned)
+      ? { script: cleaned, modelUsed: model }
+      : { script: null, modelUsed: model, error: 'AI returned non-Sculta output.' };
   }
 
   const geminiBase = resolved.baseUrl || DEFAULT_GEMINI_BASE;
   const rawCandidates = [
+    ...(opts.preferredModel ? [opts.preferredModel] : []),
     'gemini-2.5-flash',
     ...(resolved.modelId && !/^auto(matic)?$/i.test(resolved.modelId) ? [resolved.modelId] : []),
     ...(resolved.modelCandidates ?? []).filter((m) => m && !/^auto(matic)?$/i.test(m)),
@@ -259,26 +278,84 @@ async function callAiForBoothJson(
   let lastErr = '';
   for (const model of candidates) {
     try {
-      let resp = await callGeminiBoothOnce(resolved.apiKey, geminiBase, model, userPrompt, img, true);
-      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType/i.test(resp.errorText ?? '')) {
-        resp = await callGeminiBoothOnce(resolved.apiKey, geminiBase, model, userPrompt, img, false);
+      let resp = await callGeminiTextOnce(
+        resolved.apiKey,
+        geminiBase,
+        model,
+        systemPrompt,
+        userPrompt,
+        images,
+        true,
+        thinkingBudget,
+        timeoutMs,
+      );
+      if (!resp.ok && resp.status === 400 && /thinking/i.test(resp.errorText ?? '')) {
+        resp = await callGeminiTextOnce(
+          resolved.apiKey,
+          geminiBase,
+          model,
+          systemPrompt,
+          userPrompt,
+          images,
+          false,
+          0,
+          timeoutMs,
+        );
       }
-      if (resp.ok && resp.raw) {
-        return { raw: resp.raw, modelUsed: model };
+      if (resp.ok && resp.text) {
+        const cleaned = stripScultaCodeFences(resp.text);
+        if (cleaned && VALID_SCULTA_CALL_RE.test(cleaned)) {
+          return { script: cleaned, modelUsed: model };
+        }
+        lastErr = `${model}: returned non-Sculta response`;
+      } else {
+        lastErr = `${model}: ${resp.errorText || `HTTP ${resp.status}`}`;
+        console.warn('[Free Sculta Booth] Gemini candidate failed:', lastErr);
+        if (resp.status === 401 || resp.status === 403) break;
       }
-      lastErr = `${model}: ${resp.errorText || `HTTP ${resp.status}`}`;
-      console.warn('[Booth Generate] Gemini candidate failed:', lastErr);
-      if (resp.status === 401 || resp.status === 403) break;
     } catch (err) {
       lastErr = `${model}: ${err instanceof Error ? err.message : String(err)}`;
-      console.warn('[Booth Generate] Gemini candidate error:', lastErr);
+      console.warn('[Free Sculta Booth] Gemini candidate error:', lastErr);
     }
   }
 
-  return { raw: null, modelUsed: null, error: lastErr || 'All AI model candidates failed.' };
+  return { script: null, modelUsed: null, error: lastErr || 'All AI model candidates failed.' };
+}
+
+async function compileLiveScultaScript(
+  script: string,
+  name: string,
+): Promise<{
+  ok: boolean;
+  result?: ScultaCompiledAssemblyResult & { workerError?: string };
+  error?: string;
+}> {
+  if (!script.trim() || script.length > 65_000) {
+    return { ok: false, error: 'Script is empty or exceeds 65,000 characters.' };
+  }
+  const compiled = await compileScultaServerRequest({
+    assemblyId: `booth_${Date.now().toString(36)}`,
+    name,
+    category: 'booth',
+    script,
+    includeStep: true,
+    includeSvg: true,
+    includePng: true,
+    pngView: 'quad',
+    pngSize: 512,
+  });
+
+  if (compiled.engine !== 'sculta-worker' || !compiled.ok || !compiled.glbBase64 || compiled.manifest.parts.length === 0) {
+    return {
+      ok: false,
+      error: compiled.workerError || 'Sculta worker failed to evaluate the script.',
+    };
+  }
+  return { ok: true, result: compiled };
 }
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const rawBody = await req.json().catch(() => null);
     const parsedReq = RequestBodySchema.safeParse(rawBody);
@@ -290,16 +367,25 @@ export async function POST(req: NextRequest) {
     }
 
     const prompt = (parsedReq.data.prompt ?? '').trim();
-    const img = parseDataImageUrl(parsedReq.data.referenceImageDataUrl);
-    let currentSpec: BoothSpec | null = null;
-    if (parsedReq.data.currentSpec) {
-      const checked = BoothSpecSchema.safeParse(parsedReq.data.currentSpec);
-      if (checked.success) currentSpec = parseAndNormalizeBoothSpec(checked.data);
+    const refImg = parseDataImageUrl(parsedReq.data.referenceImageDataUrl);
+    const currentScript = parsedReq.data.currentScript?.trim() || '';
+    const currentPreviewPng = parsedReq.data.currentPreviewPngBase64?.trim() || '';
+
+    if (!prompt && !refImg && !currentScript) {
+      return NextResponse.json(
+        { ok: false, error: 'Upload a reference photo or describe the booth / structure to build.' },
+        { status: 400 },
+      );
     }
 
-    if (!prompt && !img && !currentSpec) {
+    const fromBrowser = readRequestProvider(req);
+    const resolved = resolveBoothProvider(fromBrowser);
+    if (!resolved) {
       return NextResponse.json(
-        { ok: false, error: 'Upload a booth reference image or enter a design description.' },
+        {
+          ok: false,
+          error: 'No AI API key configured. Open AI Studio (top right) and add your Gemini or OpenAI API key.',
+        },
         { status: 400 },
       );
     }
@@ -308,102 +394,170 @@ export async function POST(req: NextRequest) {
     const contextLines: string[] = [];
     if (anchor?.selectedWallLengthMm) {
       contextLines.push(
-        `HOST CONTEXT: Mounting flush against an existing interior wall (${Math.round(anchor.selectedWallLengthMm)} mm long × ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm tall). Fit booth width <= ${Math.round(anchor.selectedWallLengthMm)} mm and height <= ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm.`,
+        `HOST ANCHOR: Anchored flush against an existing wall (${Math.round(anchor.selectedWallLengthMm)} mm wide × ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm high). Keep W <= ${Math.round(anchor.selectedWallLengthMm)} mm and H <= ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm.`,
       );
     } else if (anchor?.mode === 'picked-point') {
       contextLines.push(
-        'HOST CONTEXT: Freestanding open exhibition site / plaza point picked by user. Use the true architectural height visible in the photo (up to 6000 mm for double-height hanging trade-show signage rings, or 2800..3800 mm for single-story pavilions).',
+        'HOST ANCHOR: Freestanding pinned spot on an open site/exhibition floor. Build ALL walls, sculpted surfaces, hanging structures, and joinery at true proportional architectural scale (e.g. 2800..3800 mm for single-story pavilions, or 4500..6000 mm if double-height hanging signage rings/gantries appear in the photo).',
       );
-    } else if (anchor?.availableFloorMm || anchor?.ceilingHeightMm) {
-      const [fw, fd] = anchor.availableFloorMm ?? [10000, 8000];
+    } else if (anchor?.availableFloorMm) {
       contextLines.push(
-        `HOST CONTEXT: Open exhibition floor (${Math.round(fw)} × ${Math.round(fd)} mm). Size booth proportionally to what is actually shown in the photo.`,
+        `HOST ANCHOR: Open space (${Math.round(anchor.availableFloorMm[0])} × ${Math.round(anchor.availableFloorMm[1])} mm). Size proportionally to the photo.`,
       );
     }
     if (anchor?.paletteHints?.length) {
       contextLines.push(`EXISTING SITE PALETTE: ${anchor.paletteHints.join(', ')}`);
     }
 
-    const userMessage = [
-      img
-        ? 'REFERENCE PHOTO ATTACHED: First fill observedArchitecture honestly (roofType, hasSolidRoof, hasFloorPlinth, visibleLayers). Then compose ONLY the physical elements actually visible in the photo using our 9 universal cad-module primitives (hanging-ring, extruded-slab, partition-panel, post-and-beam, shelf-rack, counter-kiosk, linear-array, sculpted-monolith, light-feature), plus structure-addon or wall-feature only if appropriate. Sample true colors from the photo.'
+    const round1Prompt = [
+      refImg
+        ? 'REFERENCE PHOTO ATTACHED: Carefully study EVERY architectural form in the photo — roof/overhead openness or organic curved shell, clay/sculpted walls or slim metal frames, hanging rings/banners, lighting/emissive strips, counters, product shelves, glass vitrines, 3D brand lettering, floor mat/plinth, and sampled sRGB colors. Write a rich, expressive, clash-free Sculta-Pipe v0.4.6 CAD script recreating the full booth faithfully.'
         : '',
       prompt
-        ? `USER BRIEF: ${prompt}`
-        : 'USER BRIEF: Faithfully reconstruct the exact booth architecture shown in the attached photo using universal deterministic CAD primitives.',
+        ? `USER INSTRUCTIONS: ${prompt}`
+        : 'USER INSTRUCTIONS: Faithfully sculpt and build the complete booth/installation shown in the attached photo in native Sculta-Pipe v0.4.6.',
       ...contextLines,
-      currentSpec
-        ? `CURRENT_BOOTH_JSON (apply requested edits while preserving unaffected fields):\n${JSON.stringify(currentSpec)}`
+      currentScript
+        ? `CURRENT_SCULTA_SCRIPT (modify this script in place according to USER INSTRUCTIONS while preserving unaffected parts):\n${currentScript}`
         : '',
     ]
       .filter(Boolean)
       .join('\n\n');
 
-    const provider = readRequestProvider(req);
-    const aiRes = await callAiForBoothJson(provider, userMessage, img);
-    if (!aiRes.raw) {
-      const missingKey = /No AI API key configured/i.test(aiRes.error ?? '');
+    const round1Images: InlineImage[] = [];
+    if (refImg) round1Images.push(refImg);
+    if (currentScript && currentPreviewPng) {
+      round1Images.push({ mimeType: 'image/png', base64: currentPreviewPng });
+    }
+
+    // ---- Round 1: Free Sculta-Pipe CAD generation ----
+    const gen1 = await callAiForScultaScript(resolved, FREE_SCULTA_SYSTEM_PROMPT, round1Prompt, round1Images, {
+      thinkingBudget: 1280,
+      timeoutMs: 36_000,
+    });
+    if (!gen1.script) {
       return NextResponse.json(
         {
           ok: false,
-          error: aiRes.error || 'AI could not analyze the booth photo. Please verify your API key in AI Studio.',
+          error: gen1.error || 'AI could not generate Sculta CAD geometry. Please check your AI Studio key.',
         },
-        { status: missingKey ? 400 : 502 },
-      );
-    }
-
-    const obj = extractJsonObject(aiRes.raw);
-    if (!obj) {
-      return NextResponse.json(
-        { ok: false, error: `AI (${aiRes.modelUsed ?? 'model'}) returned non-JSON output. Please retry.` },
         { status: 502 },
       );
     }
 
-    let spec: BoothSpec;
-    try {
-      spec = parseAndNormalizeBoothSpec(obj);
-    } catch (schemaErr) {
+    let bestScript = gen1.script;
+    let modelUsed = gen1.modelUsed;
+    let title = extractTitleFromScript(bestScript);
+    let repairsUsed = 0;
+
+    let compileAttempt = await compileLiveScultaScript(bestScript, title);
+
+    // ---- Automatic Compile-Repair Loop (up to 2 repairs if Sculta rejects syntax/geometry) ----
+    while (!compileAttempt.ok && repairsUsed < 2 && Date.now() - startedAt < 46_000) {
+      repairsUsed++;
+      console.warn(
+        `[Free Sculta Booth] Repair ${repairsUsed}/2 for "${title}": ${(compileAttempt.error ?? '').slice(0, 180)}`,
+      );
+      const repairPrompt = [
+        `SCULTA v0.4.6 COMPILER ERROR:\n${compileAttempt.error ?? 'Evaluation failed.'}`,
+        `FAILING SCRIPT:\n${bestScript}`,
+        'Fix the error completely while preserving all architectural parts and proportions from the reference photo.',
+      ].join('\n\n');
+      const repaired = await callAiForScultaScript(
+        resolved,
+        FREE_SCULTA_REPAIR_PROMPT,
+        repairPrompt,
+        refImg ? [refImg] : [],
+        { thinkingBudget: 512, timeoutMs: 22_000, preferredModel: modelUsed },
+      );
+      if (!repaired.script) break;
+      bestScript = repaired.script;
+      title = extractTitleFromScript(bestScript, title);
+      compileAttempt = await compileLiveScultaScript(bestScript, title);
+    }
+
+    if (!compileAttempt.ok || !compileAttempt.result) {
       return NextResponse.json(
         {
           ok: false,
-          error: `AI JSON did not match BoothSpec schema: ${schemaErr instanceof Error ? schemaErr.message : 'validation error'}`,
+          error: `Sculta CAD could not compile the generated geometry after ${repairsUsed} repair attempt(s): ${compileAttempt.error || 'unknown error'}`,
         },
         { status: 422 },
       );
     }
 
-    const { extraction, normalizationNotes } = compileBoothSpecToPascalExtraction(spec);
+    let bestCompiled = compileAttempt.result;
+    let visualCritiqueApplied = false;
 
-    const moduleSummary = spec.sculta
-      .map((s) =>
-        s.kind === 'cad-module'
-          ? s.primitive.kind
-          : s.kind === 'floor-unit'
-            ? s.spec.modules.map((m) => m.kind).join('+')
-            : s.kind === 'structure-addon'
-              ? s.structureKind
-              : 'wall-feature',
-      )
-      .join(', ');
+    // ---- Optional Closed-Loop Visual Critique & Lint Polish (1 pass when time budget allows) ----
+    const shouldCritique =
+      parsedReq.data.enableVisualCritique !== false &&
+      Boolean(refImg) &&
+      Boolean(bestCompiled.previewPngBase64) &&
+      !currentScript && // Skip extra critique on targeted user Refine so edits stay snappy
+      Date.now() - startedAt < 32_000;
+
+    if (shouldCritique && refImg && bestCompiled.previewPngBase64) {
+      const lintSummary = bestCompiled.lintFindings?.length
+        ? bestCompiled.lintFindings
+            .slice(0, 10)
+            .map((f) => `- ${f.code} (${f.part}): ${f.message}`)
+            .join('\n')
+        : 'None (0 clashes).';
+      const critiquePrompt = [
+        `CURRENT MODEL STATS: ${bestCompiled.manifest.parts.length} parts, overall ${bestCompiled.manifest.overallMm.join('×')} mm, ${bestCompiled.manifest.clashCount} clashes.`,
+        `SCULTA LINT FINDINGS:\n${lintSummary}`,
+        `CURRENT SCULTA SCRIPT:\n${bestScript}`,
+        'Compare IMAGE 1 (reference photo) vs IMAGE 2 (your 4-view 3D Sculta render). Fix any clashes/missing elements/silhouette differences and output ONLY the upgraded complete Sculta-Pipe v0.4.6 script.',
+      ].join('\n\n');
+
+      const crit = await callAiForScultaScript(
+        resolved,
+        FREE_SCULTA_VISUAL_CRITIQUE_PROMPT,
+        critiquePrompt,
+        [refImg, { mimeType: 'image/png', base64: bestCompiled.previewPngBase64 }],
+        { thinkingBudget: 768, timeoutMs: 24_000, preferredModel: modelUsed },
+      );
+
+      if (crit.script && crit.script !== bestScript) {
+        const critTitle = extractTitleFromScript(crit.script, title);
+        const critCompile = await compileLiveScultaScript(crit.script, critTitle);
+        // Monotonic safety gate: accept ONLY if live Sculta compiles cleanly & doesn't degrade clashes
+        if (
+          critCompile.ok &&
+          critCompile.result &&
+          critCompile.result.manifest.parts.length > 0 &&
+          (critCompile.result.manifest.clashCount <= bestCompiled.manifest.clashCount ||
+            (bestCompiled.manifest.clashCount === 0 && critCompile.result.manifest.clashCount === 0))
+        ) {
+          bestCompiled = critCompile.result;
+          bestScript = crit.script;
+          title = critTitle;
+          visualCritiqueApplied = true;
+        }
+      }
+    }
+
+    const warnings: string[] = [];
+    if (bestCompiled.manifest.clashCount > 0) {
+      warnings.push(
+        `Sculta lint reported ${bestCompiled.manifest.clashCount} minor part contact/overlap warning(s) — click Refine to polish further.`,
+      );
+    }
+
     console.info(
-      `[Booth Generate] ${aiRes.modelUsed} -> "${spec.title}" (${spec.footprintMm.width}x${spec.footprintMm.depth}x${spec.footprintMm.height}mm, ${spec.boothType}, roof=${spec.observedArchitecture?.roofType ?? 'unspecified'}, ${spec.sculta.length} Sculta: [${moduleSummary}])`,
+      `[Free Sculta Booth] ${modelUsed} -> "${title}" (${bestCompiled.manifest.overallMm.join('x')}mm, ${bestCompiled.manifest.parts.length} parts, ${bestCompiled.manifest.clashCount} clashes, repairs=${repairsUsed}, visualCritique=${visualCritiqueApplied}, ${Date.now() - startedAt}ms)`,
     );
 
     return NextResponse.json({
       ok: true,
-      engine: 'ai-json',
-      modelUsed: aiRes.modelUsed,
-      spec,
-      summary: {
-        footprintMm: spec.footprintMm,
-        boothType: spec.boothType,
-        wallCount: extraction.walls.length,
-        doorCount: extraction.doors.length,
-        furnitureCount: extraction.furniture.length,
-        scultaCount: spec.sculta.length,
-      },
-      warnings: normalizationNotes,
+      engine: 'free-sculta',
+      modelUsed,
+      title,
+      repairsUsed,
+      visualCritiqueApplied,
+      compiled: bestCompiled,
+      warnings,
     });
   } catch (err) {
     return NextResponse.json(

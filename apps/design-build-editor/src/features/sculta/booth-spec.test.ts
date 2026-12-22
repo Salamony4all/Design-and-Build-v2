@@ -683,6 +683,98 @@ describe.skipIf(!HAS_LOCAL_SCULTA_WORKER)('LIVE Sculta v0.4.6 worker -> Dynamic 
   }
 
   it(
+    'POST /api/models/booth/generate runs Free Sculta-Direct CAD with clay loft+subsurf, automatic compile-repair on bad syntax, and live Sculta v0.4.6 compile',
+    async () => {
+      await ensureWorker();
+
+      const brokenScript = `units("mm")\nbad = box(100, 100, 100) | nonexistent_op(50)`;
+      const clayScript = `# @assembly type=booth | division=06-Architectural-Joinery | title=Clay Sculpted Pavilion
+units("mm")
+W = 5400  # [2400..10000, step=100] mm: Width
+D = 4200  # [2000..8000, step=100] mm: Depth
+H = 3200  # [2400..6000, step=100] mm: Height
+
+# @part plinth | role=plinth | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY
+plinth = box(W, D, 120) | bevel("vertical", 300, segs=4) | align(z, min, 0) | mat("SOLID_SURFACE_IVORY", color=(0.89, 0.85, 0.78)) | group("booth/plinth")
+
+# @part clay_wall | role=carcass | grain=N | edge=NONE | material=SOLID_SURFACE_IVORY
+clay_wall = loft([
+  (120, [(-2200, -1400), (-1650, -1400), (-1650, -500), (-2200, -500)]),
+  (1550, [(-2150, -1350), (-1780, -1350), (-1780, -640), (-2150, -640)]),
+  (2920, [(-2250, -1450), (-1600, -1450), (-1600, -450), (-2250, -450)])
+]) | subsurf(levels=2) | mat("SOLID_SURFACE_IVORY", color=(0.91, 0.87, 0.80)) | group("booth/walls")
+
+_outer = [(-2700,-2100),(2700,-2100),(2700,2100),(-2700,2100)]
+_hole = [(650 + 580*cos(2*pi*i/24), -500 + 580*sin(2*pi*i/24)) for i in range(24)]
+# @part roof_slab | role=carcass | grain=N | edge=ALL | material=SOLID_SURFACE_IVORY
+roof_slab = extrude2d(_outer, 2920, 3200, holes=[_hole]) | mat("SOLID_SURFACE_IVORY", color=(0.91, 0.87, 0.80)) | group("booth/roof")
+
+# @part brand_sign | role=hardware | grain=N | edge=NONE | material=LED_WARM_2700K
+brand_sign = text3d("STUDIO", height=220, depth=40) | rot(90, 0, 0) | move(-1700, -2100, 2960) | mat("LED_WARM_2700K", color=(1, 0.94, 0.82), emissive=(1, 0.82, 0.50)) | group("booth/signage")
+`;
+
+      let geminiCalls = 0;
+      const origFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('generativelanguage.googleapis.com')) {
+          geminiCalls++;
+          const text = geminiCalls === 1 ? brokenScript : clayScript;
+          return new Response(
+            JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return origFetch(input, init);
+      });
+
+      vi.stubEnv('GEMINI_API_KEY', 'test-free-sculta-key');
+      try {
+        const req = new NextRequest('http://localhost/api/models/booth/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: 'Sculpted organic clay exhibition pavilion with oculus roof and 3D brand lettering',
+            sceneAnchor: { mode: 'picked-point', availableFloorMm: [12000, 10000] },
+            enableVisualCritique: false,
+          }),
+        });
+        const res = await generateBoothPost(req);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          ok: boolean;
+          engine: string;
+          title: string;
+          repairsUsed: number;
+          compiled: {
+            engine: string;
+            glbBase64: string;
+            stepBase64?: string;
+            svg?: string;
+            previewPngBase64?: string;
+            manifest: { parts: unknown[]; clashCount: number };
+          };
+        };
+        expect(body.ok).toBe(true);
+        expect(body.engine).toBe('free-sculta');
+        expect(body.title).toBe('Clay Sculpted Pavilion');
+        expect(body.repairsUsed).toBe(1);
+        expect(geminiCalls).toBe(2);
+        expect(body.compiled.engine).toBe('sculta-worker');
+        expect(body.compiled.manifest.clashCount).toBe(0);
+        expect(body.compiled.manifest.parts.length).toBeGreaterThanOrEqual(4);
+        expect(body.compiled.glbBase64.length).toBeGreaterThan(200);
+        expect(body.compiled.stepBase64).toBeTruthy();
+        expect(body.compiled.svg).toContain('<svg');
+        expect(body.compiled.previewPngBase64).toBeTruthy();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+    120_000,
+  );
+
+  it(
     'compiles ALL 9 universal shape-agnostic CAD primitives (hanging-ring, extruded-slab, partition-panel, post-and-beam, shelf-rack, counter-kiosk, linear-array, sculpted-monolith, light-feature) with 0 clashes',
     async () => {
       await ensureWorker();

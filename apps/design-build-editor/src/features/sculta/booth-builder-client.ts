@@ -41,6 +41,11 @@ import {
   installScultaWallAddon,
   saveStructureAddon,
 } from './compile-sculta-client';
+import { base64ToUint8 } from './glb-box-builder';
+import { registerManagedGlbBlob } from '../furniture/plan-furniture';
+import type { ScultaCompiledAssemblyResult } from './sculta-templates';
+import type { ScultaAssemblyMetadata } from 'design-build-export-services';
+import { ItemNode } from '@pascal-app/core';
 
 import type { PickedPlacementPoint } from '../viewer-interaction/placement-pick-store';
 
@@ -276,6 +281,211 @@ export function inspectBoothPlacementContext(
     centerM,
     existingWallCount: wallCount,
     hasSlab,
+  };
+}
+
+export interface FreeScultaGenerateResponse {
+  ok: true;
+  engine: 'free-sculta';
+  modelUsed: string | null;
+  title: string;
+  repairsUsed: number;
+  visualCritiqueApplied: boolean;
+  compiled: ScultaCompiledAssemblyResult;
+  warnings: string[];
+}
+
+export interface InstallFreeScultaBoothResult {
+  boothGroupId: string;
+  nodeId: string;
+  title: string;
+  anchorMode: 'picked-point' | 'selected-wall' | 'open-floor';
+  overallMm: [number, number, number];
+  partCount: number;
+  clashCount: number;
+  sourceScript: string;
+  previewPngBase64?: string;
+  warnings: string[];
+}
+
+export async function generateFreeScultaBoothViaApi(opts: {
+  prompt?: string;
+  referenceImageDataUrl?: string;
+  currentScript?: string | null;
+  currentPreviewPngBase64?: string | null;
+  sceneAnchor?: SceneAnchorContext;
+  enableVisualCritique?: boolean;
+  signal?: AbortSignal;
+}): Promise<FreeScultaGenerateResponse> {
+  const aiHeaders = resolveAiHeaders();
+
+  const res = await fetch('/api/models/booth/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...aiHeaders },
+    body: JSON.stringify({
+      prompt: opts.prompt,
+      referenceImageDataUrl: opts.referenceImageDataUrl,
+      currentScript: opts.currentScript ?? undefined,
+      currentPreviewPngBase64: opts.currentPreviewPngBase64 ?? undefined,
+      enableVisualCritique: opts.enableVisualCritique ?? true,
+      sceneAnchor: opts.sceneAnchor
+        ? {
+            mode: opts.sceneAnchor.mode,
+            ceilingHeightMm: opts.sceneAnchor.ceilingHeightMm,
+            selectedWallLengthMm: opts.sceneAnchor.selectedWallLengthMm,
+            selectedWallHeightMm: opts.sceneAnchor.selectedWallHeightMm,
+            availableFloorMm: opts.sceneAnchor.availableFloorMm,
+          }
+        : undefined,
+    }),
+    signal: opts.signal,
+  });
+
+  const data = (await res.json().catch(() => null)) as
+    | (FreeScultaGenerateResponse & { error?: string })
+    | { ok: false; error?: string }
+    | null;
+  if (!res.ok || !data?.ok || !('compiled' in data)) {
+    throw new Error(
+      (data && 'error' in data && data.error) ||
+        `AI Sculta booth build failed (HTTP ${res.status}). Check your key in AI Studio.`,
+    );
+  }
+  return data;
+}
+
+/**
+ * Installs a compiled free-form Sculta-Pipe booth assembly directly into the
+ * currently open Pascal level at the user's pinned 3D point or selected wall,
+ * preserving the entire existing building and keeping full GLB/STEP/SVG/BOQ metadata.
+ */
+export function installFreeScultaBoothInScene(
+  generated: FreeScultaGenerateResponse,
+  opts: {
+    anchor?: SceneAnchorContext;
+    replaceBoothGroupId?: string | null;
+    referenceImageDataUrl?: string;
+    referenceImageTitle?: string;
+    onInvalidate?: () => void;
+  } = {},
+): InstallFreeScultaBoothResult {
+  const store = getSceneStore();
+  if (opts.replaceBoothGroupId) {
+    removeBoothFromScene(opts.replaceBoothGroupId, opts.onInvalidate);
+  }
+
+  const anchor = opts.anchor ?? inspectBoothPlacementContext();
+  const levelId = ensureActiveLevelId(store);
+  const boothGroupId = opts.replaceBoothGroupId ?? uid('booth');
+  const nodeId = uid('item');
+  const compiled = generated.compiled;
+
+  const glbBytes = base64ToUint8(compiled.glbBase64);
+  const src = registerManagedGlbBlob(glbBytes);
+  const [wMm, dMm, hMm] = compiled.manifest.overallMm;
+  const dimsM: [number, number, number] = [
+    Math.max(0.1, Number((wMm / 1000).toFixed(4))),
+    Math.max(0.1, Number((hMm / 1000).toFixed(4))),
+    Math.max(0.1, Number((dMm / 1000).toFixed(4))),
+  ];
+
+  // Default freestanding placement at the exact pinned 3D floor spot (or workspace center)
+  let position: [number, number, number] = [
+    Number(anchor.centerM[0].toFixed(4)),
+    0,
+    Number(anchor.centerM[1].toFixed(4)),
+  ];
+  let rotation: [number, number, number] = [0, 0, 0];
+  let anchorMode: 'picked-point' | 'selected-wall' | 'open-floor' = anchor.mode;
+  let hostWallId: string | undefined;
+
+  if (anchor.mode === 'selected-wall' && anchor.selectedWallId) {
+    const side = anchor.selectedWallSide ?? 'front';
+    const wallGeom = extractHostWallContext(anchor.selectedWallId, getSceneStore().nodes, side);
+    if (wallGeom) {
+      const sgn = side === 'back' ? -1 : 1;
+      const distFromWallCenter = wallGeom.halfThicknessM + dimsM[2] / 2 + 0.006;
+      position = [
+        Number((wallGeom.midX + wallGeom.nx * distFromWallCenter * sgn).toFixed(4)),
+        0,
+        Number((wallGeom.midZ + wallGeom.nz * distFromWallCenter * sgn).toFixed(4)),
+      ];
+      rotation = [0, Number((sgn === 1 ? -wallGeom.angle : -wallGeom.angle + Math.PI).toFixed(5)), 0];
+      hostWallId = anchor.selectedWallId;
+      anchorMode = 'selected-wall';
+    }
+  }
+
+  const scultaMeta: ScultaAssemblyMetadata = JSON.parse(
+    JSON.stringify({
+      engineVersion: 'sculta-0.4.6',
+      sourceScript: compiled.script,
+      params: compiled.params,
+      paramSchema: compiled.paramSchema,
+      manifest: {
+        ...compiled.manifest,
+        projectedViews: compiled.projectedViews ?? compiled.manifest.projectedViews,
+      },
+      ...(compiled.previewPngBase64
+        ? { previewPngDataUrl: `data:image/png;base64,${compiled.previewPngBase64}` }
+        : {}),
+      ...(opts.referenceImageDataUrl ? { referenceImageDataUrl: opts.referenceImageDataUrl } : {}),
+      ...(opts.referenceImageTitle ? { referenceImageTitle: opts.referenceImageTitle } : {}),
+      aiSynthesized: true,
+      aiNote: generated.visualCritiqueApplied
+        ? `Free Sculta CAD by ${generated.modelUsed ?? 'AI'} (4-view visually verified)`
+        : `Free Sculta CAD by ${generated.modelUsed ?? 'AI'}`,
+      ...(compiled.stepBase64 ? { stepBase64: compiled.stepBase64 } : {}),
+      ...(compiled.svg ? { blueprintSvg: compiled.svg } : {}),
+      ...(typeof compiled.lintClean === 'boolean' ? { lintClean: compiled.lintClean } : {}),
+      ...(compiled.lintFindings?.length ? { lintFindings: compiled.lintFindings } : {}),
+      ...(compiled.booleanApproximate ? { booleanApproximate: true } : {}),
+    }),
+  ) as ScultaAssemblyMetadata;
+
+  const displayName = generated.title || compiled.manifest.name || 'AI Sculpted Booth';
+  const parsedNode = ItemNode.parse({
+    id: nodeId,
+    name: displayName,
+    parentId: levelId,
+    position,
+    rotation,
+    ...(hostWallId ? { wallId: hostWallId } : {}),
+    asset: {
+      id: `sculta-free-${nodeId}`,
+      category: 'furniture',
+      name: displayName,
+      thumbnail: compiled.previewPngBase64 ? `data:image/png;base64,${compiled.previewPngBase64}` : '',
+      src,
+      dimensions: dimsM,
+      rotation: [0, 0, 0],
+    },
+    metadata: {
+      source: 'sculta-parametric',
+      pieceId: nodeId,
+      kind: 'booth',
+      subtype: 'free-sculta-booth',
+      customModel: true,
+      boothGroupId,
+      boothTitle: displayName,
+      scultaAssembly: scultaMeta,
+    },
+  });
+
+  store.createNodes([{ node: parsedNode as AnyNode, parentId: levelId }]);
+  opts.onInvalidate?.();
+
+  return {
+    boothGroupId,
+    nodeId,
+    title: displayName,
+    anchorMode,
+    overallMm: compiled.manifest.overallMm,
+    partCount: compiled.manifest.parts.length,
+    clashCount: compiled.manifest.clashCount,
+    sourceScript: compiled.script,
+    previewPngBase64: compiled.previewPngBase64 ?? undefined,
+    warnings: generated.warnings,
   };
 }
 

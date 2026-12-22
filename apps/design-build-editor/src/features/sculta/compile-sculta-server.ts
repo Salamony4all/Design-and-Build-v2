@@ -118,6 +118,8 @@ export interface ScultaCompileRequestPayload {
   includeStep?: boolean;
   includePng?: boolean;
   includeSvg?: boolean;
+  pngView?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+  pngSize?: number;
   strict?: boolean;
   standards?: Partial<WorkshopStandards>;
 }
@@ -322,8 +324,8 @@ export async function compileScultaServerRequest(
           includeSvg: req.includeSvg === true,
           includeFeatures: true,
           includeLint: true,
-          pngView: 'iso',
-          pngSize: 448,
+          pngView: req.pngView ?? 'iso',
+          pngSize: req.pngSize ?? 448,
         }),
         signal: AbortSignal.timeout(30_000),
       });

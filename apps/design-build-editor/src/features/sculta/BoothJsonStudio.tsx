@@ -13,29 +13,41 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { BoothSpec } from './booth-spec';
 import {
-  buildBoothInCurrentScene,
-  generateBoothSpecViaApi,
+  generateFreeScultaBoothViaApi,
   inspectBoothPlacementContext,
+  installFreeScultaBoothInScene,
   removeBoothFromScene,
-  type BuildBoothInSceneResult,
+  type InstallFreeScultaBoothResult,
 } from './booth-builder-client';
 import { resizeReferenceImageFile } from './wall-image';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
 
 interface BoothJsonStudioProps {
-  onBuilt?: (result: BuildBoothInSceneResult) => void;
+  onBuilt?: (result: { scultaItemIds: string[]; boothGroupId: string }) => void;
   onInvalidate?: () => void;
   /** Activates 3D canvas placement-point picking and closes the popover until clicked. */
   onRequestPickPoint?: (autoBuildAfterPick?: boolean) => void;
 }
 
+interface LastFreeScultaBuilt {
+  boothGroupId: string;
+  nodeId: string;
+  title: string;
+  sourceScript: string;
+  previewPngBase64?: string;
+  modelUsed: string | null;
+  visualCritiqueApplied: boolean;
+  summary: string;
+}
+
 /**
- * Unified AI Booth & CAD Builder:
- *   Pick 3D Placement Spot -> Upload Reference Photo (+ optional brief) -> Vision AI -> Deterministic Sculta + Pascal Build
- * Appends directly into the currently open 3D model at the user's chosen point
- * (never replaces the building, never uses mocks, never dumps raw JSON in UI).
+ * Unified Free Sculta Vision-CAD Studio:
+ *   Pick 3D Spot -> Upload ANY Reference Photo (+ optional brief) ->
+ *   Vision AI writes unconstrained Sculta-Pipe v0.4.6 (clay/organic walls, roofs,
+ *   hanging rings, arches, shelving, lighting, counters, 3D logos) ->
+ *   Live Sculta B-Rep Compile + Auto-Repair + 4-View Visual Self-Check ->
+ *   Installs directly into the active Pascal 3D model!
  */
 export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: BoothJsonStudioProps) {
   const pickedBoothPoint = usePlacementPickStore((s) => s.pickedBoothPoint);
@@ -47,12 +59,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
 
   const prompt = boothDraft.prompt;
   const refImg = boothDraft.refImg;
-  const lastBuilt = boothDraft.lastBuilt as {
-    boothGroupId: string;
-    spec: BoothSpec;
-    modelUsed: string | null;
-    summary: string;
-  } | null;
+  const lastBuilt = (boothDraft.lastBuilt as LastFreeScultaBuilt | null) ?? null;
 
   const [busy, setBusy] = useState(false);
   const [stepText, setStepText] = useState<string | null>(null);
@@ -67,7 +74,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     [pickedBoothPoint, lastBuilt],
   );
 
-  // If user clicked "Analyze & Build" before picking a point, auto-run right after they pick the 3D point
+  // Auto-run right after the user clicks a 3D placement spot when triggered from the build button
   useEffect(() => {
     if (pendingBoothAutoBuild && pickedBoothPoint && !busy && (refImg || prompt.trim())) {
       consumePendingBoothAutoBuild();
@@ -80,8 +87,6 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     if (!refImg && !prompt.trim()) return;
 
     const liveAnchor = inspectBoothPlacementContext(usePlacementPickStore.getState().pickedBoothPoint);
-    // If placing a brand-new booth into an existing building and neither a 3D point
-    // nor a host wall has been chosen yet, activate the 3D point picker first!
     if (
       !refineExisting &&
       !skipPointPrompt &&
@@ -103,53 +108,48 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
     try {
       setStepText(
         refineExisting
-          ? '1/3 Refining booth architecture with Vision AI…'
+          ? 'Sculpting Sculta CAD refinements with Vision AI…'
           : refImg
-            ? '1/3 Analyzing reference photo with Vision AI…'
-            : '1/3 Planning booth architecture with AI…',
+            ? 'Sculpting free Sculta 3D model from photo + 4-view visual check…'
+            : 'Sculpting free Sculta 3D model from brief…',
       );
 
-      const aiRes = await generateBoothSpecViaApi({
+      const generated = await generateFreeScultaBoothViaApi({
         prompt: prompt.trim() || undefined,
         referenceImageDataUrl: refImg?.dataUrl,
-        currentSpec: refineExisting && lastBuilt ? lastBuilt.spec : null,
+        currentScript: refineExisting && lastBuilt ? lastBuilt.sourceScript : null,
+        currentPreviewPngBase64: refineExisting && lastBuilt ? lastBuilt.previewPngBase64 : null,
         sceneAnchor: liveAnchor,
+        enableVisualCritique: !refineExisting,
         signal: ac.signal,
       });
 
-      setStepText('2/3 Building booth elements at pinned location…');
-      const built = await buildBoothInCurrentScene(aiRes.spec, {
+      setStepText('Placing compiled Sculta CAD model into current scene…');
+      const installed: InstallFreeScultaBoothResult = installFreeScultaBoothInScene(generated, {
         anchor: liveAnchor,
         replaceBoothGroupId: refineExisting && lastBuilt ? lastBuilt.boothGroupId : null,
-        onProgress: (msg) => setStepText(msg),
+        referenceImageDataUrl: refImg?.dataUrl,
+        referenceImageTitle: refImg?.title,
         onInvalidate,
-        signal: ac.signal,
       });
 
-      const allWarnings = [...aiRes.warnings, ...built.warnings];
-      setWarnings(allWarnings);
-      const dimsLabel = `${(built.spec.footprintMm.width / 1000).toFixed(1)}×${(built.spec.footprintMm.depth / 1000).toFixed(1)}×${(built.spec.footprintMm.height / 1000).toFixed(1)} m`;
-      const partsSummary = [
-        dimsLabel,
-        built.addedWallCount ? `${built.addedWallCount} wall${built.addedWallCount > 1 ? 's' : ''}` : null,
-        built.addedDoorCount ? `${built.addedDoorCount} door` : null,
-        built.addedFurnitureCount ? `${built.addedFurnitureCount} furniture` : null,
-        `${built.scultaItemIds.length} Sculta CAD ${built.scultaItemIds.length === 1 ? 'assembly' : 'assemblies'}`,
-      ]
-        .filter(Boolean)
-        .join(' · ');
+      setWarnings(installed.warnings);
+      const dimsLabel = `${(installed.overallMm[0] / 1000).toFixed(1)}×${(installed.overallMm[1] / 1000).toFixed(1)}×${(installed.overallMm[2] / 1000).toFixed(1)} m`;
+      const partsSummary = `${dimsLabel} · ${installed.partCount} CAD parts · ${installed.clashCount === 0 ? '0 Clash' : `${installed.clashCount} overlap warnings`}`;
 
-      setBoothDraft({
-        prompt: '',
-        lastBuilt: {
-          boothGroupId: built.boothGroupId,
-          spec: built.spec,
-          modelUsed: aiRes.modelUsed,
-          summary: partsSummary,
-        },
-      });
+      const builtSummary: LastFreeScultaBuilt = {
+        boothGroupId: installed.boothGroupId,
+        nodeId: installed.nodeId,
+        title: installed.title,
+        sourceScript: installed.sourceScript,
+        previewPngBase64: installed.previewPngBase64,
+        modelUsed: generated.modelUsed,
+        visualCritiqueApplied: generated.visualCritiqueApplied,
+        summary: partsSummary,
+      };
+      setBoothDraft({ prompt: '', lastBuilt: builtSummary as unknown as typeof boothDraft.lastBuilt });
       setStepText(null);
-      onBuilt?.(built);
+      onBuilt?.({ scultaItemIds: [installed.nodeId], boothGroupId: installed.boothGroupId });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setStepText('Cancelled.');
@@ -272,7 +272,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
               >
                 {refImg.title}
               </div>
-              <div style={{ fontSize: 10, color: '#64748b' }}>Ready for Vision AI → Sculta + Pascal</div>
+              <div style={{ fontSize: 10, color: '#64748b' }}>Free Sculta CAD · No fixed schema limits</div>
             </div>
             <button
               type="button"
@@ -321,10 +321,10 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#1d4ed8' }}>
-              <Upload size={14} /> Upload Booth / Installation Photo
+              <Upload size={14} /> Upload Any Booth / Architecture Photo
             </span>
             <span style={{ fontSize: 10, fontWeight: 400, color: '#64748b' }}>
-              JPEG, PNG, or WebP · AI decomposes roof, portals, screens, plinths, counters &amp; layout
+              Free Sculta-Pipe CAD builds curved/clay walls, hanging signs, lighting, counters &amp; frames directly
             </span>
           </button>
         )}
@@ -351,7 +351,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
       {/* Step 2: Optional Brief / Refinement Instructions */}
       <div>
         <div style={{ fontSize: 10.5, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-          2. {lastBuilt ? 'Refine Booth or Describe New Booth' : 'Dimensions & Notes (Optional)'}
+          2. {lastBuilt ? 'Refine Sculpted Model or Build New' : 'Dimensions & Design Notes (Optional)'}
         </div>
         <textarea
           aria-label="Booth design brief"
@@ -361,8 +361,8 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
           onChange={(e) => setBoothDraft({ prompt: e.target.value })}
           placeholder={
             lastBuilt
-              ? 'e.g. Make it 7m wide, add a back-left storage room, enlarge the oculus…'
-              : 'e.g. 6×5m pavilion matching the photo with sculpted counter, slat screens & seating…'
+              ? 'e.g. Make the walls smoother clay curves, remove the roof, add glowing signage rings…'
+              : 'e.g. 6×5m freestanding pavilion matching the photo with sculpted walls & lighting…'
           }
           style={{
             width: '100%',
@@ -449,17 +449,17 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         >
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
           {busy
-            ? 'Building in Current Model…'
+            ? 'Sculpting in Sculta CAD…'
             : hasExactAnchor
-              ? 'Analyze & Build at Pinned Spot'
-              : 'Pick Spot & Build Booth'}
+              ? 'Sculpt & Build at Pinned Spot'
+              : 'Pick Spot & Build Model'}
         </button>
         {lastBuilt && !busy && (prompt.trim() || refImg) && (
           <button
             type="button"
             className="db-wall-chip"
             style={{ padding: '7px 10px', fontWeight: 600 }}
-            title="Update only this booth in-place without affecting the rest of the building"
+            title="Refine this exact Sculta CAD model in place using your instructions"
             onClick={() => void handleAnalyzeAndBuild(true, true)}
           >
             Refine
@@ -476,7 +476,7 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         )}
       </div>
 
-      {/* Built Booth Summary Card */}
+      {/* Built Model Summary Card (with Sculta 4-view thumbnail) */}
       {lastBuilt && (
         <div
           style={{
@@ -485,28 +485,58 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
             border: '1px solid rgba(15,118,110,0.25)',
             background: 'rgba(15,118,110,0.06)',
             display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
+            gap: 8,
+            alignItems: 'center',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#0f766e' }}>
-              <CheckCircle2 size={13} /> {lastBuilt.spec.title}
-            </span>
-            <button
-              type="button"
-              className="db-wall-chip"
-              disabled={busy}
-              onClick={handleRemoveLastBooth}
-              title="Remove only this booth from the current model"
-              style={{ color: '#b91c1c', borderColor: 'rgba(185,28,28,0.25)' }}
-            >
-              <Trash2 size={10} /> Remove
-            </button>
-          </div>
-          <div style={{ fontSize: 10.5, color: '#334155' }}>{lastBuilt.summary}</div>
-          <div style={{ fontSize: 10, color: '#64748b' }}>
-            {lastBuilt.modelUsed ? `Analyzed by ${lastBuilt.modelUsed}` : 'Built'} · Click &amp; drag any element directly in 3D to reposition.
+          {lastBuilt.previewPngBase64 && (
+            <img
+              src={`data:image/png;base64,${lastBuilt.previewPngBase64}`}
+              alt="Compiled 4-view Sculta CAD preview"
+              style={{
+                width: 58,
+                height: 58,
+                objectFit: 'cover',
+                borderRadius: 6,
+                border: '1px solid rgba(15,118,110,0.22)',
+                background: '#fff',
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: '#0f766e',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <CheckCircle2 size={13} style={{ flexShrink: 0 }} /> {lastBuilt.title}
+              </span>
+              <button
+                type="button"
+                className="db-wall-chip"
+                disabled={busy}
+                onClick={handleRemoveLastBooth}
+                title="Remove only this booth from the current model"
+                style={{ color: '#b91c1c', borderColor: 'rgba(185,28,28,0.25)', flexShrink: 0 }}
+              >
+                <Trash2 size={10} /> Remove
+              </button>
+            </div>
+            <div style={{ fontSize: 10.5, color: '#334155' }}>{lastBuilt.summary}</div>
+            <div style={{ fontSize: 10, color: '#64748b' }}>
+              {lastBuilt.modelUsed ? `Free Sculta by ${lastBuilt.modelUsed}` : 'Free Sculta CAD'}
+              {lastBuilt.visualCritiqueApplied ? ' · 4-view checked' : ''} · Click &amp; drag directly in 3D or type notes &amp; click Refine.
+            </div>
           </div>
         </div>
       )}
