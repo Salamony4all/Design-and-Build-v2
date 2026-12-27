@@ -163,9 +163,33 @@ export interface StructureAddonMetadata {
   mount: StructureAddonMountMeta;
 }
 
+export interface FabricationInstanceSpec {
+  /** Unique physical part identifier within the compiled assembly (e.g. "rib_0", "rib_1"). */
+  instanceId: string;
+  /** Exact top-level script assignment target in Sculta-Pipe source (e.g. "rib_0"). */
+  scriptTarget: string;
+  /** Normalized group base name (e.g. "rib"). */
+  baseName: string;
+  /** Linked balloon tag of the grouped FabricationPartSpec row (e.g. "P03"). */
+  partTag: string;
+  group: string;
+  materialCode: string;
+  bboxMinMm: [number, number, number];
+  bboxMaxMm: [number, number, number];
+  sizeMm: [number, number, number];
+  watertight: boolean;
+  /** True when reachable from floor, host wall, mounted backing, or explicit declared support. */
+  supported: boolean;
+  supportReason?: string;
+}
+
 export interface FabricationAssemblyManifest {
   assemblyId: string;
   nodeId?: string;
+  /** Content hash identifying the unique design revision (shared across identical placements). */
+  designRevision?: string;
+  /** Number of physical placements of this design in the project cutting list (default 1). */
+  placementCount?: number;
   name: string;
   category: 'booth' | 'kiosk' | 'stand' | 'installation' | 'joinery' | 'wall-addon' | 'furniture' | 'ceiling-feature';
   templateId?: string;
@@ -173,7 +197,12 @@ export interface FabricationAssemblyManifest {
   hostWallId?: string;
   /** Overall assembly extents [W, D, H] in mm. */
   overallMm: [number, number, number];
+  /** Grouped fabrication cut-list rows (merged by identical material/dimensions/ops). */
   parts: FabricationPartSpec[];
+  /** Unmerged physical part instances preserving individual IDs, script targets, bounds, and support status. */
+  instances?: FabricationInstanceSpec[];
+  /** Physical instance IDs that failed structural support-path verification. */
+  unsupportedParts?: string[];
   contacts: FabricationContact[];
   clashCount: number;
   warnings: string[];
@@ -242,6 +271,16 @@ export interface ScultaAssemblyMetadata {
   aiSynthesized?: boolean;
   /** Short human-readable summary of how the model was synthesized or adapted. */
   aiNote?: string;
+  /** Deterministic revision hash binding cached GLB/STEP/SVG exports to this exact geometry state. */
+  geometryRevision?: string;
+  /** Revision hash of the cached stepBase64 / blueprintSvg artifacts. */
+  artifactRevision?: string;
+  /** True when post-CAD mesh deformation (curved-wall bending or bas-relief displacement) makes flat STEP/SVG invalid. */
+  deformedMeshOnly?: boolean;
+  /** Content hash of overridden or loaded binary GLB meshes (`hybrid-1to1`, `1to1`, skinned `clean-cad`), binding `geometryRevision` and IndexedDB GLB caching to the exact visual mesh. */
+  meshOverrideHash?: string;
+  /** Original named GLBs for Sculta load() calls. Shared inputs are stored once per assembly. */
+  sourceAssets?: Record<string, string>;
   stepBase64?: string;
   /** Optional 3-view orthographic SVG blueprint generated natively by Sculta (`includeSvg: true`). */
   blueprintSvg?: string;

@@ -41,6 +41,7 @@ import {
   runProgressiveScultaPolish,
 } from './booth-builder-client';
 import { exportSelectedItem3D, type Item3DExportFormat } from './model-3d-export';
+import { hasExternalMeshLoad, isDeformedMeshOnlySculta } from './geometry-revision';
 
 export interface BoothSideBySideModalProps {
   title: string;
@@ -51,6 +52,7 @@ export interface BoothSideBySideModalProps {
   designChecks?: BoothDesignCheckRecord[];
   editHistory?: BoothEditLogEntry[];
   nodeId?: string;
+  meshOnlyDeformed?: boolean;
   initialMode?: 'split' | 'cad';
   onClose: () => void;
 }
@@ -109,6 +111,7 @@ export function BoothSideBySideModal({
   designChecks,
   editHistory,
   nodeId,
+  meshOnlyDeformed,
   initialMode,
   onClose,
 }: BoothSideBySideModalProps) {
@@ -232,30 +235,39 @@ export function BoothSideBySideModal({
               </div>
             )}
             {nodeId &&
-              (['glb', 'step', 'obj'] as const).map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  disabled={exportBusy !== null}
-                  onClick={() => void handleExport(fmt)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '5px 9px',
-                    borderRadius: 7,
-                    border: '1px solid #cbd5e1',
-                    background: '#f8fafc',
-                    color: '#0f172a',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {exportBusy === fmt ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                  .{fmt.toUpperCase()}
-                </button>
-              ))}
+              (['glb', 'step', 'obj'] as const).map((fmt) => {
+                const blocked = fmt === 'step' && Boolean(meshOnlyDeformed);
+                return (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={exportBusy !== null || blocked}
+                    onClick={() => void handleExport(fmt)}
+                    title={
+                      blocked
+                        ? 'Unavailable for curved, bas-relief, sculpted, or photo-skinned mesh-only assemblies — export .GLB or .OBJ instead'
+                        : `Download this 3D booth as .${fmt.toUpperCase()}`
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '5px 9px',
+                      borderRadius: 7,
+                      border: '1px solid #cbd5e1',
+                      background: '#f8fafc',
+                      color: '#0f172a',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: blocked ? 'not-allowed' : 'pointer',
+                      ...(blocked ? { opacity: 0.45 } : {}),
+                    }}
+                  >
+                    {exportBusy === fmt ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                    .{fmt.toUpperCase()}
+                  </button>
+                );
+              })}
             {cadPngDataUrl && (
               <a
                 href={cadPngDataUrl}
@@ -358,7 +370,16 @@ export function BoothSideBySideModal({
 
           {designChecks && designChecks.length > 0 && (() => {
             const latest = designChecks[designChecks.length - 1]!;
-            const trail = designChecks.map((d) => `${d.score}%`).join(' → ');
+            const trail = designChecks
+              .map((d) => (d.scored !== false && d.score !== null ? `${d.score}%` : 'Unscored'))
+              .join(' → ');
+            const badgeText = latest.passed
+              ? `Score: ${trail} ✓ Passed`
+              : latest.scored === false || latest.score === null
+                ? 'Visual Unscored · Geometry Only'
+                : latest.visualPassed && latest.fabricationReady === false
+                  ? `Visual ${latest.score}% · Fabrication Review`
+                  : `Score: ${trail} · Developing`;
             return (
               <div
                 style={{
@@ -386,7 +407,7 @@ export function BoothSideBySideModal({
                       color: latest.passed ? '#0f766e' : '#92400e',
                     }}
                   >
-                    Score: {trail} {latest.passed ? '✓ Passed' : '· Developing'}
+                    {badgeText}
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: '#334155' }}>{latest.verdict}</div>
@@ -586,6 +607,8 @@ export function BoothProcessInspector({
 
   if (!node || !proc) return null;
 
+  const isHybridMeshOnly = hasExternalMeshLoad(sculta?.sourceScript);
+  const meshOnlyDeformed = isDeformedMeshOnlySculta(sculta);
   const stages = liveStages ?? proc.stages;
   const remaining = countRemainingBoothStages(proc);
   const m = sculta?.manifest;
@@ -595,10 +618,11 @@ export function BoothProcessInspector({
   const manualEditCount = proc.editHistory.filter((e) => e.kind !== 'build').length;
   const designChecks = proc.designChecks ?? [];
   const latestCheck = designChecks.length > 0 ? designChecks[designChecks.length - 1] : null;
-  const scoreTrail = designChecks.length > 0 ? designChecks.map((d) => `${d.score}`).join('→') : null;
+  const scoredChecks = designChecks.filter((d) => d.scored !== false && d.score !== null);
+  const scoreTrail = scoredChecks.length > 0 ? scoredChecks.map((d) => `${d.score}`).join('→') : null;
 
   async function handleDesignCheckAndDevelop() {
-    if (!node || !sculta?.sourceScript || busy) return;
+    if (!node || !sculta?.sourceScript || busy || isHybridMeshOnly) return;
     setBusy(true);
     setError(null);
     setLiveStatus('Running Design Check & Developing Loop on selected booth…');
@@ -611,10 +635,13 @@ export function BoothProcessInspector({
         onInvalidate,
       });
       setRefineNote('');
+      const scoreTxt = res.scored && res.latestScore !== null ? `${res.latestScore}/100` : 'Unscored';
       setLiveStatus(
-        res.developed
-          ? `Design Check & Dev Loop done · Score ${res.latestScore}/100 (${res.partCount} parts · ${res.clashCount === 0 ? '0 clash' : `${res.clashCount} overlap`})`
-          : `Design Check Passed · Score ${res.latestScore}/100 ✓`,
+        res.passed
+          ? `Design & Fabrication Passed · Score ${scoreTxt} ✓`
+          : res.developed
+            ? `Design Check & Dev Loop done · ${scoreTxt} (${res.partCount} parts · ${res.clashCount === 0 ? '0 clash' : `${res.clashCount} overlap`})`
+            : `Design Check completed · ${scoreTxt} (${res.fabricationReady ? 'Geometry OK' : 'Fabrication Review'})`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Design Check & Develop failed.');
@@ -653,7 +680,7 @@ export function BoothProcessInspector({
   }
 
   async function handleRefine1to1() {
-    if (!node || !sculta?.sourceScript || busy) return;
+    if (!node || !sculta?.sourceScript || busy || isHybridMeshOnly) return;
     setBusy(true);
     setError(null);
     setLiveStatus(
@@ -737,10 +764,14 @@ export function BoothProcessInspector({
           }}
         >
           {proc.status === 'paused'
-            ? `Paused · ${remaining} left`
+            ? proc.resumeState?.phase === 'finalize'
+              ? 'STEP/SVG Pending'
+              : `Paused · ${remaining} left`
             : scoreTrail
-              ? `Design ${scoreTrail}/100${latestCheck?.passed ? ' ✓' : ''}`
-              : `${proc.stagesCompleted}/${Math.max(1, proc.totalStages)} stages`}
+              ? `Design ${scoreTrail}/100${latestCheck?.passed ? ' ✓' : latestCheck?.visualPassed && latestCheck?.fabricationReady === false ? ' · Review' : ''}`
+              : latestCheck && (latestCheck.scored === false || latestCheck.score === null)
+                ? 'Unscored (Geometry)'
+                : `${proc.stagesCompleted}/${Math.max(1, proc.totalStages)} stages`}
           {manualEditCount > 0 ? ` · ${manualEditCount} edit${manualEditCount === 1 ? '' : 's'}` : ''}
         </span>
       </div>
@@ -850,7 +881,15 @@ export function BoothProcessInspector({
       {latestCheck && (
         <details open={!compact && !latestCheck.passed}>
           <summary style={{ fontSize: 10, fontWeight: 600, color: latestCheck.passed ? '#0f766e' : '#0369a1', cursor: 'pointer' }}>
-            Design Check #{latestCheck.round}: {latestCheck.score}/100 {latestCheck.passed ? '✓ Passed' : '· Needs Dev'}
+            Design Check #{latestCheck.round}:{' '}
+            {latestCheck.scored === false || latestCheck.score === null
+              ? 'Unscored (Geometry Only)'
+              : `${latestCheck.score}/100`}{' '}
+            {latestCheck.passed
+              ? '✓ Passed'
+              : latestCheck.visualPassed && latestCheck.fabricationReady === false
+                ? '· Fabrication Review'
+                : '· Needs Dev'}
           </summary>
           <div style={{ fontSize: 9.5, color: '#334155', marginTop: 3, display: 'flex', flexDirection: 'column', gap: 3 }}>
             <div>{latestCheck.verdict}</div>
@@ -1008,17 +1047,27 @@ export function BoothProcessInspector({
             style={{ fontSize: 10, padding: '3px 8px', background: '#0f766e', color: '#fff' }}
           >
             {busy ? <Loader2 size={10} className="animate-spin" /> : <Play size={10} />}
-            Resume ({remaining})
+            {proc.resumeState.phase === 'finalize' ? 'Retry Finalize' : `Resume (${remaining})`}
           </button>
         )}
         {sculta?.sourceScript && (
           <button
             type="button"
             className="db-wall-chip"
-            disabled={busy}
+            disabled={busy || isHybridMeshOnly}
             onClick={() => void handleDesignCheckAndDevelop()}
-            style={{ fontSize: 10, padding: '3px 7px', color: '#0369a1', borderColor: 'rgba(14,165,233,0.35)' }}
-            title="Run Vision Design Check (score vs photo) and an automatic Developing Loop to close gaps"
+            style={{
+              fontSize: 10,
+              padding: '3px 7px',
+              color: '#0369a1',
+              borderColor: 'rgba(14,165,233,0.35)',
+              ...(isHybridMeshOnly ? { opacity: 0.45, cursor: 'not-allowed' } : {}),
+            }}
+            title={
+              isHybridMeshOnly
+                ? 'Unavailable for Hybrid 1:1 sculpted binary mesh booths — rebuild with Staged Clay CAD or AI Booth for script-based Design Check & Develop'
+                : 'Run Vision Design Check (score vs photo) and an automatic Developing Loop to close gaps'
+            }
           >
             {busy ? <Loader2 size={10} className="animate-spin" /> : <ShieldCheck size={10} />}
             Design Check &amp; Dev
@@ -1028,10 +1077,20 @@ export function BoothProcessInspector({
           <button
             type="button"
             className="db-wall-chip"
-            disabled={busy}
+            disabled={busy || isHybridMeshOnly}
             onClick={() => void handleRefine1to1()}
-            style={{ fontSize: 10, padding: '3px 7px', color: '#0f766e', borderColor: 'rgba(15,118,110,0.32)' }}
-            title="Compare this booth's 4-view render against its saved reference photo for 1:1 replica polish"
+            style={{
+              fontSize: 10,
+              padding: '3px 7px',
+              color: '#0f766e',
+              borderColor: 'rgba(15,118,110,0.32)',
+              ...(isHybridMeshOnly ? { opacity: 0.45, cursor: 'not-allowed' } : {}),
+            }}
+            title={
+              isHybridMeshOnly
+                ? 'Unavailable for Hybrid 1:1 sculpted binary mesh booths — rebuild with Staged Clay CAD or AI Booth for 1:1 script polish'
+                : "Compare this booth's 4-view render against its saved reference photo for 1:1 replica polish"
+            }
           >
             <Wand2 size={10} /> Refine 1:1
           </button>
@@ -1044,13 +1103,13 @@ export function BoothProcessInspector({
             onClick={onOpenGeometryEditor}
             style={{ fontSize: 10, padding: '3px 7px' }}
           >
-            Edit Points / Stretch
+            {isHybridMeshOnly ? (sculta?.sourceAssets ? 'Edit Parts / Export' : 'Inspect Parts / Export') : 'Edit Points / Stretch'}
           </button>
         )}
       </div>
 
       {/* Optional quick refine note inside expanded studio */}
-      {!compact && sculta?.sourceScript && (
+      {!compact && sculta?.sourceScript && !isHybridMeshOnly && (
         <div style={{ display: 'flex', gap: 4 }}>
           <input
             type="text"
@@ -1092,6 +1151,7 @@ export function BoothProcessInspector({
           designChecks={designChecks}
           editHistory={proc.editHistory}
           nodeId={itemId}
+          meshOnlyDeformed={meshOnlyDeformed}
           onClose={() => setModalOpen(false)}
         />
       )}

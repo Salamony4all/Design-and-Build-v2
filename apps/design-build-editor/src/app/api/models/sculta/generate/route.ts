@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { type HostWallContextMm } from 'design-build-export-services';
 import { readRequestProvider, type RequestProvider } from '../../../../../features/providers/request-provider';
-import { compileScultaServerRequest, tryExtractDepthReliefHeightmap } from '../../../../../features/sculta/compile-sculta-server';
+import { compileScultaServerRequest, ScultaScriptRejected, tryExtractDepthReliefHeightmap } from '../../../../../features/sculta/compile-sculta-server';
 import type { ReferenceSkinOptions } from '../../../../../features/sculta/glb-wall-bend';
 import {
   formatSceneContextForPrompt,
@@ -701,15 +701,19 @@ export async function POST(req: NextRequest) {
             .slice(0, 56);
           const displayName = prettyTitle || 'Custom Reference Model';
           const rawSkin = makeRefSkin(undefined, body.placement === 'wall-side' ? 'planar-front' : 'planar-front');
-          let attempt = await compileScultaServerRequest({
+          const compileCandidate = (script: string) => compileScultaServerRequest({
             assemblyId,
             name: displayName,
-            script: generated,
+            script,
             hostWall: body.hostWall,
             referenceSkin: rawSkin,
             includeStep: body.includeStep === true,
             includePng: true,
+          }, { signal: req.signal }).catch((err: unknown) => {
+            if (err instanceof ScultaScriptRejected) return { engine: 'rejected' as const, workerError: err.message };
+            throw err;
           });
+          let attempt = await compileCandidate(generated);
           let bestCompiled =
             attempt.engine === 'sculta-worker' || attempt.engine === 'sculta-cli' ? attempt : null;
 
@@ -717,17 +721,13 @@ export async function POST(req: NextRequest) {
           //   - Repairs syntax/DSL compilation errors
           //   - Repairs overlapping/z-fighting clashes (`clashCount > 0`) or under-detailed geometry (`parts < 5`)
           for (let repairPass = 0; repairPass < 2; repairPass++) {
-            const compiledOk = attempt.engine === 'sculta-worker' || attempt.engine === 'sculta-cli';
-            const clashes = compiledOk
+            const clashes = attempt.engine !== 'rejected'
               ? attempt.manifest.contacts.filter((c) => c.kind === 'Intersecting' && !c.allowedJoint)
               : [];
-            const needsSyntaxFix = !compiledOk && Boolean(attempt.workerError);
-            const needsQualityFix = compiledOk && (clashes.length > 0 || attempt.manifest.parts.length < 5);
-
-            if (!needsSyntaxFix && !needsQualityFix) break;
+            if (attempt.engine !== 'rejected' && !clashes.length && attempt.manifest.parts.length >= 5) break;
 
             let diagnostic = '';
-            if (needsSyntaxFix) {
+            if (attempt.engine === 'rejected') {
               console.warn(`[Sculta Generate] Compile repair pass ${repairPass + 1} (${modelUsed}):`, attempt.workerError);
               diagnostic = `Your previous Sculta-Pipe script failed CAD compilation with error:\n${attempt.workerError}\n\nRemember: NO Python keywords (def/for/if/import/colons), loft() sections MUST be (z, [(x,y),...]), and include at least one named solid part!`;
             } else {
@@ -753,15 +753,7 @@ export async function POST(req: NextRequest) {
             if (repairedLlm.script && VALID_SCULTA_PRIMITIVE_RE.test(repairedLlm.script)) {
               generated = repairedLlm.script;
               modelUsed = repairedLlm.modelUsed ?? modelUsed;
-              attempt = await compileScultaServerRequest({
-                assemblyId,
-                name: displayName,
-                script: generated,
-                hostWall: body.hostWall,
-                referenceSkin: rawSkin,
-                includeStep: body.includeStep === true,
-                includePng: true,
-              });
+              attempt = await compileCandidate(generated);
               if (attempt.engine === 'sculta-worker' || attempt.engine === 'sculta-cli') {
                 if (
                   !bestCompiled ||

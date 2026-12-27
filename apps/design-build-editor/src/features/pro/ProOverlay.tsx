@@ -25,10 +25,12 @@ import {
   ItemsPanel,
   useEditor,
 } from '@pascal-app/editor';
-import { Check, ListTree, PanelLeftClose, Trash2, X } from 'lucide-react';
+import { Check, ListTree, PanelLeftClose, Ruler, Sparkles, Trash2, X } from 'lucide-react';
 import { performSafeDelete } from './safeDelete';
 import { SafeInspector, ProPanelErrorBoundary } from './SafeInspector';
 import { ViewerToolbar } from '@/features/viewer-interaction/ViewerToolbar';
+import { SelectionPropertiesPanel } from '@/features/viewer-interaction/SelectionPropertiesPanel';
+import { usePlacementPickStore } from '@/features/viewer-interaction/placement-pick-store';
 import { useWorkspaceCatalogue } from '../furniture/use-workspace-catalogue';
 import {
   WORKSPACE_LIBRARY_CATEGORIES,
@@ -67,6 +69,8 @@ interface Props {
   startTool?: BuildToolId | null;
   /** Called once the start tool is armed, so reopening the editor does not re-arm it. */
   onStartToolUsed?: () => void;
+  /** Invalidates the R3F canvas after custom model / wall studio mutations. */
+  onInvalidate?: () => void;
 }
 
 interface BuildTool {
@@ -521,6 +525,59 @@ function CatalogTab() {
 
   return (
     <div className="pro-catalog-wrapper no-scrollbar max-h-[calc(100vh-200px)] overflow-y-auto">
+      <div style={{ padding: '8px 10px 6px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+        <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#94a3b8' }}>
+          Build Custom 3D Model
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+          <button
+            type="button"
+            onClick={() => {
+              armSelect();
+              usePlacementPickStore.getState().requestOpenModelStudio('ai-booth');
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              padding: '5px 7px',
+              borderRadius: 6,
+              border: '1px solid rgba(129,140,248,0.35)',
+              background: 'rgba(79,70,229,0.2)',
+              color: '#c7d2fe',
+              fontSize: 10.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Sparkles size={11} aria-hidden /> AI Booth
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              armSelect();
+              usePlacementPickStore.getState().requestOpenModelStudio('booth-deterministic');
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              padding: '5px 7px',
+              borderRadius: 6,
+              border: '1px solid rgba(45,212,191,0.35)',
+              background: 'rgba(15,118,110,0.22)',
+              color: '#99f6e4',
+              fontSize: 10.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Ruler size={11} aria-hidden /> CAD Accuracy
+          </button>
+        </div>
+      </div>
       <div style={{ display: 'flex', gap: 4, padding: '8px 10px 6px', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
         <button
           type="button"
@@ -661,7 +718,7 @@ function CatalogTab() {
   );
 }
 
-export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, onResetView, onZoomIn, onZoomOut, onTurnLeft, onTurnRight, viewMode, startTool, onStartToolUsed }: Props) {
+export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, onResetView, onZoomIn, onZoomOut, onTurnLeft, onTurnRight, viewMode, startTool, onStartToolUsed, onInvalidate }: Props) {
   const [entered, setEntered] = useState(false);
   const [activeTab, setActiveTab] = useState<'hierarchy' | 'catalog'>('hierarchy');
   const phone = useMedia('(max-width: 720px)');
@@ -691,12 +748,18 @@ export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, 
   const selectedIds = useViewer((s) => s.selection.selectedIds);
   const selectedId = selectedIds[0];
   const nodes = useScene((s) => s.nodes) as unknown as Record<string, AnyNode | undefined>;
+  const selectedNodes = selectedIds.map((id) => nodes[id]).filter(Boolean) as AnyNode[];
   const selectedNode = selectedId ? nodes[selectedId] : null;
   const hasInspectableSelection = !!(
     selectedId &&
     selectedNode &&
     INSPECTABLE.has(selectedNode.type ?? '')
   );
+  const hasEditableStudioSelection =
+    selectedNodes.length > 0 &&
+    (selectedNodes.every((n) => n.type === 'wall') ||
+      selectedNodes.every((n) => n.type === 'slab') ||
+      (selectedNodes.length === 1 && (selectedNodes[0]!.type === 'item' || selectedNodes[0]!.type === 'door')));
 
   useEffect(() => {
     const r = requestAnimationFrame(() => setEntered(true));
@@ -740,15 +803,21 @@ export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (usePlacementPickStore.getState().active) {
+          usePlacementPickStore.getState().cancelPick();
+          return;
+        }
+        if (document.querySelector('[role="dialog"]')) return;
         useViewer.getState().setSelection({ selectedIds: [] });
         useEditor.getState().setMode('select');
         useEditor.getState().setTool(null);
         useEditor.getState().setMovingNode(null);
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        // Only if not actively typing in an input
-        const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-        if (tag === 'input' || tag === 'textarea') return;
+        // Only if not actively typing in an input / select / contentEditable
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable) return;
 
         const currentSelectedIds = useViewer.getState().selection.selectedIds;
         if (currentSelectedIds.length > 0) {
@@ -854,12 +923,13 @@ export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, 
           proEnabled
           mode="pro"
           onToggleMode={onReturn}
+          onInvalidate={onInvalidate}
           orientation="horizontal"
         />
       </div>
 
-      {/* TOP-RIGHT — Floating Compact Properties Card (Appears ONLY when an item/element is selected) */}
-      {hasInspectableSelection && (
+      {/* TOP-RIGHT — Wall/Model Studio Editor for editable elements, Compact Inspector otherwise */}
+      {(hasEditableStudioSelection || hasInspectableSelection) && (
         <div
           className="pro-overlay__compact-properties"
           style={{
@@ -870,7 +940,17 @@ export function ProOverlay({ onReturn, onFitProject, onFitSelection, onTopView, 
             zIndex: 25,
           }}
         >
-          <SafeInspector />
+          {hasEditableStudioSelection ? (
+            <ProPanelErrorBoundary fallback={() => <SafeInspector />}>
+              <SelectionPropertiesPanel
+                embedded
+                onZoomTo={onFitSelection}
+                onInvalidate={onInvalidate}
+              />
+            </ProPanelErrorBoundary>
+          ) : (
+            <SafeInspector />
+          )}
         </div>
       )}
     </div>

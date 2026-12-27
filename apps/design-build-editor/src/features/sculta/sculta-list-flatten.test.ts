@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { evalSafeNumericExpr, flattenScultaListExpressions } from './sculta-list-flatten';
 import { normalizeDesignCheckResult, sanitizeScultaPipeCode } from './booth-progressive';
 
@@ -25,7 +28,9 @@ _inner = [(-2200 + 4400*i/8, 2380 + 600*sin(pi*i/8)) for i in range(9)]
 ovh_rib = extrude2d(_outer + _inner[::-1], -35, 35) | rot(90, 0, 0)
 `.trim();
 
-    const flattened = sanitizeScultaPipeCode(raw);
+    const editable = sanitizeScultaPipeCode(raw);
+    expect(editable).toContain('_outer + _inner[::-1]');
+    const flattened = flattenScultaListExpressions(editable);
     // Zero remaining Python `+` list concatenation or `[::-1]` slices!
     expect(flattened).not.toContain('] + [');
     expect(flattened).not.toContain('_outer + _inner');
@@ -48,15 +53,55 @@ p = extrude2d(_shifted, 100)
     expect(out).toContain('_x0 = 210');
   });
 
-  it('compiles flattened arched portal + sweeping wave canopy rib live on sculta-worker v0.4.6 (watertight!)', async () => {
-    let workerUp = false;
-    try {
-      const h = await fetch('http://127.0.0.1:8788/health', { signal: AbortSignal.timeout(1500) });
-      workerUp = h.ok;
-    } catch {
-      workerUp = false;
-    }
-    if (!workerUp) return;
+  it('retains repeated seam and closing vertices for indexing and only removes them at the polygon boundary', () => {
+    const out = flattenScultaListExpressions(`pts = [(0,0),(15,0)] + [(15,0),(15,15),(0,0)]
+n = len(pts)
+y = pts[-1][1]
+seam = pts[2][1]
+plate = extrude2d(pts,5,holes=[pts])`);
+    expect(out).toContain('pts = [(0,0),(15,0),(15,0),(15,15),(0,0)]');
+    expect(out).toContain('n = 5\ny = 0\nseam = 0');
+    expect(out).toContain('plate = extrude2d([(0,0),(15,0),(15,15)],5,holes=[[(0,0),(15,0),(15,15)]])');
+    expect(flattenScultaListExpressions('a = extrude2d([(0,0),(5,0),(5,5),(0,0)],3)'))
+      .toBe('a = extrude2d([(0,0),(5,0),(5,5)],3)');
+  });
+
+  it('retains a closing point and nested delimiters without rewriting strings or comments', () => {
+    const out = flattenScultaListExpressions(`pts = [(0,0),(15,0),(15,15),(0,0)]
+n = len(pts)
+y = pts[-1][1]
+r = bezier(reversed(pts)) # len(pts)
+t = "len(pts) # bezier(reversed(pts))"
+c = path(bezier(list(reversed(pts))),pts[-2][1])`);
+    expect(out).toContain('n = 4\ny = 0');
+    expect(out).toContain('r = bezier([(0,0),(15,15),(15,0),(0,0)]) # len(pts)');
+    expect(out).toContain('t = "len(pts) # bezier(reversed(pts))"');
+    expect(out).toContain('c = path(bezier([(0,0),(15,15),(15,0),(0,0)]),15)');
+  });
+
+  it('does not resolve stale values after an unknown assignment or a type change', () => {
+    expect(flattenScultaListExpressions('pts = [(1,2)]\npts = 4\nn = len(pts)')).toContain('n = len(pts)');
+    expect(flattenScultaListExpressions('pts = [(1,2)]\npts = userCall()\nn = len(pts)')).toContain('n = len(pts)');
+  });
+
+  it('joins multi-line extrude2d calls and strips seam/closing vertices identically to single-line', () => {
+    const multi = [
+      '_outer = [(0,0),(15,0)]',
+      '_inner = [(15,0),(15,15),(0,0)]',
+      'plate = extrude2d(',
+      '  _outer + _inner, # outer contour',
+      '  -10,',
+      '  10',
+      ')',
+    ].join('\n');
+    const out = flattenScultaListExpressions(multi);
+    expect(out).toContain('plate = extrude2d( [(0,0),(15,0),(15,15)], -10, 10 )');
+    expect(out).not.toContain('_outer + _inner');
+  });
+
+  const worker = resolve(process.cwd(), '../../tools/sculta-worker');
+  it.skipIf(!existsSync(resolve(worker, 'node_modules/sculta-3d')))('compiles flattened arched portal + sweeping wave canopy rib live on sculta-worker v0.4.6 (watertight!)', async () => {
+    const { compileScultaAssembly } = await import(pathToFileURL(resolve(worker, 'server.mjs')).href);
 
     const llmRibCanopyScript = `
 units("mm")
@@ -74,18 +119,9 @@ _inner = [(-2200 + 4400*i/12, 2980 + 550*sin(pi*i/12)) for i in range(13)]
 ovh_rib = extrude2d(_outer + _inner[::-1], -35, 35) | rot(90, 0, 0) | move(0, 0, 0)
 `.trim();
 
-    const sanitized = sanitizeScultaPipeCode(llmRibCanopyScript);
-    const res = await fetch('http://127.0.0.1:8788/v1/compile-assembly', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: sanitized, includeGlb: true, includeStep: true, includePng: false }),
-    });
-    expect(res.ok).toBe(true);
-    const data = (await res.json()) as {
-      ok?: boolean;
-      parts?: Array<{ name: string; invariants?: { watertight?: boolean } }>;
-    };
-    expect(data.ok).toBe(true);
+    const sanitized = flattenScultaListExpressions(sanitizeScultaPipeCode(llmRibCanopyScript));
+    const data = await compileScultaAssembly({ code: sanitized, includeGlb: true, includeStep: true, includePng: false });
+    expect(data.ok, data.error).toBe(true);
     expect(data.parts?.length).toBe(3);
     for (const p of data.parts ?? []) {
       expect(p.invariants?.watertight).toBe(true);
@@ -110,8 +146,7 @@ describe('Design Check deterministic pass gate', () => {
     );
     expect(blockedFloat.passed).toBe(false);
 
-    // Score 89, 0 floating, 1 clash, 0 missing -> PASSES!
-    const cleanPass = normalizeDesignCheckResult(
+    const blockedClash = normalizeDesignCheckResult(
       {
         score: 89,
         passed: true,
@@ -123,7 +158,11 @@ describe('Design Check deterministic pass gate', () => {
       },
       { round: 2, partCount: 24, clashCount: 1, floatingCount: 0, modelUsed: 'gemini-4-hydrogen' },
     );
-    expect(cleanPass.passed).toBe(true);
-    expect(cleanPass.score).toBe(89);
+    expect(blockedClash).toMatchObject({ score: 89, visualPassed: true, fabricationReady: false, passed: false });
+    const cleanPass = normalizeDesignCheckResult(
+      { ...blockedClash, passed: true },
+      { round: 3, partCount: 24, clashCount: 0, floatingCount: 0, modelUsed: 'gemini-4-hydrogen' },
+    );
+    expect(cleanPass).toMatchObject({ score: 89, visualPassed: true, fabricationReady: true, passed: true });
   });
 });

@@ -6,6 +6,37 @@
 //     `extrude2d([(x,y),...])`, `bezier([(x,y,z),...])`, `nurbs([(x,y,z),...])`,
 //     `tube([(x,y,z),...])`, and assigned point lists `_pts = [(x,y),...]`!
 
+import type { FabricationAssemblyManifest, FabricationInstanceSpec } from 'design-build-export-services';
+
+export type EditableBoothPart = Pick<FabricationInstanceSpec,
+  'instanceId' | 'scriptTarget' | 'partTag' | 'materialCode' | 'bboxMinMm' | 'bboxMaxMm'> & { supported?: boolean };
+
+/** A legacy cut row is editable only if it identifies exactly one target.
+ * Keep ambiguous rows visible, but never change several parts as a side effect. */
+export function resolveBoothEditParts(
+  manifest: Pick<FabricationAssemblyManifest, 'instances' | 'parts'>,
+): EditableBoothPart[] {
+  const targets = new Map<string, number>();
+  const rows: EditableBoothPart[] = manifest.instances?.length ? manifest.instances : manifest.parts.map(p => ({
+    instanceId: p.name,
+    scriptTarget: p.qty === 1 ? p.name : '',
+    partTag: p.partTag,
+    materialCode: p.materialCode,
+    bboxMinMm: p.bboxMinMm,
+    bboxMaxMm: p.bboxMaxMm,
+  }));
+  const expected = new Map(manifest.parts.map(p => [p.partTag, p.qty]));
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.partTag, (counts.get(row.partTag) ?? 0) + 1);
+  for (const row of rows) targets.set(row.scriptTarget, (targets.get(row.scriptTarget) ?? 0) + 1);
+  return rows.map(row => {
+    const complete = (expected.get(row.partTag) ?? 1) <= counts.get(row.partTag)!;
+    if (complete && row.scriptTarget && targets.get(row.scriptTarget) === 1) return row;
+    const instanceId = manifest.instances?.length ? row.instanceId : `${row.instanceId} [${row.partTag}]`;
+    return { ...row, instanceId, scriptTarget: '' };
+  });
+}
+
 export interface EditableBoothCurve {
   id: string;
   label: string;
@@ -22,6 +53,10 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function codeOnly(script: string) {
+  return script.replace(/"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|#[^\r\n]*/g, value => ' '.repeat(value.length));
+}
+
 /**
  * Finds the exact statement span (handling multi-line parentheses/brackets)
  * for a top-level Sculta assignment `partName = ...`.
@@ -30,13 +65,16 @@ export function findPartAssignmentSpan(
   script: string,
   partName: string,
 ): { start: number; end: number; lineStart: number; rhsStart: number } | null {
-  const re = new RegExp(`^([ \\t]*)(${escapeRe(partName)})[ \\t]*=`, 'gm');
-  let match: RegExpExecArray | null = null;
-  let lastMatch: RegExpExecArray | null = null;
-  while ((match = re.exec(script)) !== null) {
-    lastMatch = match;
+  if (!/^[A-Za-z_]\w*$/.test(partName)) return null;
+  const re = new RegExp(`^[ \\t]*${escapeRe(partName)}[ \\t]*=(?!=)`, 'gm');
+  const lastMatch = re.exec(script);
+  if (!lastMatch || re.exec(script)) return null;
+  let nesting = 0;
+  for (const char of codeOnly(script.slice(0, lastMatch.index))) {
+    if ('([{'.includes(char)) nesting++;
+    if (')]}'.includes(char)) nesting--;
   }
-  if (!lastMatch) return null;
+  if (nesting !== 0) return null;
 
   const lineStart = lastMatch.index;
   const rhsStart = lastMatch.index + lastMatch[0].length;
@@ -70,26 +108,121 @@ export function findPartAssignmentSpan(
     i++;
   }
 
-  return { start: lineStart, end: i, lineStart, rhsStart };
+  return depth === 0 && !inStr ? { start: lineStart, end: i, lineStart, rhsStart } : null;
+}
+
+export interface BoothPartEditResult {
+  ok: boolean;
+  script: string;
+  error?: string;
+}
+
+// A Hybrid repair can use a visible part as the cutter for one or more
+// neighbours. Freeze that original cutter in a private Sculta assignment so
+// moving or deleting the visible part cannot silently reshape its neighbours.
+// The extra statement follows the original, preserving editor character spans.
+function separateCutDependencies(
+  script: string,
+  partName: string,
+  span: NonNullable<ReturnType<typeof findPartAssignmentSpan>>,
+): string | null {
+  const rest = script.slice(span.end);
+  const masked = codeOnly(rest);
+  const token = new RegExp(`\\b${escapeRe(partName)}\\b`, 'g');
+  const refs = Array.from(masked.matchAll(token));
+  if (!refs.length) return script;
+  if (!refs.every(m => /\|\s*cut\s*\(\s*$/.test(masked.slice(0, m.index)) &&
+      /^\s*\)/.test(masked.slice(m.index! + partName.length)))) return null;
+
+  let index = 0;
+  while (script.includes(`_saved_cut_${index}`)) index++;
+  const local = `_saved_cut_${index}`;
+  let remainder = rest;
+  for (const ref of refs.reverse()) {
+    remainder = remainder.slice(0, ref.index) + local + remainder.slice(ref.index! + partName.length);
+  }
+  return script.slice(0, span.end) + `\n${local} =` + script.slice(span.rhsStart, span.end) + remainder;
+}
+
+type Vec3 = [number, number, number];
+export type PartTransform = { moveMm?: Vec3; scale?: Vec3; pivotMm?: Vec3; rotateDeg?: number };
+
+/** Size and position are in booth coordinates. Height edits leave the base seated. */
+export function boothPartTransform(
+  part: EditableBoothPart,
+  sizeMm: Vec3,
+  moveMm: Vec3,
+  rotateDeg: number,
+): PartTransform {
+  const lo = part.bboxMinMm;
+  const hi = part.bboxMaxMm;
+  const scale = sizeMm.map((target, i) => {
+    const extent = hi[i]! - lo[i]!;
+    // Leave untouched fields exact, even if the worker returned a fractional mm.
+    if (target === r1(extent)) return 1;
+    return target / extent;
+  }) as Vec3;
+  const pivotMm: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
+  return { scale, moveMm, pivotMm, rotateDeg };
+}
+
+/** Keep the next drag's pivot aligned with the staged script before a recompile. */
+export function previewBoothTransform(
+  part: EditableBoothPart,
+  { moveMm = [0, 0, 0], scale = [1, 1, 1], pivotMm = [0, 0, 0], rotateDeg = 0 }: PartTransform,
+): EditableBoothPart {
+  const point = (p: Vec3) => p.map((n, i) => {
+    const pivot = r1(pivotMm[i]!);
+    return (n - pivot) * Number(scale[i]!.toFixed(4)) + pivot + r1(moveMm[i]!);
+  }) as Vec3;
+  const min = point(part.bboxMinMm);
+  const max = point(part.bboxMaxMm);
+  if (rotateDeg) {
+    // Project the four corners for the plan preview. Apply replaces these
+    // conservative bounds with the worker's exact bounds of the actual solid.
+    const rad = r1(rotateDeg) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const [px, py] = point(pivotMm.map(r1) as Vec3);
+    const corners = [min[0], max[0]].flatMap(x => [min[1], max[1]].map(y => [
+      px + c * (x - px) - s * (y - py),
+      py + s * (x - px) + c * (y - py),
+    ] as const));
+    for (const i of [0, 1] as const) {
+      min[i] = Math.min(...corners.map(p => p[i]));
+      max[i] = Math.max(...corners.map(p => p[i]));
+    }
+  }
+  return { ...part, bboxMinMm: min, bboxMaxMm: max, supported: undefined };
 }
 
 /**
  * Moves, stretches/scales (around its bounding-box center), or deletes a single
  * named part in a Sculta-Pipe booth script without using any AI credits.
+ * Explicitly fails (`ok: false`) if the script has no direct top-level assignment
+ * for `partName` so the UI never fakes a successful edit on an instanced/arrayed part.
  */
-export function editBoothPartInScript(
+export function tryEditBoothPartInScript(
   script: string,
   partName: string,
-  op: {
-    moveMm?: [number, number, number];
-    scale?: [number, number, number];
-    pivotMm?: [number, number, number];
-    deletePart?: boolean;
-  },
-): string {
+  op: PartTransform & { deletePart?: boolean },
+  precision: 'editor' | 'fit' = 'editor',
+): BoothPartEditResult {
+  if (!partName) {
+    return { ok: false, script, error: 'This row represents multiple parts. Recompile with unique part names before editing.' };
+  }
   const span = findPartAssignmentSpan(script, partName);
-  if (!span) return script;
+  if (!span) {
+    return {
+      ok: false,
+      script,
+      error: `Part "${partName}" needs one unambiguous top-level script assignment to edit.`,
+    };
+  }
 
+  const prepared = separateCutDependencies(script, partName, span);
+  if (prepared === null) {
+    return { ok: false, script, error: `Other geometry depends on "${partName}". Give it an independent script assignment first.` };
+  }
   if (op.deletePart) {
     // Also remove immediately preceding `# @part <partName> ...` annotation line if present
     let cutStart = span.lineStart;
@@ -99,8 +232,8 @@ export function editBoothPartInScript(
     if (new RegExp(`^\\s*#\\s*@part\\s+${escapeRe(partName)}\\b`).test(prevLine)) {
       cutStart = prevNl + 1;
     }
-    const cutEnd = script[span.end] === '\n' ? span.end + 1 : span.end;
-    return script.slice(0, cutStart) + script.slice(cutEnd);
+    const cutEnd = prepared[span.end] === '\n' ? span.end + 1 : span.end;
+    return { ok: true, script: prepared.slice(0, cutStart) + prepared.slice(cutEnd) };
   }
 
   const stmt = script.slice(span.start, span.end);
@@ -109,29 +242,89 @@ export function editBoothPartInScript(
   const commentTail = hashIdx >= 0 ? ' ' + stmt.slice(hashIdx) : '';
 
   const ops: string[] = [];
-  if (op.scale) {
-    const [sx, sy, sz] = op.scale;
-    if (Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4 || Math.abs(sz - 1) > 1e-4) {
-      const [px, py, pz] = op.pivotMm ?? [0, 0, 0];
-      if (Math.abs(px) > 0.1 || Math.abs(py) > 0.1 || Math.abs(pz) > 0.1) {
-        ops.push(`move(${r1(-px)}, ${r1(-py)}, ${r1(-pz)})`);
-        ops.push(`scale(${Number(sx.toFixed(4))}, ${Number(sy.toFixed(4))}, ${Number(sz.toFixed(4))})`);
-        ops.push(`move(${r1(px)}, ${r1(py)}, ${r1(pz)})`);
-      } else {
-        ops.push(`scale(${Number(sx.toFixed(4))}, ${Number(sy.toFixed(4))}, ${Number(sz.toFixed(4))})`);
-      }
-    }
+  // Preserve sub-millimetre corrections on metre-scale generated assemblies.
+  const scale = (op.scale ?? [1, 1, 1]).map(n => Number(n.toFixed(precision === 'fit' ? 10 : 4)));
+  const pivot = (op.pivotMm ?? [0, 0, 0]).map(r1);
+  const rotate = r1(op.rotateDeg ?? 0) % 360;
+  if (scale.some(n => n <= 0) || ![...scale, ...pivot, rotate, ...(op.moveMm ?? [])].every(Number.isFinite)) {
+    return { ok: false, script, error: 'Enter finite offsets and positive dimensions for this part.' };
+  }
+  const resize = scale.some(n => n !== 1);
+  if (resize || rotate) {
+    const offset = pivot.some(n => n !== 0);
+    if (offset) ops.push(`move(${pivot.map(n => -n).join(', ')})`);
+    if (resize) ops.push(`scale(${scale.join(', ')})`);
+    if (rotate) ops.push(`rot(0, 0, ${rotate})`);
+    if (offset) ops.push(`move(${pivot.join(', ')})`);
   }
   if (op.moveMm) {
-    const [dx, dy, dz] = op.moveMm;
-    if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1 || Math.abs(dz) > 0.1) {
-      ops.push(`move(${r1(dx)}, ${r1(dy)}, ${r1(dz)})`);
+    const move = op.moveMm.map(n => precision === 'fit' ? Number(n.toFixed(6)) : r1(n));
+    if (move.some(n => n !== 0)) {
+      ops.push(`move(${move.join(', ')})`);
     }
   }
-  if (ops.length === 0) return script;
+  if (ops.length === 0) return { ok: false, script, error: 'No geometry change to apply.' };
 
   const updated = `${codePart} | ${ops.join(' | ')}${commentTail}`;
-  return script.slice(0, span.start) + updated + script.slice(span.end);
+  return { ok: true, script: prepared.slice(0, span.start) + updated + prepared.slice(span.end) };
+}
+
+/**
+ * Moves, stretches/scales (around its bounding-box center), or deletes a single
+ * named part in a Sculta-Pipe booth script without using any AI credits.
+ */
+export function editBoothPartInScript(
+  script: string,
+  partName: string,
+  op: PartTransform & { deletePart?: boolean },
+): string {
+  return tryEditBoothPartInScript(script, partName, op).script;
+}
+
+/**
+ * Stretches the entire booth proportionally along X (Width), Y (Depth), and Z (Height)
+ * only if all script targets can be edited together.
+ */
+export function tryStretchBoothEnvelopeInScript(
+  script: string,
+  partNames: readonly string[],
+  scaleX: number,
+  scaleY: number,
+  scaleZ: number,
+): { ok: boolean; script: string; editedCount: number; skippedTargets: string[]; error?: string } {
+  if (
+    Math.abs(scaleX - 1) <= 1e-4 &&
+    Math.abs(scaleY - 1) <= 1e-4 &&
+    Math.abs(scaleZ - 1) <= 1e-4
+  ) {
+    return { ok: true, script, editedCount: 0, skippedTargets: [] };
+  }
+  let next = script;
+  let editedCount = 0;
+  const skippedTargets: string[] = [];
+  const uniqueNames = Array.from(new Set(partNames));
+  for (const name of uniqueNames) {
+    const res = tryEditBoothPartInScript(next, name, {
+      scale: [scaleX, scaleY, scaleZ],
+      pivotMm: [0, 0, 0],
+    });
+    if (res.ok && res.script !== next) {
+      next = res.script;
+      editedCount++;
+    } else if (!res.ok) {
+      skippedTargets.push(name);
+    }
+  }
+  if (editedCount === 0 || skippedTargets.length > 0) {
+    return {
+      ok: false,
+      script,
+      editedCount: 0,
+      skippedTargets,
+      error: `Cannot stretch the whole booth. Resolve ${skippedTargets.length} missing or shared script targets first.`,
+    };
+  }
+  return { ok: true, script: next, editedCount, skippedTargets };
 }
 
 /**
@@ -145,30 +338,13 @@ export function stretchBoothEnvelopeInScript(
   scaleY: number,
   scaleZ: number,
 ): string {
-  if (
-    Math.abs(scaleX - 1) <= 1e-4 &&
-    Math.abs(scaleY - 1) <= 1e-4 &&
-    Math.abs(scaleZ - 1) <= 1e-4
-  ) {
-    return script;
-  }
-  let next = script;
-  // Scale every exported part uniformly around origin (0, 0, 0) without mutating
-  // top-level W/D/H constants (preventing double-scaling on parametric parts).
-  const uniqueNames = Array.from(new Set(partNames));
-  for (const name of uniqueNames) {
-    next = editBoothPartInScript(next, name, {
-      scale: [scaleX, scaleY, scaleZ],
-      pivotMm: [0, 0, 0],
-    });
-  }
-  return next;
+  return tryStretchBoothEnvelopeInScript(script, partNames, scaleX, scaleY, scaleZ).script;
 }
 
 function findTrailingCommentIndex(line: string): number {
   let inStr: '"' | "'" | null = null;
   let escaped = false;
-  for (let i = 0; i < line.length; i++) {
+  for (let i = line.lastIndexOf('\n') + 1; i < line.length; i++) {
     const ch = line[i]!;
     if (inStr) {
       if (escaped) escaped = false;
@@ -197,6 +373,8 @@ export function extractEditableBoothCurves(script: string): EditableBoothCurve[]
     const raw = m[0];
     const start = m.index;
     const end = start + raw.length;
+    // Private cutters mirror the original profile and must remain immutable.
+    if (/^\s*_saved_cut_\d+\s*=/.test(script.slice(script.lastIndexOf('\n', start) + 1, start))) continue;
     const tupleRe = /\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*(-?\d+(?:\.\d+)?))?\s*\)/g;
     const pts: Array<[number, number] | [number, number, number]> = [];
     let is3d = false;
@@ -254,5 +432,9 @@ export function updateBoothCurvePoint(
   );
   const serialized =
     '[' + updatedPoints.map((pt) => `(${pt.join(', ')})`).join(', ') + ']';
-  return script.slice(0, curve.start) + serialized + script.slice(curve.end);
+  const prefix = script.slice(script.lastIndexOf('\n', curve.start) + 1, curve.start);
+  const name = /^\s*([a-zA-Z]\w*)\s*=/.exec(prefix)?.[1];
+  const span = name && findPartAssignmentSpan(script, name);
+  const prepared = name && span ? separateCutDependencies(script, name, span) ?? script : script;
+  return prepared.slice(0, curve.start) + serialized + prepared.slice(curve.end);
 }

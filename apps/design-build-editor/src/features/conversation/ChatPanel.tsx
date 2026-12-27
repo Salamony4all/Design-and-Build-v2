@@ -53,6 +53,8 @@ export interface ChatPanelProps {
   onOpenSettings?: () => void;
   /** Direct PRO mode builder launcher. */
   onStartPro?: () => void;
+  /** Launch 3D studio directly on the Build from Image pipeline (AI or CAD Accuracy). */
+  onStartBuildFromImage?: (pipeline: 'ai' | 'deterministic', imageFile?: File) => void;
   /** Direct sample loader. */
   onStartImport?: () => void;
   /** Compact AI extraction control (owned by the isolated ai-extraction feature). */
@@ -239,6 +241,7 @@ export function ChatPanel(props: ChatPanelProps) {
           onSend={(text, attachments) => props.onCommand({ type: 'send-message', text, attachments })}
           onExtract={(source, m) => props.onCommand({ type: 'start-extraction', source, extractor: m === 'ai' ? 'gemini' : 'mupdf' })}
           onStartPro={props.onStartPro}
+          onStartBuildFromImage={props.onStartBuildFromImage}
           onStartImport={props.onStartImport}
           method={method}
           onMethod={handleMethod}

@@ -18,15 +18,23 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { FabricationPartSpec, ScultaAssemblyMetadata } from 'design-build-export-services';
+import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import {
-  editBoothPartInScript,
+  boothPartTransform,
   extractEditableBoothCurves,
-  stretchBoothEnvelopeInScript,
+  previewBoothTransform,
+  resolveBoothEditParts,
+  tryEditBoothPartInScript,
+  tryStretchBoothEnvelopeInScript,
   updateBoothCurvePoint,
   type EditableBoothCurve,
+  type EditableBoothPart,
+  type PartTransform,
 } from './booth-geometry-edit';
-import { recompileScultaItemNode } from './compile-sculta-client';
+import { hasExternalMeshLoad, isDeformedMeshOnlySculta, resolveScultaSourceAssets } from './geometry-revision';
+import { recompileScultaItemNode, type PascalReplacement } from './compile-sculta-client';
+import { rebuildSolid, solidTypes, wallTypes, type NativeWall, type SolidKind } from './booth-rebuild';
+import { COMMERCIAL_GLB_BY_SLUG } from '../furniture/commercial-glb-catalog';
 import { recordBoothEditOnNode } from './booth-builder-client';
 import { exportSelectedItem3D, type Item3DExportFormat } from './model-3d-export';
 
@@ -52,7 +60,7 @@ interface DragState {
   startPoint?: [number, number] | [number, number, number];
 }
 
-function partRectForView(part: FabricationPartSpec, view: ViewAxis): Rect2D {
+function partRectForView(part: EditableBoothPart, view: ViewAxis): Rect2D {
   const [minX, minY, minZ] = part.bboxMinMm;
   const [maxX, maxY, maxZ] = part.bboxMaxMm;
   if (view === 'plan') {
@@ -61,8 +69,8 @@ function partRectForView(part: FabricationPartSpec, view: ViewAxis): Rect2D {
   return { x0: minX, x1: maxX, y0: minZ, y1: maxZ };
 }
 
-function partColorHex(part: FabricationPartSpec): string {
-  const name = `${part.name} ${part.materialCode}`.toLowerCase();
+function partColorHex(part: EditableBoothPart): string {
+  const name = `${part.instanceId} ${part.materialCode}`.toLowerCase();
   if (/led|glow|cove|emissive|neon|light/.test(name)) return '#f59e0b';
   if (/wood|oak|walnut|slat|screen|timber/.test(name)) return '#9a6b3e';
   if (/olive|cactus|plant|foliage|tree|green/.test(name)) return '#4d7c4f';
@@ -70,6 +78,102 @@ function partColorHex(part: FabricationPartSpec): string {
   if (/plinth|floor|slab|carpet/.test(name)) return '#c7b8a3';
   if (/roof|canopy|ovh|oculus/.test(name)) return '#dfd5c6';
   return '#cfc2af';
+}
+
+function RebuildControls({ part, busy, canConvert, convert, rebuild }: {
+  part: EditableBoothPart;
+  busy: boolean;
+  canConvert: boolean;
+  convert: (target: PascalReplacement['target']) => void;
+  rebuild: (kind: SolidKind, thickness: number, rise: number, count: number) => void;
+}) {
+  const depth = Math.floor(Math.min(part.bboxMaxMm[0]-part.bboxMinMm[0],part.bboxMaxMm[1]-part.bboxMinMm[1]));
+  const [choice,setChoice] = useState('cad/wall');
+  const [thickness,setThickness] = useState(Math.min(depth,100));
+  const [rise,setRise] = useState(Math.floor(depth/2));
+  const [count,setCount] = useState(6);
+  const [yaw,setYaw] = useState(0);
+  const [mode,kind] = choice.split('/') as [string,string];
+  const arc = kind === 'arc' || kind === 'curvedGlass';
+  const repeated = kind === 'panels' || kind === 'fins';
+  const catalog = mode === 'item';
+  function numberField(title:string, value:number, change:(n:number)=>void) {
+    return <label>{title} <input type="number" style={{width:66}} value={value} onChange={e=>change(Number(e.target.value))}/></label>;
+  }
+  return <details style={{fontSize:11,padding:6,background:'#f1f5f9',borderRadius:6}}>
+    <summary style={{cursor:'pointer',fontWeight:600}}>Rebuild selected component</summary>
+    <fieldset disabled={busy} style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:6,border:0,padding:4}}>
+      <select aria-label="Rebuild method" style={{maxWidth:'100%'}} value={choice} onChange={e=>{
+        setChoice(e.target.value);
+        const type=e.target.value.split('/')[1]!;
+        setThickness(Math.max(1,Math.min(/glass/i.test(type)?12:100,Math.floor(depth/3))));
+      }}>
+        <optgroup label="Sculta solids">{Object.entries(solidTypes).map(([id,name])=><option key={id} value={'cad/'+id}>{name}</option>)}</optgroup>
+        <optgroup label="Pascal level walls">{Object.entries(wallTypes).map(([id,name])=><option key={id} value={'native/'+id}>Pascal · {name}</option>)}</optgroup>
+        <optgroup label="Pascal catalog">{Array.from(COMMERCIAL_GLB_BY_SLUG.values()).sort((a,b)=>a.name.localeCompare(b.name)).map(e=><option key={e.slug} value={'item/'+e.slug}>{e.name}</option>)}</optgroup>
+      </select>
+      {catalog ? numberField('Turn °',yaw,setYaw) : repeated ? numberField('Pieces',count,setCount)
+        : kind !== 'counter' && numberField(kind==='frame'?'Frame mm':'Thickness mm',thickness,setThickness)}
+      {arc && numberField('Bend ±mm',rise,setRise)}
+      {mode === 'cad' ? <>
+        <span>Uses the selected bounds. Review the plan before applying.</span>
+        <button type="button" className="db-wall-chip" onClick={()=>rebuild(kind as SolidKind,thickness,rise,count)}>Preview rebuild</button>
+      </> : <>
+        <span>{canConvert ? 'Replaces this part with a separate scene node. Export it with the scene. This clears the booth edit undo list.' : 'Apply pending edits first and keep at least one part in the booth.'}</span>
+        <button type="button" className="db-wall-chip" disabled={!canConvert}
+          onClick={()=>convert(catalog ? {slug:kind,yawDeg:yaw} : {wall:kind as NativeWall,thickness,rise})}>Replace in 3D</button>
+      </>}
+    </fieldset>
+  </details>;
+}
+
+function PartDimensions({ part, busy, onChange }: {
+  part: EditableBoothPart;
+  busy: boolean;
+  onChange: (transform: PartTransform) => void;
+}) {
+  const field = (name: string, label: string, initial: number, min?: number) => (
+    <label key={name} style={{ display: 'grid', gap: 2, minWidth: 0 }}>
+      {label}
+      <input
+        name={name} type="number" required min={min} step="any" defaultValue={initial}
+        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '4px 5px', fontSize: 11, border: '1px solid #cbd5e1', borderRadius: 5 }}
+      />
+    </label>
+  );
+  return (
+    <form
+      aria-label="Selected part dimensions and offsets"
+      onSubmit={e => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        const value = (name: string) => Number(data.get(name));
+        onChange(boothPartTransform(
+          part,
+          [value('width'), value('depth'), value('height')],
+          [value('dx'), value('dy'), value('dz')],
+          value('angle'),
+        ));
+      }}
+    >
+      <fieldset disabled={busy} style={{ margin: 0, padding: 7, border: '1px solid #dbe3eb', borderRadius: 7, color: '#475569', fontSize: 10.5 }}>
+        <legend>Part size and offsets in mm</legend>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 6 }}>
+          {(['width', 'depth', 'height'] as const).map((name, i) => field(
+            name, ['Width', 'Depth', 'Height'][i]!,
+            Math.round((part.bboxMaxMm[i]! - part.bboxMinMm[i]!) * 10) / 10, 0.1,
+          ))}
+          {field('dx', 'Move X', 0)}
+          {field('dy', 'Move Y', 0)}
+          {field('dz', 'Move Z', 0)}
+          {field('angle', 'Turn (°)', 0)}
+          <button type="submit" className="db-wall-chip" style={{ gridColumn: 'span 2', alignSelf: 'end', justifyContent: 'center' }}>
+            Update part preview
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  );
 }
 
 export function BoothEditStudio({
@@ -87,7 +191,14 @@ export function BoothEditStudio({
 }) {
   const [view, setView] = useState<ViewAxis>('plan');
   const [script, setScript] = useState<string>(sculta.sourceScript);
-  const [history, setHistory] = useState<Array<{ script: string; pendingEdits: string[] }>>([]);
+  const baseScript = useRef(sculta.sourceScript);
+  const activeItem = useRef<string | null>(itemId);
+  React.useEffect(() => {
+    activeItem.current = itemId;
+    return () => { activeItem.current = null; };
+  }, [itemId]);
+  const [parts, setParts] = useState(() => resolveBoothEditParts(sculta.manifest));
+  const [history, setHistory] = useState<Array<{ script: string; pendingEdits: string[]; parts: EditableBoothPart[] }>>([]);
   const [pendingEdits, setPendingEdits] = useState<string[]>([]);
   const [selectedPart, setSelectedPart] = useState<string | null>(null);
   const [pointMode, setPointMode] = useState(false);
@@ -104,7 +215,16 @@ export function BoothEditStudio({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
 
-  const parts = sculta.manifest.parts;
+  const meshOnlyDeformed = useMemo(() => isDeformedMeshOnlySculta(sculta), [sculta]);
+  const hasLoadedMeshAssets = useMemo(() => hasExternalMeshLoad(sculta.sourceScript), [sculta.sourceScript]);
+  const missingSourceAssets = useMemo(
+    () => hasLoadedMeshAssets && !resolveScultaSourceAssets(sculta.sourceScript, sculta.sourceAssets),
+    [hasLoadedMeshAssets, sculta.sourceScript, sculta.sourceAssets],
+  );
+  const hasMeshOverrideOnly = useMemo(
+    () => Boolean(sculta.meshOverrideHash) && !hasLoadedMeshAssets,
+    [sculta.meshOverrideHash, hasLoadedMeshAssets],
+  );
   const curves = useMemo(() => extractEditableBoothCurves(script), [script]);
   const activeCurve: EditableBoothCurve | undefined = curves[activeCurveIdx] ?? curves[0];
 
@@ -160,14 +280,30 @@ export function BoothEditStudio({
     return [dxPx * scale, -dyPx * scale];
   };
 
-  const pushScript = (nextScript: string, note: string, editSummary?: string) => {
-    setHistory((h) => [...h.slice(-24), { script, pendingEdits }]);
-    if (editSummary) {
-      setPendingEdits((prev) => [...prev, editSummary]);
-    }
+  const pushScript = (nextScript: string, editSummary: string, nextParts: EditableBoothPart[]) => {
+    setHistory((h) => [...h.slice(-24), { script, pendingEdits, parts }]);
+    setPendingEdits((prev) => [...prev, editSummary]);
+    setParts(nextParts);
     setScript(nextScript);
-    setStatus(note);
+    setStatus(`${editSummary} — click Apply`);
     setError(null);
+  };
+
+  const transformPart = (part: EditableBoothPart, op: PartTransform) => {
+    const res = tryEditBoothPartInScript(script, part.scriptTarget, op);
+    if (!res.ok) {
+      setError(res.error ?? 'Could not transform this part.');
+      return;
+    }
+    const next = previewBoothTransform(part, op);
+    const size = next.bboxMaxMm.map((n, i) => Math.round(n - next.bboxMinMm[i]!));
+    const edit = [
+      `Updated ${part.instanceId}`,
+      op.scale?.some(n => n !== 1) ? `${size.join(' × ')} mm` : '',
+      op.moveMm?.some(n => n !== 0) ? `moved (${op.moveMm.join(', ')}) mm` : '',
+      op.rotateDeg ? `turned ${op.rotateDeg}°` : '',
+    ].filter(Boolean).join(' · ');
+    pushScript(res.script, edit, parts.map(p => p === part ? next : p));
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -236,15 +372,19 @@ export function BoothEditStudio({
       const [sx, sy, sz] = previewEnvScale;
       setPreviewEnvScale([1, 1, 1]);
       if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01 || Math.abs(sz - 1) > 0.01) {
-        const next = stretchBoothEnvelopeInScript(
+        const res = tryStretchBoothEnvelopeInScript(
           script,
-          parts.map((p) => p.name),
+          parts.map((p) => p.scriptTarget),
           sx,
           sy,
           sz,
         );
+        if (!res.ok) {
+          setError(res.error ?? 'Could not stretch booth parts in script.');
+          return;
+        }
         const editSummary = `Stretched booth (${Math.round(sx * 100)}% W · ${Math.round(sy * 100)}% D · ${Math.round(sz * 100)}% H)`;
-        pushScript(next, `${editSummary} — click Apply`, editSummary);
+        pushScript(res.script, editSummary, parts.map(p => previewBoothTransform(p, { scale: [sx, sy, sz] })));
       }
       return;
     }
@@ -252,7 +392,7 @@ export function BoothEditStudio({
     if ((d.kind === 'part-move' || d.kind === 'part-resize') && d.partName) {
       const delta = previewPartDelta[d.partName];
       setPreviewPartDelta({});
-      const partObj = parts.find((p) => p.name === d.partName);
+      const partObj = parts.find((p) => p.instanceId === d.partName);
       if (!delta || !partObj) return;
       const cx = (partObj.bboxMinMm[0] + partObj.bboxMaxMm[0]) / 2;
       const cy = (partObj.bboxMinMm[1] + partObj.bboxMaxMm[1]) / 2;
@@ -260,15 +400,11 @@ export function BoothEditStudio({
       if (d.kind === 'part-move' && (Math.abs(delta.dx) > 4 || Math.abs(delta.dy) > 4)) {
         const moveMm: [number, number, number] =
           view === 'plan' ? [delta.dx, delta.dy, 0] : [delta.dx, 0, delta.dy];
-        const next = editBoothPartInScript(script, d.partName, { moveMm });
-        const editSummary = `Moved ${d.partName} (${Math.round(moveMm[0])}, ${Math.round(moveMm[1])}, ${Math.round(moveMm[2])} mm)`;
-        pushScript(next, `${editSummary} — click Apply`, editSummary);
+        transformPart(partObj, { moveMm });
       } else if (d.kind === 'part-resize' && (Math.abs(delta.sx - 1) > 0.01 || Math.abs(delta.sy - 1) > 0.01)) {
         const scale: [number, number, number] =
           view === 'plan' ? [delta.sx, delta.sy, 1] : [delta.sx, 1, delta.sy];
-        const next = editBoothPartInScript(script, d.partName, { scale, pivotMm: [cx, cy, cz] });
-        const editSummary = `Stretched ${d.partName} (${Math.round(scale[0] * 100)}% × ${Math.round(scale[1] * 100)}% × ${Math.round(scale[2] * 100)}%)`;
-        pushScript(next, `${editSummary} — click Apply`, editSummary);
+        transformPart(partObj, { scale, pivotMm: [cx, cy, cz] });
       }
       return;
     }
@@ -283,17 +419,28 @@ export function BoothEditStudio({
     }
   };
 
-  async function applyChangesTo3D() {
+  async function applyChangesTo3D(replacement?: PascalReplacement) {
+    if (baseScript.current !== sculta.sourceScript) {
+      setError('This booth changed while you were editing. Reopen the booth editor to use the latest geometry.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setStatus('Recompiling edited booth in Sculta v0.4.6 (0 AI credits)…');
     try {
+      const removal = replacement && tryEditBoothPartInScript(script,replacement.part.scriptTarget,{deletePart:true});
+      if (removal && !removal.ok) throw Error(removal.error);
       const res = await recompileScultaItemNode(itemId, {
-        script,
+        script: removal ? removal.script : script,
+        replacement,
+        isCurrent: () => activeItem.current === itemId,
         onInvalidate,
       });
       if (!res) throw new Error('Booth node is no longer available.');
-      const editsToRecord = pendingEdits.length > 0 ? [...pendingEdits] : ['Updated booth 3D geometry'];
+      const partCount = res.manifest.instances?.length ?? res.manifest.parts.reduce((sum, p) => sum + p.qty, 0);
+      const editsToRecord = replacement
+        ? ['Converted '+replacement.part.instanceId+' to a separate Pascal '+('wall' in replacement.target ? wallTypes[replacement.target.wall] : replacement.target.slug)]
+        : pendingEdits.length > 0 ? [...pendingEdits] : ['Updated booth 3D geometry'];
       recordBoothEditOnNode(
         itemId,
         {
@@ -303,13 +450,20 @@ export function BoothEditStudio({
               ? editsToRecord[0]!
               : `Applied ${editsToRecord.length} geometry edits (${editsToRecord[0]})`,
           details: editsToRecord,
-          partCount: res.manifest.parts.length,
+          partCount,
           clashCount: res.manifest.clashCount,
         },
         { previewPngBase64: res.previewPngBase64 ?? null },
       );
+      baseScript.current = res.script;
+      setScript(res.script);
+      setParts(resolveBoothEditParts(res.manifest));
+      if (replacement) {
+        setHistory([]);
+        setSelectedPart(null);
+      }
       setPendingEdits([]);
-      setStatus(`Updated in 3D (${res.manifest.parts.length} parts · ${res.manifest.clashCount === 0 ? '0 clash' : `${res.manifest.clashCount} overlap`})`);
+      setStatus(`${replacement ? 'Created a separate Pascal node. ' : ''}Updated in 3D (${partCount} parts · ${res.manifest.clashCount} clashes · ${res.manifest.warnings.length} warnings)`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Recompile failed — click Undo to revert last edit.');
       setStatus(null);
@@ -332,7 +486,10 @@ export function BoothEditStudio({
   }
 
   const handleSize = Math.max(48, Math.round(vbW * 0.018));
-  const selectedPartObj = selectedPart ? parts.find((p) => p.name === selectedPart) : undefined;
+  const selectedPartObj = selectedPart ? parts.find((p) => p.instanceId === selectedPart) : undefined;
+  const deck = parts.find(p => p.scriptTarget === 'floor_top')?.bboxMaxMm[2];
+  // Keep an overlapping rib selectable from the menu and bring it forward for dragging.
+  const drawParts = selectedPartObj ? [...parts.filter(p => p !== selectedPartObj), selectedPartObj] : parts;
   const activeHandles: Array<{ id: HandleId; x: number; y: number; cursor: string }> = (() => {
     const r = selectedPartObj ? partRectForView(selectedPartObj, view) : envRect;
     const mx = (r.x0 + r.x1) / 2;
@@ -368,6 +525,42 @@ export function BoothEditStudio({
         </button>
       </div>
 
+      {hasLoadedMeshAssets && (
+        <div
+          role="note"
+          style={{
+            fontSize: 10.5,
+            color: '#92400e',
+            background: 'rgba(245,158,11,0.12)',
+            border: '1px solid rgba(245,158,11,0.35)',
+            borderRadius: 7,
+            padding: '6px 8px',
+            lineHeight: 1.35,
+          }}
+        >
+          {missingSourceAssets
+            ? 'This older booth has no original mesh inputs. Rebuild it from the photo to enable part editing.'
+            : 'Move, size or turn each part independently. Edit Points changes explicit CAD outlines. Apply rebuilds the model from the original meshes.'}
+          {' '}Export as <strong>GLB, OBJ or STL</strong>.
+        </div>
+      )}
+      {hasMeshOverrideOnly && (
+        <div
+          role="note"
+          style={{
+            fontSize: 10.5,
+            color: '#1e40af',
+            background: 'rgba(59,130,246,0.10)',
+            border: '1px solid rgba(59,130,246,0.28)',
+            borderRadius: 7,
+            padding: '6px 8px',
+            lineHeight: 1.35,
+          }}
+        >
+          This model displays an overridden photo-textured or decal-skinned mesh. Applying edits recompiles the underlying parametric B-Rep without the photo skin or decals.
+        </div>
+      )}
+
       {/* View & Edit Mode Toolbar */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
         <button
@@ -395,12 +588,18 @@ export function BoothEditStudio({
         <button
           type="button"
           className={`db-wall-chip ${pointMode ? 'on' : ''}`}
-          disabled={curves.length === 0}
+          disabled={busy || missingSourceAssets || curves.length === 0}
           onClick={() => {
             setPointMode(true);
             setSelectedPart(null);
           }}
-          title={curves.length ? `Drag ${curves.length} straight/curved control polygon(s)` : 'No explicit vertex arrays in this script'}
+          title={
+            missingSourceAssets
+              ? 'This booth is missing the original mesh inputs'
+              : curves.length
+                ? `Drag ${curves.length} straight/curved control polygon(s)`
+                : 'No explicit vertex arrays in this script'
+          }
         >
           <Scissors size={11} /> Edit Points ({curves.length})
         </button>
@@ -413,14 +612,36 @@ export function BoothEditStudio({
               const prev = history[history.length - 1]!;
               setHistory((h) => h.slice(0, -1));
               setScript(prev.script);
-              setPendingEdits(prev.pendingEdits);
-              setStatus('Undid last geometry change.');
+              setParts(prev.parts);
+              setSelectedPart(null);
+              setError(null);
+              const restored = prev.script === baseScript.current;
+              setPendingEdits(restored ? [] : prev.pendingEdits.length ? prev.pendingEdits : ['Reverted previous geometry']);
+              setStatus(restored ? 'Restored the applied geometry.' : 'Undid the last change. Click Apply to update 3D.');
             }}
           >
             <Undo2 size={11} /> Undo
           </button>
         )}
       </div>
+
+      {!pointMode && (
+        <select
+          aria-label="Select physical booth part"
+          value={selectedPartObj?.instanceId ?? ''}
+          disabled={busy}
+          onChange={e => { setSelectedPart(e.target.value || null); setError(null); }}
+          style={{ fontSize: 11, padding: '4px 6px', borderRadius: 6, border: '1px solid #cbd5e1' }}
+        >
+          <option value="">Whole booth · {parts.length} parts</option>
+          {parts.map(part => (
+            <option key={part.instanceId} value={part.instanceId}>
+              {part.partTag} · {part.instanceId}{part.supported === false ? ' · Unsupported' : ''}
+              {!part.scriptTarget ? ' · Shared target' : ''}
+            </option>
+          ))}
+        </select>
+      )}
 
       {pointMode && curves.length > 0 && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 11 }}>
@@ -452,7 +673,7 @@ export function BoothEditStudio({
         <svg
           ref={svgRef}
           viewBox={`${vbMinX} 0 ${vbW} ${vbH}`}
-          style={{ width: '100%', height: 290, display: 'block', touchAction: 'none', userSelect: 'none' }}
+          style={{ width: '100%', height: 290, display: 'block', touchAction: 'none', userSelect: 'none', pointerEvents: busy ? 'none' : 'auto' }}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
@@ -461,7 +682,7 @@ export function BoothEditStudio({
           }}
         >
           {/* Subtle millimeter reference grid */}
-          <rect x={vbMinX} y={0} width={vbW} height={vbH} fill="#f8fafc" />
+          <rect x={vbMinX} y={0} width={vbW} height={vbH} fill="#f8fafc" pointerEvents="none" />
           <line
             x1={toSvgX(0)}
             y1={0}
@@ -495,10 +716,10 @@ export function BoothEditStudio({
             pointerEvents="none"
           />
 
-          {/* Individual Booth Parts */}
-          {parts.map((pt) => {
+          {/* Individual Booth Parts (physical unmerged instances) */}
+          {drawParts.map((pt) => {
             const rawR = partRectForView(pt, view);
-            const delta = previewPartDelta[pt.name];
+            const delta = previewPartDelta[pt.instanceId];
             const cx = (rawR.x0 + rawR.x1) / 2;
             const cy = (rawR.y0 + rawR.y1) / 2;
             const hw = ((rawR.x1 - rawR.x0) / 2) * (delta?.sx ?? 1);
@@ -509,19 +730,20 @@ export function BoothEditStudio({
               y0: (cy - hh + (delta?.dy ?? 0)) * (view === 'plan' ? previewEnvScale[1] : previewEnvScale[2]),
               y1: (cy + hh + (delta?.dy ?? 0)) * (view === 'plan' ? previewEnvScale[1] : previewEnvScale[2]),
             };
-            const isSel = selectedPart === pt.name;
+            const isSel = selectedPart === pt.instanceId;
             return (
               <g
-                key={pt.partTag}
-                style={{ cursor: pointMode ? 'default' : 'grab' }}
+                key={pt.instanceId}
+                style={{ cursor: pointMode ? 'default' : missingSourceAssets || !pt.scriptTarget ? 'pointer' : 'grab' }}
                 onPointerDown={(e) => {
                   if (pointMode) return;
                   e.stopPropagation();
-                  (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-                  setSelectedPart(pt.name);
+                  setSelectedPart(pt.instanceId);
+                  if (missingSourceAssets || !pt.scriptTarget) return;
+                  svgRef.current?.setPointerCapture?.(e.pointerId);
                   dragRef.current = {
                     kind: 'part-move',
-                    partName: pt.name,
+                    partName: pt.instanceId,
                     startClientX: e.clientX,
                     startClientY: e.clientY,
                     startRect: rawR,
@@ -535,10 +757,11 @@ export function BoothEditStudio({
                   height={Math.max(20, r.y1 - r.y0)}
                   fill={partColorHex(pt)}
                   fillOpacity={isSel ? 0.88 : 0.58}
-                  stroke={isSel ? '#1d4ed8' : '#334155'}
+                  stroke={isSel ? '#1d4ed8' : pt.supported === false ? '#d97706' : '#334155'}
+                  strokeDasharray={pt.supported === false ? '60 40' : undefined}
                   strokeWidth={Math.max(isSel ? 22 : 10, vbW * (isSel ? 0.005 : 0.002))}
                 >
-                  <title>{`${pt.name} (${Math.round(pt.bboxMaxMm[0] - pt.bboxMinMm[0])}×${Math.round(pt.bboxMaxMm[1] - pt.bboxMinMm[1])}×${Math.round(pt.bboxMaxMm[2] - pt.bboxMinMm[2])} mm)`}</title>
+                  <title>{`${pt.instanceId} [${pt.partTag}] (${Math.round(pt.bboxMaxMm[0] - pt.bboxMinMm[0])}×${Math.round(pt.bboxMaxMm[1] - pt.bboxMinMm[1])}×${Math.round(pt.bboxMaxMm[2] - pt.bboxMinMm[2])} mm)${pt.supported === false ? ' — UNSUPPORTED / FLOATING' : ''}`}</title>
                 </rect>
               </g>
             );
@@ -546,6 +769,8 @@ export function BoothEditStudio({
 
           {/* Stretch / Resize Handles (Envelope or Selected Part) */}
           {!pointMode &&
+            !missingSourceAssets &&
+            (!selectedPartObj || selectedPartObj.scriptTarget) &&
             activeHandles.map((h) => (
               <rect
                 key={h.id}
@@ -564,7 +789,7 @@ export function BoothEditStudio({
                   dragRef.current = {
                     kind: selectedPartObj ? 'part-resize' : 'envelope',
                     handle: h.id,
-                    partName: selectedPartObj?.name,
+                    partName: selectedPartObj?.instanceId,
                     startClientX: e.clientX,
                     startClientY: e.clientY,
                     startRect: selectedPartObj ? partRectForView(selectedPartObj, view) : envRect,
@@ -614,7 +839,7 @@ export function BoothEditStudio({
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-                      setHistory((h) => [...h.slice(-24), { script, pendingEdits }]);
+                      setHistory((h) => [...h.slice(-24), { script, pendingEdits, parts }]);
                       dragRef.current = {
                         kind: 'curve-point',
                         curveIndex: curves.indexOf(activeCurve),
@@ -645,18 +870,34 @@ export function BoothEditStudio({
           }}
         >
           <span>
-            {liveW} × {liveD} × {liveH} mm · {selectedPartObj ? `Selected: ${selectedPartObj.name}` : 'Drag teal handles to stretch booth or click a part'}
+            {liveW} × {liveD} × {liveH} mm ·{' '}
+            {selectedPartObj
+              ? `Selected ${selectedPartObj.instanceId}${selectedPartObj.supported === false ? ' (Unsupported)' : ''}`
+              : missingSourceAssets
+                ? 'Select a part to inspect its dimensions'
+                : 'Drag teal handles to stretch booth or click a part'}
           </span>
           {selectedPartObj && (
             <button
               type="button"
               className="db-wall-chip"
-              disabled={busy}
+              disabled={busy || missingSourceAssets || !selectedPartObj.scriptTarget || parts.length < 2}
+              title={
+                missingSourceAssets
+                  ? 'This booth is missing the original mesh inputs'
+                  : parts.length < 2
+                    ? 'Remove the booth from the scene to delete its last part'
+                    : 'Delete this part'
+              }
               style={{ color: '#b91c1c', borderColor: 'rgba(185,28,28,0.3)', padding: '2px 6px' }}
               onClick={() => {
-                const next = editBoothPartInScript(script, selectedPartObj.name, { deletePart: true });
-                const editSummary = `Deleted part ${selectedPartObj.name}`;
-                pushScript(next, `${editSummary} — click Apply`, editSummary);
+                const res = tryEditBoothPartInScript(script, selectedPartObj.scriptTarget, { deletePart: true });
+                if (!res.ok) {
+                  setError(res.error ?? `Part "${selectedPartObj.instanceId}" could not be deleted.`);
+                  return;
+                }
+                const editSummary = `Deleted part ${selectedPartObj.instanceId}`;
+                pushScript(res.script, editSummary, parts.filter(p => p !== selectedPartObj));
                 setSelectedPart(null);
               }}
             >
@@ -665,6 +906,36 @@ export function BoothEditStudio({
           )}
         </div>
       </div>
+
+      {!pointMode && !missingSourceAssets && !hasMeshOverrideOnly && selectedPartObj?.scriptTarget &&
+        deck !== undefined && selectedPartObj.bboxMinMm[2] > deck + .5 && (
+        <button type="button" className="db-wall-chip" disabled={busy}
+          onClick={()=>transformPart(selectedPartObj,{ moveMm:[0,0,deck-selectedPartObj.bboxMinMm[2]] })}>
+          Seat on deck · lower {Math.round(selectedPartObj.bboxMinMm[2]-deck)} mm
+        </button>
+      )}
+      {!pointMode && !missingSourceAssets && selectedPartObj?.scriptTarget && (
+        !hasMeshOverrideOnly && !['floor_plinth','floor_top'].includes(selectedPartObj.scriptTarget) &&
+        <RebuildControls key={selectedPartObj.instanceId} part={selectedPartObj} busy={busy}
+          canConvert={parts.length > 1 && script === baseScript.current}
+          convert={target=>void applyChangesTo3D({sourceScript:script,part:selectedPartObj,target})}
+          rebuild={(kind, thickness, rise, count)=>{
+            try {
+              const next = rebuildSolid(script,selectedPartObj,kind,thickness,rise,count);
+              pushScript(next.script, 'Rebuilt '+selectedPartObj.instanceId+' as '+solidTypes[kind],
+                parts.flatMap(p=>p===selectedPartObj ? next.parts : [p]));
+              setSelectedPart(next.parts[0]!.instanceId);
+            } catch(e) { setError(e instanceof Error ? e.message : 'Cannot rebuild component.'); }
+          }}/>
+      )}
+      {!pointMode && !missingSourceAssets && selectedPartObj?.scriptTarget && (
+        <PartDimensions
+          key={`${selectedPartObj.instanceId}:${script.length}:${selectedPartObj.bboxMinMm}:${selectedPartObj.bboxMaxMm}`}
+          part={selectedPartObj}
+          busy={busy}
+          onChange={op => transformPart(selectedPartObj, op)}
+        />
+      )}
 
       {error && (
         <div style={{ fontSize: 10.5, color: '#b91c1c', background: 'rgba(220,38,38,0.08)', padding: '6px 8px', borderRadius: 6 }}>
@@ -682,26 +953,38 @@ export function BoothEditStudio({
         <button
           type="button"
           className="db-wall-btn"
-          disabled={busy || script === sculta.sourceScript}
+          disabled={busy || missingSourceAssets || !script.trim() || script === sculta.sourceScript}
           onClick={() => void applyChangesTo3D()}
           style={{ flex: 1, justifyContent: 'center', padding: '7px 10px' }}
+          title={
+            missingSourceAssets
+              ? 'This booth is missing the original mesh inputs'
+              : undefined
+          }
         >
           {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
-          {busy ? 'Recompiling…' : 'Apply Edits to 3D (Free)'}
+          {busy ? 'Recompiling…' : missingSourceAssets ? 'Missing source meshes' : 'Apply Edits to 3D (Free)'}
         </button>
-        {(['glb', 'step', 'obj', 'stl'] as const).map((fmt) => (
-          <button
-            key={fmt}
-            type="button"
-            className="db-wall-chip"
-            disabled={busy || exportBusy !== null}
-            onClick={() => void handleExport(fmt)}
-            title={`Download this 3D booth as .${fmt.toUpperCase()}`}
-          >
-            {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
-            .{fmt.toUpperCase()}
-          </button>
-        ))}
+        {(['glb', 'step', 'obj', 'stl'] as const).map((fmt) => {
+          const disabledStep = fmt === 'step' && meshOnlyDeformed;
+          return (
+            <button
+              key={fmt}
+              type="button"
+              className="db-wall-chip"
+              disabled={busy || exportBusy !== null || disabledStep || script !== sculta.sourceScript}
+              onClick={() => void handleExport(fmt)}
+              title={
+                script !== sculta.sourceScript ? 'Apply your edits to 3D before exporting' : disabledStep
+                  ? 'Mesh-only curved, bas-relief, sculpted, or photo-skinned assembly — STEP export disabled; export GLB/OBJ/STL instead'
+                  : `Download this 3D booth as .${fmt.toUpperCase()}`
+              }
+            >
+              {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+              .{fmt.toUpperCase()}
+            </button>
+          );
+        })}
       </div>
     </section>
   );

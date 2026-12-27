@@ -282,13 +282,14 @@ export async function extractBasReliefHeightmap(payload = {}) {
   const photoCad = payload.photoCad === true;
   const gridMax = photoCad ? 320 : clamp(Math.round(Number(payload.gridSize) || 144), 64, 224);
   const detrend = payload.detrendPlane !== false;
+  const rawDepth = payload.rawDepth === true;
   const localWeight = clamp(Number(payload.localContrast ?? 0.42), 0, 0.85);
   const invert = payload.invert === true;
 
   const cacheKey = crypto
     .createHash('sha256')
     .update(decoded.buf)
-    .update(`|${cropUV.map((n) => n.toFixed(3)).join(',')}|${gridMax}|${detrend ? 1 : 0}|${localWeight.toFixed(2)}|${invert ? 1 : 0}|${MODEL_DTYPE}`)
+    .update(`|${cropUV.map((n) => n.toFixed(3)).join(',')}|${gridMax}|${detrend ? 1 : 0}|${rawDepth ? 1 : 0}|${localWeight.toFixed(2)}|${invert ? 1 : 0}|${MODEL_DTYPE}`)
     .digest('hex');
 
   const cached = resultCache.get(cacheKey);
@@ -359,7 +360,7 @@ export async function extractBasReliefHeightmap(payload = {}) {
   // A raised architectural feature may be the nearest object. Keep it in
   // the photo CAD grid and measure color edges separately from depth.
   if (photoCad) {
-    if (detrend) field = detrendPlane2D(field, outW, outH);
+    if (detrend && !rawDepth) field = detrendPlane2D(field, outW, outH);
   } else {
     field = buildCarvedField(field, img, outW, outH, detrend, localWeight);
   }
@@ -367,10 +368,12 @@ export async function extractBasReliefHeightmap(payload = {}) {
   // Step 3: Gentle 1-px Gaussian polish to suppress camera sensor / JPEG grain on CNC plaster surfaces
   field = boxBlur2D(field, outW, outH, 1);
 
-  // Step 4: Robust percentile normalization [p3..p97] -> [0..1]
+  // Step 4: Robust percentile normalization ([p2..p98] linear for rawDepth; [p3..p97] S-curve for relief)
   const sorted = Float32Array.from(field).sort();
-  const loVal = sorted[Math.floor(sorted.length * 0.03)] ?? 0;
-  const hiVal = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.97))] ?? 1;
+  const loFrac = rawDepth ? 0.02 : 0.03;
+  const hiFrac = rawDepth ? 0.98 : 0.97;
+  const loVal = sorted[Math.floor(sorted.length * loFrac)] ?? 0;
+  const hiVal = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * hiFrac))] ?? 1;
   const span = Math.max(1e-6, hiVal - loVal);
 
   const u16Buf = Buffer.alloc(outW * outH * 2);
@@ -382,8 +385,10 @@ export async function extractBasReliefHeightmap(payload = {}) {
   for (let i = 0; i < field.length; i++) {
     let t = clamp((field[i] - loVal) / span, 0, 1);
     if (invert) t = 1 - t;
-    // Slight sculptural S-curve contrast for crisp plaster ledges & clean shadow troughs
-    t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;
+    if (!rawDepth) {
+      // Slight sculptural S-curve contrast for crisp plaster ledges & clean shadow troughs
+      t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;
+    }
     if (t < minNorm) minNorm = t;
     if (t > maxNorm) maxNorm = t;
     meanNorm += t;

@@ -117,6 +117,8 @@ import { runStagedCode06Import, type StageEvent } from '@/harness/code06-staged-
 import { installLiveColumns, type LiveColumnInstallerContext } from '@/features/columns/install-live-columns';
 import type { ColumnContract } from 'design-build-extraction-mupdf';
 import { validateSceneTree, type NodeMap } from 'design-build-pascal-adapter';
+import { usePlacementPickStore } from '@/features/viewer-interaction/placement-pick-store';
+import { resizeReferenceImageFile } from '@/features/sculta/wall-image';
 import { computeFraming, type Aabb, type FramingSolution } from '@/features/viewer-interaction/camera-framing-service';
 import {
   ISO_PHI,
@@ -362,10 +364,18 @@ const nid = () => `ev_${++evId}`;
 /** Chat text that adjusts the last render (look, light, materials) rather than asking something new. */
 const RENDER_TWEAK = /render|photo ?real|light|golden|sunset|night|dusk|overcast|clay|marble|wood|oak|concrete|tile|floor|wall finish|material|furnish|furniture|warm|style/i;
 
+const MODEL_NODE_TYPES = new Set(['wall', 'item', 'slab', 'column', 'roof', 'stair']);
+
 /** True when the live scene has at least one wall (read straight from the store). */
 function sceneHasWallsNow(): boolean {
   const st = getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, { type?: string }> };
   return Object.values(st.nodes ?? {}).some((n) => n?.type === 'wall');
+}
+
+/** True when the live scene has any architectural or custom 3D model element (walls, booths, items, slabs, etc.). */
+function sceneHasModelNow(): boolean {
+  const st = getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, { type?: string }> };
+  return Object.values(st.nodes ?? {}).some((n) => n?.type && MODEL_NODE_TYPES.has(n.type));
 }
 
 
@@ -767,10 +777,17 @@ export default function Home() {
       // them) and their position is along that wall, not in the world: a
       // point box there lands near the origin and skews the framing.
       if (n.type === 'window' || n.type === 'door') return null;
-      // Generic building node: fall back to a small point box at its position.
+      // Generic building node: use item dimensions when available, else a small point box at its position.
       const p = (n as { transform?: { position?: [number, number, number] }; position?: [number, number, number] }).transform?.position
         ?? (n as { transform?: { position?: [number, number, number] }; position?: [number, number, number] }).position;
       if (p && p.length >= 3 && finite(new THREE.Vector3(p[0], p[1], p[2]))) {
+        const dims = (n as { asset?: { dimensions?: number[] } }).asset?.dimensions;
+        if (n.type === 'item' && Array.isArray(dims) && dims.length >= 3 && dims.every((d) => typeof d === 'number' && isFinite(d) && d > 0)) {
+          const hw = dims[0]! / 2;
+          const h = dims[1]!;
+          const hd = dims[2]! / 2;
+          return { min: [p[0] - hw, p[1], p[2] - hd], max: [p[0] + hw, p[1] + h, p[2] + hd] };
+        }
         const E = 0.5;
         return { min: [p[0] - E, p[1] - E, p[2] - E], max: [p[0] + E, p[1] + E, p[2] + E] };
       }
@@ -3666,7 +3683,9 @@ export default function Home() {
   // creates them when they are missing; either way the building and level are
   // selected, because Pascal's tools place onto the selected level.
   const [scratchStart, setScratchStart] = useState(false);
-  const startCleanProProject = useCallback(() => {
+  const [studioStarted, setStudioStarted] = useState(false);
+
+  const ensureEmptySceneReady = useCallback(() => {
     const core = getPascalStores();
     const s = core.useScene.getState();
     const all = Object.values((s.nodes ?? {}) as Record<string, AnyNode | undefined>).filter(Boolean) as AnyNode[];
@@ -3694,20 +3713,49 @@ export default function Home() {
       levelId: levelId as `level_${string}`,
       selectedIds: [],
     });
+    return { hasContent };
+  }, []);
+
+  const startCleanProProject = useCallback(() => {
+    const { hasContent } = ensureEmptySceneReady();
     setScratchStart(!hasContent);
+    setStudioStarted(true);
     setViewerVisible(true);
     setDocked(true);
     editorMode.requestPro();
-  }, [editorMode]);
+  }, [editorMode, ensureEmptySceneReady]);
 
-  // The PRO editor on an empty scene frames an empty plot (the camera would
+  const startBuildFromImage = useCallback(async (pipeline: 'ai' | 'deterministic', imageFile?: File) => {
+    ensureEmptySceneReady();
+    let photo: { dataUrl: string; title: string } | null = null;
+    if (imageFile) {
+      try {
+        photo = await resizeReferenceImageFile(imageFile, 1600, 0.9);
+      } catch (err) {
+        push({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Could not read the selected image.',
+        });
+        return;
+      }
+    }
+    usePlacementPickStore.getState().requestOpenModelStudio(
+      pipeline === 'ai' ? 'ai-booth' : 'booth-deterministic',
+      photo,
+    );
+    setStudioStarted(true);
+    setViewerVisible(true);
+    setDocked(true);
+  }, [ensureEmptySceneReady, push]);
+
+  // The PRO editor (or Build-from-Image studio) on an empty scene frames an empty plot (the camera would
   // otherwise sit on the ground with nothing in view).
   useEffect(() => {
-    emptyPlotRef.current = proMode;
-    if (!proMode || collectBuildingBoxes().boxes.length > 0) return;
+    emptyPlotRef.current = proMode || (docked && studioStarted);
+    if ((!proMode && !(docked && studioStarted)) || collectBuildingBoxes().boxes.length > 0) return;
     const t = window.setTimeout(() => goToView('3d'), 150);
     return () => window.clearTimeout(t);
-  }, [proMode, goToView, collectBuildingBoxes]);
+  }, [proMode, docked, studioStarted, goToView, collectBuildingBoxes]);
 
 
   // Derive the real build stages: extraction phases (from actual provider
@@ -3953,6 +4001,7 @@ export default function Home() {
       return;
     }
     setBatch(null);
+    setStudioStarted(false);
     planFurnitureRef.current = null;
     furnitureInstalledRef.current = null;
     extractionReview.current = {};
@@ -3969,6 +4018,9 @@ export default function Home() {
   // The ✨ Render entry appears as soon as the live scene has walls (any pipeline).
   const sceneHasWalls = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
     (s) => Object.values(s.nodes ?? {}).some((n) => n.type === 'wall'),
+  );
+  const sceneHasModel = (getPascalStores().useScene as unknown as <T>(sel: (s: { nodes: Record<string, { type: string }> }) => T) => T)(
+    (s) => Object.values(s.nodes ?? {}).some((n) => MODEL_NODE_TYPES.has(n.type)),
   );
   // Narrow host: the isolated feature owns provider fetch, selection mutation,
   // model derivation, and readiness. page.tsx only invokes the hook and renders
@@ -4957,7 +5009,7 @@ export default function Home() {
       if (e.ctrlKey || e.metaKey || e.altKey || proModeRef.current || settingsOpenRef.current) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (!sceneHasWallsNow()) return;
+      if (!sceneHasModelNow()) return;
       const k = e.key;
       if (k === '+' || k === '=') zoomView(1);
       else if (k === '-' || k === '_') zoomView(-1);
@@ -4985,7 +5037,7 @@ export default function Home() {
     const onResize = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        if (!sceneHasWallsNow()) return;
+        if (!sceneHasModelNow()) return;
         // In top view the plan may turn to suit the new screen shape. Once the
         // user has moved the camera, keep their view and only re-centre it.
         const m = viewModeRef.current;
@@ -5331,6 +5383,10 @@ export default function Home() {
               viewMode={viewMode === 'top' ? 'top' : '3d'}
               startTool={scratchStart ? 'wall' : null}
               onStartToolUsed={() => setScratchStart(false)}
+              onInvalidate={() => {
+                setSceneReadyTick((t) => t + 1);
+                viewerHandleRef.current?.invalidate();
+              }}
             />
           )}
         </>
@@ -5372,13 +5428,13 @@ export default function Home() {
       )}
 
       {/* One-time tip on moving around the model. */}
-      <NavHint visible={!!readyKey && docked && sceneHasWalls && !proMode && !proMounting && !settingsOpen && viewMode !== 'walk'} />
+      <NavHint visible={!!readyKey && docked && sceneHasModel && !proMode && !proMounting && !settingsOpen && viewMode !== 'walk'} />
       <NavHint variant="walk" visible={viewMode === 'walk' && !proMode && !proMounting && !settingsOpen} />
       {/* Walk mode on a touch screen: a stick to walk with (a tap on the floor walks there too). */}
       {viewMode === 'walk' && !proMode && !proMounting && !renderStudioOpen && <WalkPad onStick={onWalkStick} />}
 
-      {/* Viewer toolbar: shown once there is a model to look at. */}
-      {!proMode && !proMounting && docked && sceneHasWalls && (
+      {/* Viewer toolbar: shown once there is a model or standalone studio session. */}
+      {!proMode && !proMounting && docked && (sceneHasModel || studioStarted) && (
         <ViewerToolbar
           onFitProject={frameEntireProject}
           onFitSelection={frameSelection}
@@ -5500,7 +5556,7 @@ export default function Home() {
 
       {!proMode && !proMounting && (
       <ExportRail
-        visible={(isBuildComplete || aiSettled || sceneHasWalls) && rightRail === 'export' && !renderStudioOpen}
+        visible={(isBuildComplete || aiSettled || sceneHasModel) && rightRail === 'export' && !renderStudioOpen}
         onExport={handleStandaloneExport}
         onClose={() => setRightRail('progress')}
         exportStatus={exportStatus}
@@ -5510,7 +5566,7 @@ export default function Home() {
       />
       )}
 
-      {!embedded && !proMode && !proMounting && sceneHasWalls && !renderStudioOpen && rightRail === 'furnish' && (
+      {!embedded && !proMode && !proMounting && sceneHasModel && !renderStudioOpen && rightRail === 'furnish' && (
       <FurnishRail
         onClose={() => setRightRail('progress')}
         disabled={exportBusy}
@@ -5548,22 +5604,23 @@ export default function Home() {
           onExtendedReview={on => { extendedReviewRef.current = on; setExtendedReview(on); }}
           onFurnitureCheckChange={changeFurnitureCheck}
           onStartPro={startCleanProProject}
+          onStartBuildFromImage={startBuildFromImage}
           onStartImport={() => onCommand({ type: 'start-frozen-import' } as any)}
           onTakeSnapshot={handleTakeSnapshot}
-          onFurnish={!embedded && sceneHasWalls ? openProductMatching : undefined}
-          onQuickRender={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
+          onFurnish={!embedded && sceneHasModel ? openProductMatching : undefined}
+          onQuickRender={sceneHasModel ? () => setRenderStudioOpen(true) : undefined}
           furnitureReview={sceneHasWalls ? <>
             <RoomReview source={extractionReview.current} onChange={() => setPlacementRevision(v => v + 1)} />
             {!!furnitureInstalledRef.current?.pieces.length && <PlacementReview key={planFurnitureTick} plan={furnitureInstalledRef.current} revision={placementRevision} />}
           </> : undefined}
-          onOpenExport={!embedded && sceneHasWalls ? () => {
+          onOpenExport={!embedded && sceneHasModel ? () => {
             if (rightRail === 'export') { setRightRail('progress'); return; }
             setRenderStudioOpen(false);
             setRightRail('export');
           } : undefined}
           renderProgress={renderProgress}
           extractionProgress={extractionProgress}
-          onOpenRenders={sceneHasWalls ? () => setRenderStudioOpen(true) : undefined}
+          onOpenRenders={sceneHasModel ? () => setRenderStudioOpen(true) : undefined}
           onDrawerChange={setActivityOpen}
           projectBranding={
             !embedded

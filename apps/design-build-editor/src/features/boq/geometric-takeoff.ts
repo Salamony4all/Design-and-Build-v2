@@ -88,8 +88,10 @@ export interface GeometricTakeoff {
   structureAddonBoq?: StructureAddonBoqRow[];
   /** Deterministic Division 2 BOQ rows for saved Sculta Medallion / Botanical Feature Walls. */
   featureWallAddonBoq?: FeatureWallBoqRow[];
-  /** Deterministic Division 2 BOQ rows for custom AI/Sculta built booths & pavilions in the session. */
+  /** Deterministic Division 2 BOQ rows for completed custom AI/Sculta built booths & pavilions in the session. */
   customBoothBoq?: StandaloneBoqRow[];
+  /** Non-contracted provisional rows for paused or in-progress AI booth builds (excluded from final pricing). */
+  provisionalBoothBoq?: StandaloneBoqRow[];
 }
 
 export interface StandaloneBoqRow {
@@ -425,13 +427,20 @@ export function computeSceneGeometricTakeoff(
     measurementMethod = 'envelope-fallback';
   }
 
-  // Measure custom built AI/Sculta booths & pavilions in the session (free-sculta-booth / kind=booth)
+  // Measure custom built AI/Sculta booths & pavilions in the session (strictly booth owners:
+  // `subtype === 'free-sculta-booth'` or `kind === 'booth'` — NEVER ordinary child modules sharing a boothGroupId).
+  // Paused / in-progress booths are separated into `provisionalBoothBoq` so incomplete builds never inflate final pricing.
   let boothFloorAreaM2 = 0;
+  // Legacy BoothSpec installs the floor as a separate module. One deck can
+  // support several modules, whereas two placed full booths each own a floor.
+  const moduleDecks = new Map<string, number>();
+  const groupsWithBoothOwner = new Set<string>();
   const customBoothBoq: StandaloneBoqRow[] = [];
+  const provisionalBoothBoq: StandaloneBoqRow[] = [];
   for (const n of nodes) {
     if (n.type !== 'item') continue;
     const meta = (n.metadata && typeof n.metadata === 'object' ? (n.metadata as Record<string, unknown>) : {});
-    if (meta.structureAddon) continue;
+    if (meta.structureAddon || n.visible === false || meta.hidden === true || meta.isGuide === true) continue;
     const sculta = meta.scultaAssembly as
       | {
           photoWall?: unknown;
@@ -445,37 +454,88 @@ export function computeSceneGeometricTakeoff(
               bboxMinMm?: [number, number, number];
               bboxMaxMm?: [number, number, number];
             }>;
+            instances?: Array<{
+              instanceId: string;
+              baseName: string;
+              bboxMinMm?: [number, number, number];
+              bboxMaxMm?: [number, number, number];
+            }>;
           };
         }
       | undefined;
     if (!sculta?.manifest || sculta.photoWall) continue;
-    const isBooth =
+    const isBoothOwner =
       meta.subtype === 'free-sculta-booth' ||
-      meta.kind === 'booth' ||
-      typeof meta.boothGroupId === 'string';
-    if (!isBooth) continue;
+      meta.kind === 'booth';
+    const group = typeof meta.boothGroupId === 'string' ? meta.boothGroupId : '';
+    if (!isBoothOwner && !group) continue;
+    if (isBoothOwner && group) groupsWithBoothOwner.add(group);
+
+    const boothProc = meta.boothProcess as
+      | {
+          status?: 'building' | 'paused' | 'completed';
+          stagesCompleted?: number;
+          totalStages?: number;
+          plan?: { floor?: { mode?: string; heightMm?: number } };
+        }
+      | undefined;
+    const isIncomplete = boothProc?.status === 'paused' || boothProc?.status === 'building';
+    const floorMode =
+      boothProc?.plan?.floor?.mode ??
+      (typeof meta.floorMode === 'string' ? meta.floorMode : undefined);
+    const floorHeightMm = boothProc?.plan?.floor?.heightMm;
 
     const m = sculta.manifest;
     const parts = Array.isArray(m.parts) ? m.parts : [];
-    const floorPart = parts.find(
-      (p) =>
-        p.role === 'plinth' ||
-        /^(?:floor_slab|floor_deck|platform_deck|booth_floor|base_slab|carpet)/i.test(p.name),
-    );
-    let areaM2 = 0;
-    if (floorPart?.bboxMinMm && floorPart?.bboxMaxMm) {
-      const dx = Math.abs(floorPart.bboxMaxMm[0] - floorPart.bboxMinMm[0]) / 1000;
-      const dy = Math.abs(floorPart.bboxMaxMm[1] - floorPart.bboxMinMm[1]) / 1000;
-      areaM2 = dx * dy;
-    } else if (Array.isArray(m.overallMm) && m.overallMm.length >= 2) {
-      areaM2 = (Math.abs(m.overallMm[0]) / 1000) * (Math.abs(m.overallMm[1]) / 1000);
+    const partCount = m.instances?.length || parts.reduce((sum, p) => sum + (p.qty ?? 1), 0);
+    // A counter kick or column plinth is not a deck. Prefer the widest actual
+    // walking surface, without charging a recessed core or the entire canopy.
+    const deckName = /^(?:floor_slab|floor_deck|platform_deck|booth_floor|base_slab|carpet|pavilion_(?:plinth_)?deck|base_platform|deck_platform|slab_deck|island_floor_deck)(?:_\d+)?$/i;
+    const areaM2 = floorMode === 'none' || floorHeightMm === 0 ? 0 : parts.reduce((max, part) => {
+      if (!deckName.test(part.name) && !(isBoothOwner && /^plinth$/i.test(part.name))) return max;
+      if (!part.bboxMinMm || !part.bboxMaxMm) return max;
+      const dx = Math.abs(part.bboxMaxMm[0] - part.bboxMinMm[0]) / 1000;
+      const dy = Math.abs(part.bboxMaxMm[1] - part.bboxMinMm[1]) / 1000;
+      return Number.isFinite(dx * dy) ? Math.max(max, dx * dy) : max;
+    }, 0);
+    if (!isBoothOwner) {
+      if (!isIncomplete && areaM2 > 0.25) moduleDecks.set(group, Math.max(moduleDecks.get(group) ?? 0, areaM2));
+      continue;
     }
-    if (areaM2 > 0.25) boothFloorAreaM2 += areaM2;
 
     const [wMm = 4000, dMm = 3000, hMm = 3000] = m.overallMm ?? [];
     const title = String(n.name || meta.boothTitle || m.name || 'Custom Sculpted Booth');
     const footprintM2 = r2(Math.max(1, areaM2 || (wMm * dMm) / 1e6));
     const estRate = Math.max(1800, Math.round((footprintM2 * 380) / 50) * 50);
+
+    if (isIncomplete) {
+      const statusLabel = boothProc?.status === 'paused' ? 'PAUSED' : 'IN PROGRESS';
+      provisionalBoothBoq.push({
+        id: `prov_FAB-BTH_${String(n.id || provisionalBoothBoq.length + 1)}`,
+        sn: '',
+        code: 'FAB-BTH-PROV',
+        division: 'joinery',
+        category: 'Provisional / Incomplete Builds (Excluded from Final BOQ)',
+        brand: 'Custom Sculta CAD',
+        model: `${title} [${statusLabel}]`,
+        description: `PROVISIONAL (excluded from final contracted pricing — build ${statusLabel.toLowerCase()} at ${boothProc?.stagesCompleted ?? 0}/${boothProc?.totalStages ?? 0} stages): "${title}" (${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm, ${partCount} CAD parts). Resume & complete build to include in contracted BOQ.`,
+        qty: 1,
+        unit: 'Set',
+        rate: estRate,
+        amount: estRate,
+        basis: `Provisional estimate only — excluded from final contracted pricing until build completes`,
+        dimensionsMm: `${Math.round(wMm)}x${Math.round(dMm)}x${Math.round(hMm)}mm`,
+        leadTimeDays: 28,
+        finishes: [
+          { role: 'Status', code: statusLabel, name: 'Resume build before contracting', hex: '#D97706' },
+        ],
+        tagKeys: [`node:${String(n.id || '')}`],
+      });
+      continue;
+    }
+
+    if (areaM2 > 0.25) boothFloorAreaM2 += areaM2;
+
     customBoothBoq.push({
       id: `std_FAB-BTH_${String(n.id || customBoothBoq.length + 1)}`,
       sn: '',
@@ -484,12 +544,12 @@ export function computeSceneGeometricTakeoff(
       category: 'Custom Joinery & Fabrication',
       brand: 'Custom Sculta CAD',
       model: title,
-      description: `Bespoke 3D fabricated exhibition pavilion / booth "${title}" (${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm, ${parts.length} CAD parts, ${footprintM2} m² footprint) complete with structural shell, joinery, lighting and signage.`,
+      description: `Bespoke 3D fabricated exhibition pavilion / booth "${title}" (${Math.round(wMm)} × ${Math.round(dMm)} × ${Math.round(hMm)} mm, ${partCount} CAD parts, ${footprintM2} m² footprint${floorMode === 'none' ? ', no booth flooring' : ''}) complete with structural shell, joinery, lighting and signage.`,
       qty: 1,
       unit: 'Set',
       rate: estRate,
       amount: estRate,
-      basis: `Measured from compiled 3D Sculta booth (${Math.round(wMm)}×${Math.round(dMm)}×${Math.round(hMm)} mm · ${parts.length} parts · ${footprintM2} m² floor plinth)`,
+      basis: `Measured from compiled 3D Sculta booth (${Math.round(wMm)}×${Math.round(dMm)}×${Math.round(hMm)} mm · ${partCount} parts${areaM2 > 0.25 ? ` · ${r2(areaM2)} m² floor plinth` : ' · no floor deck'})`,
       dimensionsMm: `${Math.round(wMm)}x${Math.round(dMm)}x${Math.round(hMm)}mm`,
       leadTimeDays: 28,
       finishes: [
@@ -500,6 +560,9 @@ export function computeSceneGeometricTakeoff(
     });
   }
 
+  for (const [group, area] of moduleDecks) {
+    if (!groupsWithBoothOwner.has(group)) boothFloorAreaM2 += area;
+  }
   if (!(slabAreaM2 > 1) && !enclosed.hasEnclosedSpace && boothFloorAreaM2 > 0.25) {
     netFloorAreaM2 = boothFloorAreaM2;
     ceilingAreaM2 = boothFloorAreaM2;
@@ -659,6 +722,7 @@ export function computeSceneGeometricTakeoff(
     ...(structureAddonBoq.length ? { structureAddonBoq } : {}),
     ...(featureWallAddonBoq.length ? { featureWallAddonBoq } : {}),
     ...(customBoothBoq.length ? { customBoothBoq } : {}),
+    ...(provisionalBoothBoq.length ? { provisionalBoothBoq } : {}),
   };
 }
 

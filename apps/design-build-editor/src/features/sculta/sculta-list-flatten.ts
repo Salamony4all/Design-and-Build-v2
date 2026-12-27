@@ -1,14 +1,18 @@
 // apps/design-build-editor/src/features/sculta/sculta-list-flatten.ts
-// Deterministic, sandbox-safe (zero eval / Function) pre-compiler for Sculta-Pipe v0.4.6.
+// Deterministic, sandbox-safe (zero eval / Function) compile-boundary pre-compiler
+// for Sculta-Pipe v0.4.6.
 //
 // Sculta-Pipe v0.4.6 does NOT natively support Python list concatenation (`_a + _b`),
 // list reversal (`_b[::-1]` / `reversed(_b)`), `for p in _list`, `len(_list)`, or
-// tuple indexing (`_pts[0][0]`) — throwing `arithmetic: expected number` or parser
-// errors when LLMs build curved arches, scalloped walls, or sweeping canopy ribs.
+// tuple indexing (`_pts[0][0]`).
 //
-// This module tracks scalar constants and point-list variables line-by-line and
-// deterministically flattens unsupported list expressions into native Sculta-Pipe
-// literal point arrays `[(x0, y0), (x1, y1), ...]`, removing consecutive duplicates.
+// Guarantees:
+//   - Runs strictly at the compile boundary (never mutating stored parametric source).
+//   - Preserves exact stored list length, order, and closing vertices (`len(closed) == 4`,
+//     `closed[-1][1] == 0`), stripping closing duplicates ONLY inside `extrude2d(...)`
+//     polygon/hole boundaries.
+//   - Uses balanced-delimiter, string-aware token scanning (never regex stealing outer `)`
+//     from nested calls like `bezier(reversed(_pts))`).
 
 type TuplePoint = [number, number] | [number, number, number];
 
@@ -37,6 +41,45 @@ const r1 = (n: number) => {
   return Object.is(v, -0) ? 0 : v;
 };
 
+function pointsEqual(a: TuplePoint, b: TuplePoint): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i]! - b[i]!) >= 0.05) return false;
+  }
+  return true;
+}
+
+/**
+ * Strips consecutive duplicate vertices and any redundant closing vertex
+ * strictly for 2D polygons passed into `extrude2d(...)` (never mutating stored list variables).
+ */
+function dedupPolygonForExtrude2d(pts: readonly TuplePoint[]): TuplePoint[] {
+  const out: TuplePoint[] = [];
+  for (const pt of pts) {
+    const prev = out[out.length - 1];
+    if (prev && pointsEqual(prev, pt)) continue;
+    out.push(pt);
+  }
+  if (
+    out.length >= 4 &&
+    out[0]!.length === 2 &&
+    pointsEqual(out[0]!, out[out.length - 1]!)
+  ) {
+    out.pop();
+  }
+  return out;
+}
+
+function hasExtrude2dDuplicates(pts: readonly TuplePoint[]): boolean {
+  for (let i = 1; i < pts.length; i++) {
+    if (pointsEqual(pts[i - 1]!, pts[i]!)) return true;
+  }
+  if (pts.length >= 4 && pts[0]!.length === 2 && pointsEqual(pts[0]!, pts[pts.length - 1]!)) {
+    return true;
+  }
+  return false;
+}
+
 /** Safe recursive-descent arithmetic parser supporting scalars, math builtins, and `pi`. */
 export function evalSafeNumericExpr(
   expr: string,
@@ -48,23 +91,7 @@ export function evalSafeNumericExpr(
 
   // Resolve `len(var)` and `var[idx][coord]` against known listEnv before parsing
   if (listEnv) {
-    s = s.replace(/\blen\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/g, (m, name: string) => {
-      const arr = listEnv[name];
-      return arr ? String(arr.length) : m;
-    });
-    s = s.replace(
-      /\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(-?\d+)\s*\]\s*\[\s*(\d+)\s*\]/g,
-      (m, name: string, idxStr: string, coordStr: string) => {
-        const arr = listEnv[name];
-        if (!arr || arr.length === 0) return m;
-        let idx = Number(idxStr);
-        if (idx < 0) idx += arr.length;
-        const pt = arr[idx];
-        const coord = Number(coordStr);
-        if (!pt || coord < 0 || coord >= pt.length) return m;
-        return String(pt[coord]!);
-      },
-    );
+    s = replaceListScalarLookups(s, listEnv);
   }
 
   let pos = 0;
@@ -151,23 +178,21 @@ export function evalSafeNumericExpr(
       pos++;
       return v;
     }
-    // Number literal
     const numMatch = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(s.slice(pos));
     if (numMatch) {
       pos += numMatch[0].length;
       const val = Number(numMatch[0]);
       return Number.isFinite(val) ? val : null;
     }
-    // Identifier or function call
     const idMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(pos));
     if (idMatch) {
       const name = idMatch[0];
       pos += name.length;
       skipWs();
       if (s[pos] === '(') {
-        const fn = MATH_FUNCS[name];
-        if (!fn) return null;
-        pos++; // '('
+        if (!Object.prototype.hasOwnProperty.call(MATH_FUNCS, name)) return null;
+        const fn = MATH_FUNCS[name]!;
+        pos++;
         const args: number[] = [];
         skipWs();
         if (s[pos] !== ')') {
@@ -233,6 +258,35 @@ function splitTopLevel(input: string, sep: string): string[] {
   return parts;
 }
 
+/** Finds the matching closing delimiter (`)`, `]`, `}`) starting at `openIdx`, respecting strings. */
+function findMatchingDelim(input: string, openIdx: number): number {
+  const open = input[openIdx];
+  const close = open === '(' ? ')' : open === '[' ? ']' : open === '{' ? '}' : null;
+  if (!close) return -1;
+  let depth = 0;
+  let inStr: '"' | "'" | null = null;
+  let esc = false;
+  for (let i = openIdx; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 function parseTupleExpr(
   rawTuple: string,
   env: Record<string, number>,
@@ -260,8 +314,13 @@ function evalSingleListAtom(
   const atom = rawAtom.trim();
   if (!atom) return null;
 
-  // 1. Reversed variable: `reversed(_a)`, `list(reversed(_a))`, or `_a[::-1]`
-  const revFn = /^(?:list\s*\(\s*)?reversed\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\)?$/.exec(atom);
+  // 1. Reversed variable: strict balanced forms ONLY (`list(reversed(_a))`, `reversed(_a)`, `_a[::-1]`)
+  const listRevFn = /^list\s*\(\s*reversed\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\)$/.exec(atom);
+  if (listRevFn) {
+    const src = lists[listRevFn[1]!];
+    return src ? [...src].reverse() : null;
+  }
+  const revFn = /^reversed\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/.exec(atom);
   if (revFn) {
     const src = lists[revFn[1]!];
     return src ? [...src].reverse() : null;
@@ -288,7 +347,6 @@ function evalSingleListAtom(
       const bodyExpr = inner.slice(0, forIdx).trim();
       const iterClause = inner.slice(forIdx + 4).trim();
 
-      // `var in range(...)`
       const rangeMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+in\s+range\s*\(([\s\S]+)\)$/.exec(iterClause);
       if (rangeMatch) {
         const iterVar = rangeMatch[1]!;
@@ -322,7 +380,6 @@ function evalSingleListAtom(
         return pts;
       }
 
-      // `p in _known_list` (with `p[0]`, `p[1]`, `p[2]`)
       const listIterMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(iterClause);
       if (listIterMatch) {
         const itemVar = listIterMatch[1]!;
@@ -404,42 +461,27 @@ function evalListConcatExpr(
   const combined: TuplePoint[] = [];
   let expectedDim: number | null = null;
 
-  for (const atom of atoms) {
-    const pts = evalSingleListAtom(atom, scalars, lists);
+  for (let atomIdx = 0; atomIdx < atoms.length; atomIdx++) {
+    const pts = evalSingleListAtom(atoms[atomIdx]!, scalars, lists);
     if (!pts) return null;
-    for (const pt of pts) {
+    for (let ptIdx = 0; ptIdx < pts.length; ptIdx++) {
+      const pt = pts[ptIdx]!;
       if (expectedDim === null) expectedDim = pt.length;
       else if (pt.length !== expectedDim) return null;
-      // Remove consecutive duplicate points (common at seam of `[...] + [arc]`)
-      const prev = combined[combined.length - 1];
-      if (
-        prev &&
-        prev.length === pt.length &&
-        prev.every((v, idx) => Math.abs(v - pt[idx]!) < 0.05)
-      ) {
-        continue;
-      }
+      // A shared endpoint is still two entries until consumed as polygon geometry.
+      if (combined.length >= 8192) throw new Error('Expanded Sculta point list exceeds 8192 points.');
       combined.push(pt);
     }
   }
 
-  // Also strip closing duplicate if last point equals first point on a 2D polygon (>= 4 pts)
-  if (
-    combined.length >= 4 &&
-    expectedDim === 2 &&
-    Math.abs(combined[0]![0] - combined[combined.length - 1]![0]) < 0.05 &&
-    Math.abs(combined[0]![1] - combined[combined.length - 1]![1]) < 0.05
-  ) {
-    combined.pop();
-  }
-
+  // Preserve exact stored list points & closing vertices (dedup happens ONLY at extrude2d boundary!)
   return {
     points: combined,
     neededRewrite: isConcat || hasUnsupportedAtom,
   };
 }
 
-function formatPointsLiteral(pts: TuplePoint[]): string {
+function formatPointsLiteral(pts: readonly TuplePoint[]): string {
   return `[${pts.map((p) => `(${p.map(r1).join(',')})`).join(',')}]`;
 }
 
@@ -461,15 +503,378 @@ function splitCodeAndComment(line: string): { code: string; comment: string } {
 }
 
 /**
+ * String-aware replacement for `len(knownList)` and `knownList[idx][coord]`.
+ */
+function replaceListScalarLookups(
+  input: string,
+  lists: Record<string, TuplePoint[]>,
+): string {
+  if (Object.keys(lists).length === 0) return input;
+  let out = '';
+  let i = 0;
+  let inStr: '"' | "'" | null = null;
+  let esc = false;
+
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(input[i - 1]!))) {
+      let j = i + 1;
+      while (j < input.length && /[A-Za-z0-9_]/.test(input[j]!)) j++;
+      const ident = input.slice(i, j);
+
+      // `len(name)`
+      if (ident === 'len') {
+        let ws = j;
+        while (ws < input.length && /\s/.test(input[ws]!)) ws++;
+        if (input[ws] === '(') {
+          const close = findMatchingDelim(input, ws);
+          if (close > ws) {
+            const inner = input.slice(ws + 1, close).trim();
+            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) && lists[inner]) {
+              out += String(lists[inner]!.length);
+              i = close + 1;
+              continue;
+            }
+          }
+        }
+      }
+
+      // `knownList[idx][coord]`
+      const arr = lists[ident];
+      if (arr && arr.length > 0) {
+        const subMatch = /^\s*\[\s*(-?\d+)\s*\]\s*\[\s*(\d+)\s*\]/.exec(input.slice(j));
+        if (subMatch) {
+          let idx = Number(subMatch[1]);
+          if (idx < 0) idx += arr.length;
+          const pt = arr[idx];
+          const ci = Number(subMatch[2]);
+          if (pt && ci >= 0 && ci < pt.length) {
+            out += String(r1(pt[ci]!));
+            i = j + subMatch[0].length;
+            continue;
+          }
+        }
+      }
+
+      out += ident;
+      i = j;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Parses one single list term starting at `startIdx` inside `expr`:
+ *   - `list(reversed(known))`
+ *   - `reversed(known)`
+ *   - `known[::-1]`
+ *   - `known` (bare known list identifier)
+ *   - `[ ... ]` (bracketed literal/comprehension that evaluates to a TuplePoint[])
+ * Returns `{ endIdx, points, needsSingleRewrite }` or `null`.
+ */
+function parseListTermAt(
+  expr: string,
+  startIdx: number,
+  scalars: Record<string, number>,
+  lists: Record<string, TuplePoint[]>,
+): { endIdx: number; points: TuplePoint[]; needsSingleRewrite: boolean } | null {
+  let i = startIdx;
+  while (i < expr.length && /\s/.test(expr[i]!)) i++;
+  if (i >= expr.length) return null;
+
+  // Bracketed literal / comprehension `[...]`
+  if (expr[i] === '[') {
+    const close = findMatchingDelim(expr, i);
+    if (close < 0) return null;
+    const raw = expr.slice(i, close + 1);
+    const pts = evalSingleListAtom(raw, scalars, lists);
+    if (!pts) return null;
+    const needs = /\bfor\s+[A-Za-z_]\w*\s+in\s+(?!range\s*\()/.test(raw);
+    return { endIdx: close + 1, points: pts, needsSingleRewrite: needs };
+  }
+
+  // Identifier-led term
+  if (/[A-Za-z_]/.test(expr[i]!)) {
+    let j = i + 1;
+    while (j < expr.length && /[A-Za-z0-9_]/.test(expr[j]!)) j++;
+    const ident = expr.slice(i, j);
+
+    // `list(reversed(known))`
+    if (ident === 'list') {
+      let ws = j;
+      while (ws < expr.length && /\s/.test(expr[ws]!)) ws++;
+      if (expr[ws] === '(') {
+        const close = findMatchingDelim(expr, ws);
+        if (close > ws) {
+          const raw = expr.slice(i, close + 1);
+          const pts = evalSingleListAtom(raw, scalars, lists);
+          if (pts) return { endIdx: close + 1, points: pts, needsSingleRewrite: true };
+        }
+      }
+      return null;
+    }
+
+    // `reversed(known)`
+    if (ident === 'reversed') {
+      let ws = j;
+      while (ws < expr.length && /\s/.test(expr[ws]!)) ws++;
+      if (expr[ws] === '(') {
+        const close = findMatchingDelim(expr, ws);
+        if (close > ws) {
+          const raw = expr.slice(i, close + 1);
+          const pts = evalSingleListAtom(raw, scalars, lists);
+          if (pts) return { endIdx: close + 1, points: pts, needsSingleRewrite: true };
+        }
+      }
+      return null;
+    }
+
+    // `known[::-1]` or bare `known` (must NOT be followed by `(` or `[digit]`)
+    const known = lists[ident];
+    if (!known) return null;
+    const sliceM = /^\s*\[\s*::\s*-1\s*\]/.exec(expr.slice(j));
+    if (sliceM) {
+      return {
+        endIdx: j + sliceM[0].length,
+        points: [...known].reverse(),
+        needsSingleRewrite: true,
+      };
+    }
+    let ws = j;
+    while (ws < expr.length && /\s/.test(expr[ws]!)) ws++;
+    if (expr[ws] === '(' || expr[ws] === '[') return null;
+    return {
+      endIdx: j,
+      points: [...known],
+      needsSingleRewrite: false,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Balanced, string-aware scanner rewriting inline list concatenations, reversals,
+ * `len(...)`, `list[i][j]`, and `extrude2d(...)` closing-vertex cleanup WITHOUT
+ * ever corrupting surrounding parentheses like `bezier(reversed(_pts))`!
+ */
+function rewriteInlineListExprs(
+  expr: string,
+  scalars: Record<string, number>,
+  lists: Record<string, TuplePoint[]>,
+  insideExtrude2dPolygonArg = false,
+): string {
+  // First resolve scalar lookups `len(...)` and `pts[i][j]` outside strings
+  const withScalars = replaceListScalarLookups(expr, lists);
+  if (Object.keys(lists).length === 0 && !withScalars.includes('[')) return withScalars;
+
+  let out = '';
+  let i = 0;
+  let inStr: '"' | "'" | null = null;
+  let esc = false;
+
+  while (i < withScalars.length) {
+    const ch = withScalars[i]!;
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+
+    const atWordBoundary = i === 0 || !/[A-Za-z0-9_]/.test(withScalars[i - 1]!);
+
+    // Special-case `extrude2d(...)` so closing-vertex deduplication happens STRICTLY on
+    // its polygon & `holes=[...]` arguments rather than mutating stored list variables!
+    if (atWordBoundary && withScalars.slice(i, i + 9) === 'extrude2d' && !/[A-Za-z0-9_]/.test(withScalars[i + 9] ?? '')) {
+      let ws = i + 9;
+      while (ws < withScalars.length && /\s/.test(withScalars[ws]!)) ws++;
+      if (withScalars[ws] === '(') {
+        const close = findMatchingDelim(withScalars, ws);
+        if (close > ws) {
+          const innerArgs = withScalars.slice(ws + 1, close);
+          const args = splitTopLevel(innerArgs, ',');
+          const rewrittenArgs = args.map((rawArg, idx) => {
+            const trimmed = rawArg.trim();
+            if (idx === 0) {
+              const leadWs = rawArg.slice(0, rawArg.indexOf(trimmed));
+              const trailWs = rawArg.slice(rawArg.indexOf(trimmed) + trimmed.length);
+              const ev = evalListConcatExpr(trimmed, scalars, lists);
+              if (ev && ev.points.length > 0 && (ev.neededRewrite || hasExtrude2dDuplicates(ev.points))) {
+                return `${leadWs}${formatPointsLiteral(dedupPolygonForExtrude2d(ev.points))}${trailWs}`;
+              }
+              return `${leadWs}${rewriteInlineListExprs(trimmed, scalars, lists, true)}${trailWs}`;
+            }
+            const holesM = /^(\s*holes\s*=\s*)\[([\s\S]*)\](\s*)$/.exec(rawArg);
+            if (holesM) {
+              const holeElems = splitTopLevel(holesM[2]!, ',').map((h) => {
+                const ht = h.trim();
+                if (!ht) return h;
+                const ev = evalListConcatExpr(ht, scalars, lists);
+                if (ev && ev.points.length > 0 && (ev.neededRewrite || hasExtrude2dDuplicates(ev.points))) {
+                  return formatPointsLiteral(dedupPolygonForExtrude2d(ev.points));
+                }
+                return rewriteInlineListExprs(h, scalars, lists, true);
+              });
+              return `${holesM[1]}[${holeElems.join(', ')}]${holesM[3]}`;
+            }
+            return rewriteInlineListExprs(rawArg, scalars, lists, false);
+          });
+          out += `extrude2d(${rewrittenArgs.join(',')})`;
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    // Try scanning a list term or `+`-chain starting here
+    if ((atWordBoundary && /[A-Za-z_]/.test(ch)) || ch === '[') {
+      const first = parseListTermAt(withScalars, i, scalars, lists);
+      if (first) {
+        let cursor = first.endIdx;
+        const terms: TuplePoint[][] = [first.points];
+        let anyRewrite = first.needsSingleRewrite;
+
+        while (true) {
+          let ws = cursor;
+          while (ws < withScalars.length && /\s/.test(withScalars[ws]!)) ws++;
+          if (withScalars[ws] !== '+') break;
+          const nextTerm = parseListTermAt(withScalars, ws + 1, scalars, lists);
+          if (!nextTerm) break;
+          terms.push(nextTerm.points);
+          cursor = nextTerm.endIdx;
+          anyRewrite = true;
+        }
+
+        // Combine terms checking consistent point dimensionality
+        let dimOk = true;
+        const combined: TuplePoint[] = [];
+        let expectedDim: number | null = null;
+        for (let ti = 0; ti < terms.length && dimOk; ti++) {
+          const pts = terms[ti]!;
+          for (let pi = 0; pi < pts.length; pi++) {
+            const pt = pts[pi]!;
+            if (expectedDim === null) expectedDim = pt.length;
+            else if (pt.length !== expectedDim) {
+              dimOk = false;
+              break;
+            }
+            if (combined.length >= 8192) throw new Error('Expanded Sculta point list exceeds 8192 points.');
+            combined.push(pt);
+          }
+        }
+
+        if (dimOk && combined.length > 0 && (anyRewrite || (insideExtrude2dPolygonArg && hasExtrude2dDuplicates(combined)))) {
+          const finalPts = insideExtrude2dPolygonArg ? dedupPolygonForExtrude2d(combined) : combined;
+          out += formatPointsLiteral(finalPts);
+          i = cursor;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+function delimiterDelta(code: string): number {
+  let depth = 0;
+  let inStr: '"' | "'" | null = null;
+  let esc = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+  }
+  return depth;
+}
+
+/**
+ * Joins multi-line parenthesized / bracketed calls (e.g. multi-line `extrude2d(\n...\n)`)
+ * into single logical lines at the compile boundary so balanced delimiter scanning and
+ * polygon seam/closing deduplication work identically to single-line calls.
+ */
+function joinLogicalLines(lines: string[]): string[] {
+  const joined: string[] = [];
+  let buf = '';
+  let depth = 0;
+  for (const rawLine of lines) {
+    if (depth === 0) {
+      const { code } = splitCodeAndComment(rawLine);
+      const d = delimiterDelta(code);
+      if (d > 0) {
+        buf = code.trimEnd();
+        depth = d;
+      } else {
+        joined.push(rawLine);
+      }
+      continue;
+    }
+    const { code, comment } = splitCodeAndComment(rawLine);
+    const trimmed = code.trim();
+    const d = delimiterDelta(code);
+    depth = Math.max(0, depth + d);
+    if (trimmed) {
+      buf = `${buf} ${trimmed}`;
+    }
+    if (depth === 0) {
+      joined.push(`${buf}${comment}`);
+      buf = '';
+    }
+  }
+  if (buf) joined.push(buf);
+  return joined;
+}
+
+/**
  * Deterministically tracks scalar variables and point-list variables through a
- * Sculta-Pipe script and flattens Python-only list concatenations (`_a + _b`),
- * reversals (`_b[::-1]` / `reversed(_b)`), `for p in _list`, `len(_list)`, and
- * `_pts[i][j]` into Sculta v0.4.6-native literal point arrays and numbers.
+ * Sculta-Pipe script at compile time and flattens Python-only list concatenations
+ * (`_a + _b`), reversals (`_b[::-1]` / `reversed(_b)`), `for p in _list`, `len(_list)`,
+ * and `_pts[i][j]` into Sculta v0.4.6-native literal point arrays and numbers.
  */
 export function flattenScultaListExpressions(script: string): string {
-  const lines = script.split(/\r?\n/);
-  const scalars: Record<string, number> = {};
-  const lists: Record<string, TuplePoint[]> = {};
+  const lines = joinLogicalLines(script.split(/\r?\n/));
+  const scalars: Record<string, number> = Object.create(null);
+  const lists: Record<string, TuplePoint[]> = Object.create(null);
   const out: string[] = [];
 
   for (const rawLine of lines) {
@@ -485,13 +890,13 @@ export function flattenScultaListExpressions(script: string): string {
     if (assignMatch) {
       const indent = assignMatch[1]!;
       const varName = assignMatch[2]!;
-      let rhs = assignMatch[3]!.trimEnd();
+      const rhs = assignMatch[3]!.trimEnd();
 
-      // 1. Try pure scalar evaluation (tracks W, D, H, _rx, _z0, len(_pts), etc.)
+      // 1. Try pure scalar evaluation (tracks W, D, H, _rx, _z0, len(_pts), _pts[-1][1], etc.)
       const scalarVal = evalSafeNumericExpr(rhs, scalars, lists);
       if (scalarVal !== null) {
+        delete lists[varName];
         scalars[varName] = scalarVal;
-        // Rewrite only if rhs used len(...) or var[idx][coord] which Sculta rejects
         if (/\blen\s*\(/.test(rhs) || /\[\s*-?\d+\s*\]\s*\[\s*\d+\s*\]/.test(rhs)) {
           out.push(`${indent}${varName} = ${r1(scalarVal)}${comment ? ' ' + comment : ''}`);
         } else {
@@ -503,6 +908,8 @@ export function flattenScultaListExpressions(script: string): string {
       // 2. Try point-list / comprehension / concatenation evaluation
       const listEval = evalListConcatExpr(rhs, scalars, lists);
       if (listEval && listEval.points.length > 0) {
+        delete scalars[varName];
+        // Store the EXACT unmodified point list (preserving closing vertices for len/indexing)
         lists[varName] = listEval.points;
         if (listEval.neededRewrite) {
           out.push(
@@ -514,9 +921,10 @@ export function flattenScultaListExpressions(script: string): string {
         continue;
       }
 
-      // 3. Rewrite inline list concatenations inside function call arguments:
-      //    e.g. `extrude2d(_outer + _inner, -35, 35)` or `tube(_a + _b[::-1], r=18)`
+      // 3. Rewrite inline list expressions inside function calls (`bezier(reversed(_pts))`, `extrude2d(...)`, etc.)
       const inlineFixed = rewriteInlineListExprs(rhs, scalars, lists);
+      delete scalars[varName];
+      delete lists[varName];
       if (inlineFixed !== rhs) {
         out.push(`${indent}${varName} = ${inlineFixed}${comment ? ' ' + comment : ''}`);
       } else {
@@ -525,7 +933,7 @@ export function flattenScultaListExpressions(script: string): string {
       continue;
     }
 
-    // Non-assignment line (e.g. expression or call): rewrite any inline list concats
+    // Non-assignment line (e.g. expression or call): rewrite any inline list expressions
     const inlineFixed = rewriteInlineListExprs(code, scalars, lists);
     if (inlineFixed !== code) {
       out.push(`${inlineFixed}${comment}`);
@@ -535,62 +943,4 @@ export function flattenScultaListExpressions(script: string): string {
   }
 
   return out.join('\n');
-}
-
-/**
- * Rewrites inline `_a + _b`, `_b[::-1]`, `reversed(_b)`, `len(_a)`, and `_a[i][j]`
- * inside function arguments (e.g., `extrude2d(_outer + _inner, -35, 35)`).
- */
-function rewriteInlineListExprs(
-  expr: string,
-  scalars: Record<string, number>,
-  lists: Record<string, TuplePoint[]>,
-): string {
-  if (Object.keys(lists).length === 0) return expr;
-
-  let result = expr;
-
-  // Replace `len(knownList)` with integer count
-  result = result.replace(/\blen\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/g, (m, name: string) =>
-    lists[name] ? String(lists[name]!.length) : m,
-  );
-
-  // Replace `knownList[i][j]` with literal coordinate number
-  result = result.replace(
-    /\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(-?\d+)\s*\]\s*\[\s*(\d+)\s*\]/g,
-    (m, name: string, idxStr: string, coordStr: string) => {
-      const arr = lists[name];
-      if (!arr || arr.length === 0) return m;
-      let idx = Number(idxStr);
-      if (idx < 0) idx += arr.length;
-      const pt = arr[idx];
-      const ci = Number(coordStr);
-      if (!pt || ci < 0 || ci >= pt.length) return m;
-      return String(r1(pt[ci]!));
-    },
-  );
-
-  // Replace inline `extrude2d(...)`, `tube(...)`, `bezier(...)`, `nurbs(...)`, `sweep(...)`, `loft(...)`
-  // first/argument list concats like `(_outer + _inner, ...)` or `holes=[_a + _b]`
-  const listTermRe =
-    /(?:(?:list\s*\(\s*)?reversed\s*\(\s*[A-Za-z_]\w*\s*\)\s*\)?|[A-Za-z_]\w*\s*\[\s*::\s*-1\s*\]|[A-Za-z_]\w*)(?:\s*\+\s*(?:(?:list\s*\(\s*)?reversed\s*\(\s*[A-Za-z_]\w*\s*\)\s*\)?|[A-Za-z_]\w*\s*\[\s*::\s*-1\s*\]|[A-Za-z_]\w*))+/g;
-  result = result.replace(listTermRe, (m) => {
-    const ev = evalListConcatExpr(m, scalars, lists);
-    if (ev && ev.points.length > 0 && ev.neededRewrite) {
-      return formatPointsLiteral(ev.points);
-    }
-    return m;
-  });
-
-  // Also replace standalone `reversed(_x)` or `_x[::-1]` for known lists
-  result = result.replace(
-    /(?:list\s*\(\s*)?reversed\s*\(\s*([A-Za-z_]\w*)\s*\)\s*\)?|\b([A-Za-z_]\w*)\s*\[\s*::\s*-1\s*\]/g,
-    (m, n1?: string, n2?: string) => {
-      const name = n1 ?? n2;
-      if (!name || !lists[name]) return m;
-      return formatPointsLiteral([...lists[name]!].reverse());
-    },
-  );
-
-  return result;
 }

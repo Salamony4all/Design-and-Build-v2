@@ -8,7 +8,6 @@
 //   Items & Joinery -> Lighting, Signage & Final CAD (STEP/SVG)
 
 import { z } from 'zod';
-import { flattenScultaListExpressions } from './sculta-list-flatten';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
 
@@ -285,6 +284,8 @@ export function buildProgressiveStageList(plan: ProgressiveBuildPlan): Progressi
 }
 
 export interface ProgressivePartBoundsLike {
+  /** Authoritative support result for each physical component from the shop audit. */
+  supported?: boolean;
   name: string;
   bboxMinMm?: [number, number, number];
   bboxMaxMm?: [number, number, number];
@@ -304,18 +305,19 @@ function getPartBounds(
 }
 
 /** Builds a compact, exact millimeter bounding-box table of every part already compiled. */
-export function formatExistingPartsTable(parts: ProgressivePartBoundsLike[]): string {
+export function formatExistingPartsTable(parts: ProgressivePartBoundsLike[], maxRows = 60): string {
   if (!parts.length) return '(None yet — this is the first stage; initialize `units("mm")`, `W`, `D`, `H` at top.)';
-  return parts
-    .slice(0, 40)
-    .map((p) => {
-      const box = getPartBounds(p);
-      if (!box) return `- ${p.name}`;
-      const [x0, y0, z0] = box.min.map((v) => Math.round(v));
-      const [x1, y1, z1] = box.max.map((v) => Math.round(v));
-      return `- ${p.name}: X[${x0}..${x1}] Y[${y0}..${y1}] Z[${z0}..${z1}] mm`;
-    })
-    .join('\n');
+  const rows = parts.slice(0, maxRows).map((p) => {
+    const box = getPartBounds(p);
+    if (!box) return `- ${p.name}`;
+    const [x0, y0, z0] = box.min.map((v) => Math.round(v));
+    const [x1, y1, z1] = box.max.map((v) => Math.round(v));
+    return `- ${p.name}: X[${x0}..${x1}] Y[${y0}..${y1}] Z[${z0}..${z1}] mm`;
+  });
+  if (parts.length > maxRows) {
+    rows.push(`... (+${parts.length - maxRows} additional parts summarized; full support/clash checks ran across all ${parts.length} parts)`);
+  }
+  return rows.join('\n');
 }
 
 /**
@@ -351,6 +353,7 @@ export interface ProgressiveContactLike {
   b: string;
   kind: string;
   minDistanceMm?: number;
+  allowedJoint?: boolean;
 }
 
 export interface ProgressiveLintFindingLike {
@@ -370,14 +373,16 @@ export function detectFloatingParts(
   floorTopZmm = 120,
   allowSuspendedOverhead = false,
 ): string[] {
-  if (parts.length <= 1) return [];
+  if (parts.every((part) => typeof part.supported === 'boolean')) {
+    return parts.filter((part) => !part.supported)
+      .map((part) => `Part "${part.name}" is FLOATING without a verified support path.`);
+  }
   const boundsByName = new Map<string, { min: [number, number, number]; max: [number, number, number] }>();
   for (const p of parts) {
     const b = getPartBounds(p);
     if (b) boundsByName.set(p.name, b);
   }
   const names = Array.from(boundsByName.keys());
-  if (names.length <= 1) return [];
 
   const adj = new Map<string, Set<string>>();
   for (const n of names) adj.set(n, new Set());
@@ -447,8 +452,17 @@ export function formatClashReport(
 ): string[] {
   const lines: string[] = [];
   const seen = new Set<string>();
+  const permittedPairs = new Set(
+    contacts
+      .filter((c) => c.allowedJoint)
+      .map((c) => [c.a, c.b].sort().join('\0')),
+  );
   for (const f of lintFindings) {
     if (f.code === 'PART_INTERSECTION' || f.code === 'GRAZING_GAP') {
+      if (f.code === 'PART_INTERSECTION') {
+        const parts = (f.part ?? '').split('<->').map((s) => s.trim());
+        if (parts.length === 2 && permittedPairs.has([parts[0], parts[1]].sort().join('\0'))) continue;
+      }
       const msg = `- ${f.code} (${f.part ?? 'part'}): ${f.message ?? 'interpenetrating geometry'}`;
       if (!seen.has(msg)) {
         seen.add(msg);
@@ -457,7 +471,7 @@ export function formatClashReport(
     }
   }
   for (const c of contacts) {
-    if (c.kind === 'Intersecting') {
+    if (c.kind === 'Intersecting' && !c.allowedJoint) {
       const pair = [c.a, c.b].sort().join(' <-> ');
       const msg = `- INTERSECTING PAIR: ${pair} (separate by adjusting move()/align() by 2..5 mm or trimming cut depth)`;
       if (!seen.has(msg)) {
@@ -528,9 +542,9 @@ export function sanitizeScultaPipeCode(raw: string): string {
       return `text3d("${safe}"`;
     });
 
-  // Flatten Python-style point-list concatenation (`_outer + _inner`), reversals (`_b[::-1]`),
-  // `for p in _list`, `len(_pts)`, and `_pts[i][j]` into Sculta v0.4.6-native literals.
-  return flattenScultaListExpressions(cleanedScript);
+  // Keep parametric source expressions intact here; list flattening runs strictly at
+  // the Sculta compile boundary (`compile-sculta-server.ts`) so stored source remains editable.
+  return cleanedScript;
 }
 
 function cleanCodeFragment(code: string): string {
@@ -678,17 +692,34 @@ export const BoothDesignCheckSchema = z.object({
   nextDevelopmentBrief: z.string().max(1500).default(''),
 });
 
-export interface BoothDesignCheckResult extends z.infer<typeof BoothDesignCheckSchema> {
+export interface BoothDesignCheckResult {
+  /** True ONLY when both Reference Photo + 4-view render were compared by a validated AI response. */
+  scored: boolean;
+  /** Visual likeness score 0..100 when `scored === true`, or `null` when unscored (geometry-only). */
+  score: number | null;
+  /** True ONLY when `scored === true && score >= 84 && missingFeatures.length === 0`. */
+  visualPassed: boolean;
+  /** True ONLY when 0 clashes, 0 floating/unsupported parts, and 0 outstanding workshop warnings. */
+  fabricationReady: boolean;
+  /** Overall pass gate: requires BOTH `visualPassed` AND `fabricationReady`. */
+  passed: boolean;
+  verdict: string;
+  matchedFeatures: string[];
+  missingFeatures: string[];
+  geometryFixes: string[];
+  nextDevelopmentBrief: string;
   round: number;
   partCount: number;
   clashCount: number;
   floatingCount: number;
+  workshopWarningCount: number;
   modelUsed: string | null;
 }
 
 /**
- * Normalizes AI Design Check JSON and enforces deterministic architectural pass gates
- * (a booth with floating parts, > 4 clashes, or score < 84 cannot silently pass!).
+ * Normalizes a validated AI Design Check JSON and strictly separates visual
+ * likeness from fabrication readiness (any clash, floating/unsupported part,
+ * or outstanding workshop warning blocks fabrication approval!).
  */
 export function normalizeDesignCheckResult(
   raw: unknown,
@@ -697,25 +728,77 @@ export function normalizeDesignCheckResult(
     partCount: number;
     clashCount: number;
     floatingCount: number;
+    workshopWarningCount?: number;
     modelUsed: string | null;
   },
 ): BoothDesignCheckResult {
   const parsed = BoothDesignCheckSchema.parse(raw);
   const clampedScore = Math.max(0, Math.min(100, Math.round(parsed.score)));
-  const deterministicPass =
-    clampedScore >= 84 &&
-    meta.floatingCount === 0 &&
-    meta.clashCount <= 4 &&
-    parsed.missingFeatures.length === 0;
+  const workshopWarningCount = meta.workshopWarningCount ?? 0;
+  const visualPassed =
+    parsed.passed && clampedScore >= 84 && parsed.missingFeatures.length === 0;
+  const fabricationReady =
+    meta.partCount > 0 && meta.floatingCount === 0 && meta.clashCount === 0 && workshopWarningCount === 0;
   return {
-    ...parsed,
+    scored: true,
     score: clampedScore,
-    passed: parsed.passed && deterministicPass,
+    visualPassed,
+    fabricationReady,
+    passed: visualPassed && fabricationReady,
+    verdict: parsed.verdict,
+    matchedFeatures: parsed.matchedFeatures,
+    missingFeatures: parsed.missingFeatures,
+    geometryFixes: parsed.geometryFixes,
+    nextDevelopmentBrief: parsed.nextDevelopmentBrief,
     round: meta.round,
     partCount: meta.partCount,
     clashCount: meta.clashCount,
     floatingCount: meta.floatingCount,
+    workshopWarningCount,
     modelUsed: meta.modelUsed,
+  };
+}
+
+/**
+ * Produces an honest unscored geometry-only report when either the reference photo
+ * or the 4-view CAD render is unavailable (NEVER fabricates a visual score or pass!).
+ */
+export function buildUnscoredGeometryCheckResult(meta: {
+  round: number;
+  partCount: number;
+  clashCount: number;
+  floatingCount: number;
+  workshopWarningCount?: number;
+  missingReason: string;
+  missingFeatures?: string[];
+  geometryFixes?: string[];
+}): BoothDesignCheckResult {
+  const workshopWarningCount = meta.workshopWarningCount ?? 0;
+  const fabricationReady =
+    meta.partCount > 0 && meta.floatingCount === 0 && meta.clashCount === 0 && workshopWarningCount === 0;
+  return {
+    scored: false,
+    score: null,
+    visualPassed: false,
+    fabricationReady,
+    passed: false,
+    verdict: `Visual check unscored (${meta.missingReason}). Geometry status: ${
+      fabricationReady
+        ? '0 clashes, 0 unsupported parts'
+        : `${meta.clashCount} clash(es), ${meta.floatingCount} unsupported part(s), ${workshopWarningCount} workshop warning(s)`
+    }.`,
+    matchedFeatures: [],
+    missingFeatures: meta.missingFeatures ?? [],
+    geometryFixes: meta.geometryFixes ?? [],
+    nextDevelopmentBrief: fabricationReady
+      ? ''
+      : 'Resolve all floating/unsupported parts and separate intersecting part pairs by 2..5 mm.',
+    round: meta.round,
+    partCount: meta.partCount,
+    clashCount: meta.clashCount,
+    floatingCount: meta.floatingCount,
+    workshopWarningCount,
+    modelUsed: null,
   };
 }
 

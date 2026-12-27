@@ -7,6 +7,7 @@
 'use client';
 import React, { useEffect, useRef, useState } from 'react';
 import { useViewer } from '@pascal-app/viewer';
+import { useEditor } from '@pascal-app/editor';
 import { hasReturn } from '../furniture/desk-kit';
 import type { CustomModelRecipe } from '../furniture/custom-model-builder';
 import { convertModel, families, modelTypes, suggestModel } from '../furniture/model-import';
@@ -15,6 +16,7 @@ import { performGlobalRedo, performGlobalUndo, useSceneHistoryState } from './sc
 import { selectNodes } from './selection-context';
 import { usePlacementPickStore } from './placement-pick-store';
 import { BoothJsonStudio } from '../sculta/BoothJsonStudio';
+import { BoothDeterministicStudio, type BuilderCapsuleProgress } from '../sculta/BoothDeterministicStudio';
 import { authConfigured, currentUser, openSignIn } from '../auth/auth-session';
 import {
   fetchAvailableBrandNames,
@@ -33,10 +35,14 @@ import {
   type WorkspaceLibraryCategory,
 } from '../furniture/workspace-library';
 import {
+  AlertTriangle,
   Box,
+  CheckCircle2,
   Footprints,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   PenLine,
   Plus,
   Redo2,
@@ -124,20 +130,65 @@ export function ViewerToolbar({
   const { canUndo, canRedo } = useSceneHistoryState();
   const isPro = mode === 'pro';
   const [addOpen, setAddOpen] = useState(false);
-  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'ai-booth'>('workspace');
+  const [builderMinimized, setBuilderMinimized] = useState(false);
+  const [capsuleProgress, setCapsuleProgress] = useState<BuilderCapsuleProgress | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const prevCapsuleBusyRef = useRef(false);
+  const [addTab, setAddTab] = useState<'workspace' | 'upload-glb' | 'ai-booth' | 'booth-deterministic'>('workspace');
   const [wsCategory, setWsCategory] = useState<'all' | WorkspaceLibraryCategory>('all');
   const [wsQuery, setWsQuery] = useState('');
   const [addStatus, setAddStatus] = useState<string | null>(null);
   const boothPickVersion = usePlacementPickStore((s) => s.boothPickVersion);
+  const pendingModelStudioTab = usePlacementPickStore((s) => s.pendingModelStudioTab);
   const prevBoothPickVersion = useRef(boothPickVersion);
+
+  const disarmProTool = () => {
+    if (!isPro) return;
+    const ed = useEditor.getState();
+    ed.setMode('select');
+    ed.setTool(null);
+    ed.setMovingNode(null);
+  };
+
+  useEffect(() => {
+    if (!pendingModelStudioTab) return;
+    usePlacementPickStore.getState().consumePendingModelStudioTab();
+    disarmProTool();
+    setAddTab(pendingModelStudioTab);
+    setBuilderMinimized(false);
+    setAddOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingModelStudioTab]);
 
   useEffect(() => {
     if (boothPickVersion !== prevBoothPickVersion.current) {
       prevBoothPickVersion.current = boothPickVersion;
-      setAddTab('ai-booth');
+      disarmProTool();
+      setAddTab((tab) => (tab === 'booth-deterministic' ? tab : 'ai-booth'));
+      setBuilderMinimized(false);
       setAddOpen(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boothPickVersion]);
+
+  useEffect(() => {
+    const isBusy = Boolean(capsuleProgress?.busy);
+    if (isBusy && !prevCapsuleBusyRef.current) {
+      setBuilderMinimized(true);
+      setElapsedSec(0);
+    }
+    prevCapsuleBusyRef.current = isBusy;
+  }, [capsuleProgress?.busy]);
+
+  useEffect(() => {
+    if (!capsuleProgress?.busy) return;
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [capsuleProgress?.busy]);
+
+  const handleBuilderProgress = (p: BuilderCapsuleProgress) => {
+    setCapsuleProgress(p);
+  };
 
   // Enriched Supabase GLB catalog + "Import 3D" form state
   const [brandNames, setBrandNames] = useState<string[]>(['NARBUTAS', 'M&W', 'Ottimo Furniture', 'Arper', 'B&T Design', 'Teknion ME', 'Raha', 'Custom']);
@@ -307,35 +358,140 @@ export function ViewerToolbar({
         <ToolButton label="Redo (Ctrl+Y)" disabled={!canRedo} onClick={() => performGlobalRedo()}><Redo2 size={17} /></ToolButton>
       </div>
 
-      {!isPro && (
-        <>
-          <div className="sep" />
-          <div style={{ position: 'relative' }}>
-            <button
-              type="button"
-              className={`db-toolbar__text ${addOpen ? 'on' : ''}`}
-              title="Add 3D Workspace Models (Meeting Rooms, Workstations, Cubicles, Pods) or fabricate a custom model with Sculta"
-              onClick={() => {
-                setAddOpen((wasOpen) => {
-                  if (!wasOpen) {
-                    usePlacementPickStore.getState().resetBoothSession();
+      <div className="sep" />
+      <div style={{ position: 'relative' }}>
+        <button
+          type="button"
+          className={`db-toolbar__text ${addOpen ? 'on' : ''}`}
+          title="Add 3D Workspace Models (Meeting Rooms, Workstations, Cubicles, Pods) or fabricate a custom model with Sculta"
+          onClick={() => {
+            if (addOpen && builderMinimized) {
+              setBuilderMinimized(false);
+              return;
+            }
+            setAddOpen((wasOpen) => {
+              if (!wasOpen) {
+                disarmProTool();
+                setBuilderMinimized(false);
+                if (!capsuleProgress?.busy) {
+                  setCapsuleProgress(null);
+                  usePlacementPickStore.getState().resetBoothSession();
+                }
+              }
+              return !wasOpen;
+            });
+          }}
+        >
+          <Plus size={15} />
+          <span>New Model</span>
+        </button>
+        {addOpen && builderMinimized && (
+          <div className="db-model-capsule glass" role="status" aria-live="polite" aria-label="Builder progress capsule">
+            <div className="db-model-capsule__icon">
+              {capsuleProgress?.busy ? (
+                <Loader2 size={14} className="db-capsule-spin" />
+              ) : capsuleProgress?.error ? (
+                <AlertTriangle size={14} style={{ color: '#dc2626' }} />
+              ) : capsuleProgress?.done ? (
+                <CheckCircle2 size={14} style={{ color: '#059669' }} />
+              ) : (
+                <Box size={14} style={{ color: '#475569' }} />
+              )}
+            </div>
+            <div className="db-model-capsule__body">
+              <div className="db-model-capsule__top">
+                <span className="db-model-capsule__label">
+                  {capsuleProgress?.source === 'ai' ? 'AI Booth' : 'CAD Build'}
+                </span>
+                {capsuleProgress?.busy && (
+                  <span className="db-model-capsule__time">
+                    {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
+                  </span>
+                )}
+              </div>
+              <div className="db-model-capsule__msg">
+                {capsuleProgress?.error || capsuleProgress?.message || 'Ready'}
+              </div>
+            </div>
+            <div className="db-model-capsule__actions">
+              <button
+                type="button"
+                className="db-model-popover__close"
+                title="Expand builder"
+                aria-label="Expand builder modal"
+                onClick={() => setBuilderMinimized(false)}
+              >
+                <Maximize2 size={13} />
+              </button>
+              {!capsuleProgress?.busy && (
+                <button
+                  type="button"
+                  className="db-model-popover__close"
+                  title="Dismiss"
+                  aria-label="Dismiss progress capsule"
+                  onClick={() => {
+                    setBuilderMinimized(false);
+                    setAddOpen(false);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            {capsuleProgress?.busy && (
+              <div className="db-model-capsule__bar">
+                <div
+                  className={`db-model-capsule__fill ${capsuleProgress.progressPct == null ? 'is-indeterminate' : ''}`}
+                  style={
+                    capsuleProgress.progressPct != null
+                      ? { width: `${Math.max(4, Math.min(100, capsuleProgress.progressPct))}%` }
+                      : undefined
                   }
-                  return !wasOpen;
-                });
-              }}
-            >
-              <Plus size={15} />
-              <span>New Model</span>
-            </button>
-            {addOpen && (
-              <div className="db-model-popover glass" style={{maxHeight:"min(72dvh, 730px)",overflowY:"auto"}}>
+                />
+              </div>
+            )}
+          </div>
+        )}
+        {addOpen && (
+          <div
+            className="db-model-popover glass"
+            style={{
+              display: builderMinimized ? 'none' : undefined,
+              maxHeight: 'min(72dvh, 730px)',
+              overflowY: 'auto',
+            }}
+          >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <Box size={14} /> 3D Models Library &amp; Custom Builder
                   </span>
-                  <button type="button" className="db-model-popover__close" onClick={() => setAddOpen(false)} aria-label="Close new model picker">
-                    <X size={14} />
-                  </button>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    {(addTab === 'booth-deterministic' || addTab === 'ai-booth') && (
+                      <button
+                        type="button"
+                        className="db-model-popover__close"
+                        onClick={() => setBuilderMinimized(true)}
+                        title="Minimize to progress capsule"
+                        aria-label="Minimize builder modal"
+                      >
+                        <Minimize2 size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="db-model-popover__close"
+                      onClick={() => {
+                        if (capsuleProgress?.busy) {
+                          setBuilderMinimized(true);
+                        } else {
+                          setAddOpen(false);
+                        }
+                      }}
+                      aria-label={capsuleProgress?.busy ? 'Minimize running build' : 'Close new model picker'}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="db-model-popover__tabs">
@@ -359,6 +515,13 @@ export function ViewerToolbar({
                     onClick={() => setAddTab('ai-booth')}
                   >
                     AI Booth
+                  </button>
+                  <button
+                    type="button"
+                    className={`db-model-popover__tab ${addTab === 'booth-deterministic' ? 'is-active' : ''}`}
+                    onClick={() => setAddTab('booth-deterministic')}
+                  >
+                    Booth Deterministic
                   </button>
                 </div>
 
@@ -443,6 +606,7 @@ export function ViewerToolbar({
                           onClick={() => {
                             setAddStatus(null);
                             setAddOpen(false);
+                            disarmProTool();
                             usePlacementPickStore.getState().startPick({ kind: 'library-item', item });
                           }}
                         >
@@ -724,6 +888,7 @@ export function ViewerToolbar({
                             setWsQuery('');
                             if (placeAfterSave || !res.persisted) {
                               setAddOpen(false);
+                              disarmProTool();
                               usePlacementPickStore.getState().startPick({ kind: 'library-item', item: res.item });
                             }
                             setGlbFile(null);
@@ -766,23 +931,42 @@ export function ViewerToolbar({
                       )}
                     </div>
                   </div>
-                ) : (
-                  <BoothJsonStudio
+                ) : addTab === 'booth-deterministic' ? (
+                  <BoothDeterministicStudio
                     onInvalidate={onInvalidate}
+                    onProgressChange={handleBuilderProgress}
                     onRequestPickPoint={(autoBuild) => {
                       setAddOpen(false);
+                      disarmProTool();
                       usePlacementPickStore.getState().startPick({ kind: 'booth-anchor', autoBuildAfterPick: autoBuild });
                     }}
                     onBuilt={(res) => {
-                      if (res.scultaItemIds.length > 0) selectNodes([res.scultaItemIds[0]!]);
+                      if (res.scultaItemIds.length > 0) {
+                        selectNodes([res.scultaItemIds[0]!]);
+                        onFitSelection();
+                      }
+                    }}
+                  />
+                ) : (
+                  <BoothJsonStudio
+                    onInvalidate={onInvalidate}
+                    onProgressChange={handleBuilderProgress}
+                    onRequestPickPoint={(autoBuild) => {
+                      setAddOpen(false);
+                      disarmProTool();
+                      usePlacementPickStore.getState().startPick({ kind: 'booth-anchor', autoBuildAfterPick: autoBuild });
+                    }}
+                    onBuilt={(res) => {
+                      if (res.scultaItemIds.length > 0) {
+                        selectNodes([res.scultaItemIds[0]!]);
+                        onFitSelection();
+                      }
                     }}
                   />
                 )}
               </div>
             )}
           </div>
-        </>
-      )}
 
       {proEnabled && (
         <>

@@ -508,10 +508,14 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     if (!(await isLiveScultaWorkerReachable())) return;
     process.env.SCULTA_WORKER_URL = 'http://127.0.0.1:8788';
 
+    let submittedCode = '';
     const realFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('127.0.0.1:8788')) return realFetch(input, init);
+      if (url.includes('127.0.0.1:8788')) {
+        submittedCode = JSON.parse(String(init?.body)).code;
+        return realFetch(input, init);
+      }
 
       const body = JSON.parse(String(init?.body ?? '{}')) as { contents?: Array<{ parts?: Array<{ text?: string }> }> };
       const text = body.contents?.[0]?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
@@ -583,6 +587,8 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
       body: JSON.stringify({
         stageKind: 'design-check',
         round: 1,
+        referenceImageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7ioAAAAASUVORK5CYII=',
+        currentPreviewPngBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7ioAAAAASUVORK5CYII=',
         plan,
         existingParts: [{ name: 'floor_slab', bboxMinMm: [-3000, -2500, 0], bboxMaxMm: [3000, 2500, 120] }],
         prevClashCount: 0,
@@ -623,6 +629,8 @@ describe('POST /api/models/booth/stage live NDJSON streaming & OOB auto-repair',
     } | undefined;
     expect(compiledEv?.compiled?.manifest?.parts?.length).toBe(4);
     expect(compiledEv?.compiled?.manifest?.parts?.some((p) => p.name.startsWith('ovh_rib'))).toBe(true);
-    expect(compiledEv?.script).not.toContain('_outer + _inner');
+    expect(compiledEv?.script).toContain('_outer + _inner[::-1]');
+    expect(submittedCode).toContain('ovh_rib_1 = extrude2d(');
+    expect(submittedCode).not.toContain('_outer + _inner');
   });
 });

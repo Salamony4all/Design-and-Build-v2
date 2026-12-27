@@ -472,7 +472,8 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     expect(fboSwirlCompiled.curvedWallRadiusMm).toBeGreaterThan(500);
     expect(fboSwirlCompiled.basReliefSpec?.heightmapEngine).toBe('depth-anything-v2-small');
     expect(fboSwirlCompiled.cncHeightmapPngBase64).toBeTruthy();
-    expect(fboSwirlCompiled.stepBase64).toBeTruthy();
+    expect(fboSwirlCompiled.deformedMeshOnly).toBe(true);
+    expect(fboSwirlCompiled.stepBase64).toBeNull();
     attachCompiledScultaItem(fboScene.nodes, 'item_fbo_swirl', 'Pod 1 Curved Swirl Gypsum Feature', fboSwirlCompiled, {
       wallId: fboCurved1Id,
       position: [fboHost1!.midX, 0, fboHost1!.midZ],
@@ -490,6 +491,8 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     });
     expect(fboSCurveCompiled.engine).toBe('sculta-worker');
     expect(fboSCurveCompiled.manifest.clashCount).toBe(0);
+    expect(fboSCurveCompiled.deformedMeshOnly).toBe(true);
+    expect(fboSCurveCompiled.stepBase64).toBeNull();
     expect(fboSCurveCompiled.manifest.parts.filter((p) => /^fluted_slat_\d+$/i.test(p.name)).length).toBe(2);
     attachCompiledScultaItem(fboScene.nodes, 'item_fbo_scurve', 'Pod 2 Curved S-Sweep & Medallion Wall', fboSCurveCompiled, {
       wallId: fboCurved2Id,
@@ -507,6 +510,7 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     });
     expect(fboTulipCompiled.engine).toBe('sculta-worker');
     expect(fboTulipCompiled.manifest.clashCount).toBe(0);
+    expect(fboTulipCompiled.stepBase64).toBeTruthy();
     expect(fboTulipCompiled.manifest.overallMm[2]).toBeGreaterThanOrEqual(2980);
     attachCompiledScultaItem(fboScene.nodes, 'item_fbo_tulip', 'Duty Free Rotunda Walnut Tulip Feature', fboTulipCompiled, {
       position: [26, 0, 18],
@@ -537,6 +541,7 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     });
     expect(omanRef5Compiled.engine).toBe('sculta-worker');
     expect(omanRef5Compiled.manifest.clashCount).toBe(0);
+    expect(omanRef5Compiled.stepBase64).toBeTruthy();
     const omanRef5Meshes = parseGlbMeshesMm(base64ToUint8(omanRef5Compiled.glbBase64));
     const W68 = omanHost2Doors!.context.wallLengthMm;
     for (const op of omanHost2Doors!.context.openingsMm) {
@@ -570,6 +575,8 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     });
     expect(omanSwirlCompiled.engine).toBe('sculta-worker');
     expect(omanSwirlCompiled.manifest.clashCount).toBe(0);
+    expect(omanSwirlCompiled.deformedMeshOnly).toBe(true);
+    expect(omanSwirlCompiled.stepBase64).toBeNull();
     expect(omanSwirlCompiled.basReliefSpec?.heightmapEngine).toBe('depth-anything-v2-small');
     attachCompiledScultaItem(omanScene.nodes, 'item_oman_swirl', 'Main Lobby Carved Gypsum Relief Wall', omanSwirlCompiled, {
       wallId: wall2DoubleId,
@@ -594,7 +601,7 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
     ];
 
     for (const proj of projects) {
-      const outDir = path.join(SCRATCH_E2E_DIR, 'exports', proj.slug);
+      const outDir = path.join(process.env.SCULTA_E2E_OUTPUT_DIR || path.join(SCRATCH_E2E_DIR, 'exports'), proj.slug);
       const cncDir = path.join(outDir, 'CNC');
       mkdirSync(cncDir, { recursive: true });
 
@@ -716,7 +723,8 @@ describe.skipIf(!HAS_REAL_FIXTURES)('Real Production Floor Plans E2E (FBO Airpor
           hmPngCount++;
         }
       }
-      expect(stepCount).toBe(proj.expectedJoinery);
+      // Each project has one unmodified CAD assembly. The remaining walls were bent or displaced.
+      expect(stepCount).toBe(1);
       expect(hmPngCount).toBeGreaterThanOrEqual(1);
 
       console.info(

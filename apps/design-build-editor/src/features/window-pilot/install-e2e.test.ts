@@ -121,7 +121,9 @@ describe('Live window and door installation', () => {
     const winDrafts: any[] = [];
     const doorDrafts: any[] = [];
     let finalizedWallCount = 0;
-    let completionWallCount = 0;
+    let completions: Array<{
+      lengthM: number; verdict: string; centrelineEndProjectM: { x: number; y: number };
+    }> = [];
 
     const importFinishedPromise = new Promise<void>((resolve) => {
       // We will listen for events
@@ -144,7 +146,7 @@ describe('Live window and door installation', () => {
         if (chunk.type === 'stage-walls') {
           drafts = prepareLiveDrafts(chunk.result);
           finalizedWallCount = chunk.finalizedWallCount ?? 0;
-          completionWallCount = (chunk.completionWalls ?? []).length;
+          completions = chunk.completionWalls ?? [];
           Object.assign(liveNodes, drafts.initialShell.nodes);
 
           runnerHandle = runStagedCode06Import({
@@ -210,8 +212,22 @@ describe('Live window and door installation', () => {
     // This harness builds the walls the drawing shows. The app adds the completion walls
     // after the shell (page.tsx); the route reports them beside the drawn walls.
     expect(wallNodes.length).toBe(70);
-    expect(completionWallCount).toBe(18);
-    expect(finalizedWallCount).toBe(88);
+    // CODE_06 has ten L returns (two legs each) and two horizontal walls
+    // meeting the sides of the stairwell at grid C. The central opening stays clear.
+    const targets = new Map<string, number>();
+    for (const c of completions) {
+      expect(c.verdict).toBe('ACCEPT');
+      expect(c.lengthM).toBeGreaterThan(0);
+      expect(c.lengthM).toBeLessThan(0.51);
+      const { x, y } = c.centrelineEndProjectM;
+      const key = x.toFixed(3) + ',' + y.toFixed(3);
+      targets.set(key, (targets.get(key) ?? 0) + 1);
+    }
+    expect([...targets.values()].filter(n => n === 2)).toHaveLength(10);
+    expect(targets.get('16.967,10.666')).toBe(1);
+    expect(targets.get('19.349,10.666')).toBe(1);
+    expect(completions).toHaveLength(22);
+    expect(finalizedWallCount).toBe(wallNodes.length + completions.length);
     expect(winNodes.length).toBe(24);
     expect(doorNodes.length).toBe(25);
 

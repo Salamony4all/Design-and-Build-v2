@@ -13,17 +13,21 @@ import type { FitMode } from './fit-traces';
 import { PhotoWallCrop } from './PhotoWallCrop';
 import { photoWallCad } from './photo-wall-cad';
 import type { PhotoWall } from './photo-wall-fit';
+import { decodeReferenceRgb } from './decode-reference-rgb';
 import { selectNodes } from '../viewer-interaction/selection-context';
 import { useWallDone, type WallDoneRef } from './wall-edit-session';
 import styles from './FeatureWallStudio.module.css';
 
-type Method = 'cad' | 'relief' | 'ai' | 'template';
+type Method = 'cad' | 'deterministic' | 'relief' | 'ai' | 'template';
 type Side = 'front' | 'back';
 type Reference = { dataUrl: string; title: string; file?: File };
 type Cad = ReturnType<typeof photoWallCad>;
 const templates = SCULTA_TEMPLATE_CATALOG.filter((t) => t.placement === 'wall-side');
+const photoMethods = new Set<Method>(['cad', 'deterministic']);
 const hints = {
   cad: 'Trace outlines and slats, then estimate projection with Depth Anything. No AI Studio key needed.',
+  deterministic:
+    'Recover closed outlines from colour, with optional local depth. No AI. Fails if the subject cannot be separated.',
   relief: 'Carve a continuous surface from estimated depth. No AI Studio key needed.',
   ai: 'Describe a design or add a photo. This method uses your AI Studio provider.',
   template: 'Choose a preset to fit this wall. No photo needed.',
@@ -81,7 +85,7 @@ export function FeatureWallStudio({
   }, [initialSide]);
   const host = extractHostWallContext(wallId, nodes, side);
   const draft = useMemo(
-    () => (method === 'cad' && fit ? { photo: fit, params } : undefined),
+    () => (photoMethods.has(method) && fit ? { photo: fit, params } : undefined),
     [method, fit, params],
   );
   const recipe = draft?.photo;
@@ -130,7 +134,7 @@ export function FeatureWallStudio({
       (busy || draft || reference || (method === 'ai' && prompt.trim()) || method === 'template')
       ? async () => {
           if (busy) return;
-          if (method === 'cad' && !draft) {
+          if (photoMethods.has(method) && !draft) {
             if (reference) await preview();
             return;
           }
@@ -149,23 +153,41 @@ export function FeatureWallStudio({
     );
   const { context } = host;
   const preview = () =>
-    run('Tracing outlines and reading depth…', async (signal) => {
-      const res = await fetch('/api/models/sculta/photo-wall', {
+    run(method === 'deterministic' ? 'Recovering closed outlines…' : 'Tracing outlines and reading depth…', async (signal) => {
+      const deterministic = method === 'deterministic';
+      const rgb = deterministic && reference?.dataUrl ? await decodeReferenceRgb(reference.dataUrl) : undefined;
+      const res = await fetch(deterministic ? '/api/models/sculta/deterministic' : '/api/models/sculta/photo-wall', {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          assemblyId: 'preview',
-          hostWall: context,
-          referenceImageDataUrl: reference?.dataUrl,
-          previewOnly: true,
-          fitMode,
-          keepAspect,
-        }),
+        body: JSON.stringify(
+          deterministic
+            ? {
+                mode: 'wall',
+                hostWall: context,
+                referenceImageDataUrl: reference?.dataUrl,
+                rgb,
+                previewOnly: true,
+                keepAspect,
+              }
+            : {
+                assemblyId: 'preview',
+                hostWall: context,
+                referenceImageDataUrl: reference?.dataUrl,
+                previewOnly: true,
+                fitMode,
+                keepAspect,
+              },
+        ),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data.photoWall)
-        throw new Error(data?.error || 'Preview failed. Check the Depth worker or try a smaller crop.');
+        throw new Error(
+          data?.error ||
+            (deterministic
+              ? 'Could not recover a closed outline. Crop closer and leave a little background.'
+              : 'Preview failed. Check the Depth worker or try a smaller crop.'),
+        );
       if (!signal.aborted) {
         setFit({ ...data.photoWall, preservePaint: true });
         setParams({});
@@ -186,7 +208,7 @@ export function FeatureWallStudio({
         referenceImageDataUrl: method === 'template' ? undefined : reference?.dataUrl,
         referenceImageTitle: method === 'template' ? undefined : reference?.title,
         forceDepthRelief: method === 'relief',
-        photoCad: method === 'cad',
+        photoCad: photoMethods.has(method),
         photoWall: recipe,
         params: cad?.params,
       });
@@ -223,7 +245,7 @@ export function FeatureWallStudio({
     );
   });
   const canApply =
-    method === 'cad'
+    photoMethods.has(method)
       ? cad && !cad.empty && (!recipe?.relief || confirmed)
       : method === 'ai'
         ? reference || prompt.trim()
@@ -274,6 +296,7 @@ export function FeatureWallStudio({
               }}
             >
               <option value="cad">Photo-to-Parametric CAD</option>
+              <option value="deterministic">Deterministic outlines</option>
               <option value="relief">3D Carved Relief</option>
               <option value="ai">AI Studio match</option>
               <option value="template">Templates</option>
@@ -344,19 +367,21 @@ export function FeatureWallStudio({
               )}
             </>
           )}
-          {method === 'cad' && reference && (
+          {photoMethods.has(method) && reference && (
             <details key={revision} open={!fit}>
               <summary>{fit ? 'Refit from photo' : 'Photo fit'}</summary>
-              <label>
-                Detection
-                <select value={fitMode} onChange={(e) => setFitMode(e.target.value as FitMode)}>
-                  <option value="auto">Auto fit (Standard)</option>
-                  <option value="fine">Fine organic / botanical</option>
-                  <option value="ultra">Ultra fine organic / botanical</option>
-                  <option value="trace">Trace artwork outlines</option>
-                  <option value="panels">Wall panels and slats</option>
-                </select>
-              </label>
+              {method === 'cad' && (
+                <label>
+                  Detection
+                  <select value={fitMode} onChange={(e) => setFitMode(e.target.value as FitMode)}>
+                    <option value="auto">Auto fit (Standard)</option>
+                    <option value="fine">Fine organic / botanical</option>
+                    <option value="ultra">Ultra fine organic / botanical</option>
+                    <option value="trace">Trace artwork outlines</option>
+                    <option value="panels">Wall panels and slats</option>
+                  </select>
+                </label>
+              )}
               <label>
                 <input
                   type="checkbox"
@@ -365,7 +390,11 @@ export function FeatureWallStudio({
                 />{' '}
                 Keep photo proportions
               </label>
-              <small>Auto fit looks for a frame. Crop manually to exclude labels or furniture.</small>
+              <small>
+                {method === 'deterministic'
+                  ? 'Leave a little background around the decoration so the outline can close.'
+                  : 'Auto fit looks for a frame. Crop manually to exclude labels or furniture.'}
+              </small>
               {fit && (
                 <button type="button" onClick={preview}>
                   Replace edits with new fit
@@ -401,9 +430,9 @@ export function FeatureWallStudio({
             {error || warning}
           </p>
         )}
-        {method === 'cad' && !fit ? (
+        {photoMethods.has(method) && !fit ? (
           <button className={styles.primary} type="button" disabled={!reference || busy} onClick={preview}>
-            {status || 'Preview photo wall'}
+            {status || (method === 'deterministic' ? 'Preview deterministic outlines' : 'Preview photo wall')}
           </button>
         ) : (
           <button className={styles.primary} type="button" disabled={!canApply || busy} onClick={apply}>

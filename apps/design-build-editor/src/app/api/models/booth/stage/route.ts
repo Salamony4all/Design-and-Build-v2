@@ -15,7 +15,15 @@ import {
   resolveBoothAiProvider,
   type InlineImage,
 } from '../../../../../features/sculta/booth-ai-provider';
-import { compileScultaServerRequest } from '../../../../../features/sculta/compile-sculta-server';
+import {
+  compileScultaServerRequest,
+  ScultaScriptRejected,
+  tryExtractDepthReliefHeightmap,
+} from '../../../../../features/sculta/compile-sculta-server';
+import {
+  analyzeBoothSceneFromPhoto,
+  formatBoothSceneEvidenceForPrompt,
+} from '../../../../../features/sculta/deterministic-booth-scene';
 import {
   BoothDesignCheckSchema,
   DESIGN_CHECK_SYSTEM_PROMPT,
@@ -25,6 +33,7 @@ import {
   VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
   ProgressiveBuildPlanSchema,
   buildProgressiveStageList,
+  buildUnscoredGeometryCheckResult,
   detectFloatingParts,
   detectOutOfBoundsParts,
   formatClashReport,
@@ -34,7 +43,6 @@ import {
   sanitizeScultaPipeCode,
   type ProgressiveBuildPlan,
 } from '../../../../../features/sculta/booth-progressive';
-import { flattenScultaListExpressions } from '../../../../../features/sculta/sculta-list-flatten';
 import type { ScultaCompiledAssemblyResult } from '../../../../../features/sculta/sculta-templates';
 
 export const runtime = 'nodejs';
@@ -53,7 +61,8 @@ const SceneAnchorSchema = z
   .optional();
 
 const ExistingPartSummarySchema = z.object({
-  name: z.string().min(1).max(120),
+  name: z.string().min(1).max(256),
+  supported: z.boolean().optional(),
   bboxMinMm: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]).optional(),
   bboxMaxMm: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]).optional(),
   bboxMm: z
@@ -75,24 +84,30 @@ const ContactSummarySchema = z.object({
   b: z.string().min(1).max(120),
   kind: z.string().max(40),
   minDistanceMm: z.number().finite().optional(),
+  allowedJoint: z.boolean().optional(),
 });
 
 const StageRequestSchema = z.object({
   stageKind: z.enum(['plan', 'build-stage', 'design-check', 'develop', 'polish', 'finalize']),
-  round: z.number().int().min(1).max(6).optional(),
-  designCheck: BoothDesignCheckSchema.optional(),
+  /** Lifetime design-check / development history sequence number (unbounded across runs). */
+  round: z.number().int().positive().safe().optional(),
+  /** Per-run bounded iteration attempt index (1..6). */
+  attempt: z.number().int().min(1).max(6).optional(),
+  designCheck: BoothDesignCheckSchema.extend({ score: BoothDesignCheckSchema.shape.score.nullable() }).optional(),
   stageId: z.string().max(48).optional(),
   stageShortLabel: z.string().max(80).optional(),
   stageTitle: z.string().max(160).optional(),
   stageInstruction: z.string().max(3000).optional(),
   plan: ProgressiveBuildPlanSchema.optional(),
   currentScript: z.string().max(65_536).optional(),
+  params: z.record(z.string(), z.number().finite()).optional(),
   currentPreviewPngBase64: z.string().max(2_000_000).optional(),
-  existingParts: z.array(ExistingPartSummarySchema).max(160).optional(),
-  existingLintFindings: z.array(LintFindingSummarySchema).max(60).optional(),
-  existingContacts: z.array(ContactSummarySchema).max(200).optional(),
+  existingParts: z.array(ExistingPartSummarySchema).max(2000).optional(),
+  existingLintFindings: z.array(LintFindingSummarySchema).max(400).optional(),
+  existingContacts: z.array(ContactSummarySchema).max(2000).optional(),
   prevClashCount: z.number().int().min(0).optional(),
-  failedStagesSummary: z.array(z.string().max(240)).max(12).optional(),
+  workshopWarningCount: z.number().int().min(0).optional(),
+  failedStagesSummary: z.array(z.string().max(240)).max(24).optional(),
   referenceImageDataUrl: z
     .string()
     .max(3_800_000)
@@ -137,18 +152,18 @@ function sanitizeAppendedSnippet(rawSnippet: string, plan: ProgressiveBuildPlan,
 }
 
 function mergeScripts(baseScript: string, snippet: string, stageTitle: string, isFirst: boolean): string {
-  const merged =
-    isFirst || !baseScript.trim()
-      ? snippet
-      : `${baseScript.trimEnd()}\n\n# ---- STAGE: ${stageTitle.replace(/[\r\n]+/g, ' ')} ----\n${snippet.trim()}\n`;
-  // Flatten full merged script so Stage 2..N point-list concats can resolve Stage 1 W/D/H constants!
-  return flattenScultaListExpressions(merged);
+  // Preserve editable parametric source cleanly; list-concat flattening runs at the Sculta compile boundary!
+  return isFirst || !baseScript.trim()
+    ? snippet
+    : `${baseScript.trimEnd()}\n\n# ---- STAGE: ${stageTitle.replace(/[\r\n]+/g, ' ')} ----\n${snippet.trim()}\n`;
 }
 
 async function compileStageScript(
   script: string,
   title: string,
   isFinalStage: boolean,
+  signal: AbortSignal,
+  params?: Record<string, number>,
 ): Promise<{
   ok: boolean;
   compiled?: ScultaCompiledAssemblyResult & { workerError?: string };
@@ -157,25 +172,92 @@ async function compileStageScript(
   if (!script.trim() || script.length > 65_000) {
     return { ok: false, error: 'Accumulated Sculta script is empty or exceeds 65,000 characters.' };
   }
-  const compiled = await compileScultaServerRequest({
-    assemblyId: `booth_stage_${Date.now().toString(36)}`,
-    name: title,
-    category: 'booth',
-    script,
-    includeStep: isFinalStage,
-    includeSvg: isFinalStage,
-    includePng: true,
-    pngView: 'quad',
-    pngSize: 512,
-  });
+  try {
+    const compiled = await compileScultaServerRequest(
+      {
+        assemblyId: `booth_stage_${Date.now().toString(36)}`,
+        name: title,
+        category: 'booth',
+        script,
+        params,
+        requireSculta: true,
+        includeStep: isFinalStage,
+        includeSvg: isFinalStage,
+        includePng: true,
+        pngView: 'quad',
+        pngSize: 512,
+      },
+      { requireSculta: true, signal },
+    );
 
-  if (compiled.engine !== 'sculta-worker' || !compiled.ok || !compiled.glbBase64 || compiled.manifest.parts.length === 0) {
-    return {
-      ok: false,
-      error: compiled.workerError || 'Sculta worker failed to evaluate stage script.',
-    };
+    if (
+      compiled.engine !== 'sculta-worker' ||
+      !compiled.ok ||
+      !compiled.glbBase64 ||
+      compiled.manifest.parts.length === 0
+    ) {
+      return {
+        ok: false,
+        error: compiled.workerError || 'Sculta worker failed to evaluate stage script.',
+      };
+    }
+    return { ok: true, compiled };
+  } catch (err) {
+    if (err instanceof ScultaScriptRejected) return { ok: false, error: err.message };
+    throw err;
   }
-  return { ok: true, compiled };
+}
+
+function hasImageBytes(image: InlineImage | null): boolean {
+  if (!image || image.base64.length < 32) return false;
+  const bytes = Buffer.from(image.base64, 'base64');
+  if (bytes.length < 16) return false;
+  if (image.mimeType === 'image/png') {
+    return bytes.length >= 45 && bytes.readUInt32BE(0) === 0x89504e47 &&
+      bytes.toString('ascii', 12, 16) === 'IHDR' && bytes.includes('IEND');
+  }
+  if (image.mimeType === 'image/webp') return bytes.toString('ascii', 8, 12) === 'WEBP';
+  return bytes.readUInt16BE(0) === 0xffd8;
+}
+
+function physicalParts(c: ScultaCompiledAssemblyResult) {
+  return c.manifest.instances?.length
+    ? c.manifest.instances.map(({ instanceId, bboxMinMm, bboxMaxMm, supported }) =>
+        ({ name: instanceId, bboxMinMm, bboxMaxMm, supported }))
+    : c.manifest.parts;
+}
+
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const s of signals) {
+    if (s.aborted) {
+      controller.abort(s.reason);
+      return controller.signal;
+    }
+    s.addEventListener('abort', () => controller.abort(s.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+function unpermittedClashCount(
+  prevClashCount: number | undefined,
+  contacts: ReadonlyArray<z.infer<typeof ContactSummarySchema>>,
+  lintFindings: ReadonlyArray<z.infer<typeof LintFindingSummarySchema>>,
+): number {
+  const permittedPairs = new Set(
+    contacts
+      .filter((c) => c.allowedJoint)
+      .map((c) => [c.a, c.b].sort().join('\0')),
+  );
+  const unpermittedContacts = contacts.filter((c) => c.kind === 'Intersecting' && !c.allowedJoint).length;
+  const unpermittedLint = lintFindings.filter((f) => {
+    if (f.code !== 'PART_INTERSECTION') return false;
+    const parts = (f.part ?? '').split('<->').map((s) => s.trim());
+    if (parts.length === 2 && permittedPairs.has([parts[0], parts[1]].sort().join('\0'))) return false;
+    return true;
+  }).length;
+  return Math.max(prevClashCount ?? 0, unpermittedContacts, unpermittedLint);
 }
 
 export async function POST(req: NextRequest) {
@@ -194,9 +276,13 @@ export async function POST(req: NextRequest) {
 
   const body = parsedReq.data;
   const fromBrowser = readRequestProvider(req);
-  const resolvedProvider = body.stageKind === 'finalize' ? null : resolveBoothAiProvider(fromBrowser);
+  const reference = parseDataImageUrl(body.referenceImageDataUrl);
+  const hasPreviewPng = hasImageBytes({ mimeType: 'image/png', base64: body.currentPreviewPngBase64 ?? '' });
+  const needsProvider = body.stageKind !== 'finalize' &&
+    !(body.stageKind === 'design-check' && (!hasImageBytes(reference) || !hasPreviewPng));
+  const resolvedProvider = needsProvider ? resolveBoothAiProvider(fromBrowser) : null;
 
-  if (body.stageKind !== 'finalize' && !resolvedProvider) {
+  if (needsProvider && !resolvedProvider) {
     return new Response(
       JSON.stringify({
         type: 'error',
@@ -206,6 +292,19 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const routeDeadlineMs = Date.now() + 108_000;
+  const remainingMs = () => routeDeadlineMs - Date.now();
+  const cancelled = new AbortController();
+  const signal = anySignal([req.signal, cancelled.signal, AbortSignal.timeout(108_000)]);
+  const compile = async (script: string, title: string, final: boolean) => {
+    signal.throwIfAborted();
+    if (remainingMs() < 4000) throw new Error('Insufficient time remaining to compile CAD.');
+    const result = await compileStageScript(script, title, final, signal,
+      body.stageKind === 'finalize' ? body.params : undefined);
+    signal.throwIfAborted();
+    return result;
+  };
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -213,7 +312,7 @@ export async function POST(req: NextRequest) {
         try {
           controller.enqueue(encoder.encode(JSON.stringify(payload) + '\n'));
         } catch {
-          // Client aborted stream
+          cancelled.abort();
         }
       };
 
@@ -240,10 +339,60 @@ export async function POST(req: NextRequest) {
             ? `HOST ANCHOR: Anchored flush against an existing wall (${Math.round(anchor.selectedWallLengthMm)} mm long × ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)} mm tall). Keep overallMm.W <= ${Math.round(anchor.selectedWallLengthMm)} and overallMm.H <= ${Math.round(anchor.selectedWallHeightMm ?? anchor.ceilingHeightMm ?? 3000)}.`
             : 'HOST ANCHOR: Freestanding open exhibition site/plaza spot. Use true proportional scale from the photo (up to H=6000 mm if tall hanging signs/gantries appear).';
 
+          // Best-effort deterministic 3D depth + CIELAB evidence grounding (zero latency penalty when worker is offline)
+          let measuredEvidence = '';
+          if (refImg && body.referenceImageDataUrl) {
+            try {
+              const grid = await tryExtractDepthReliefHeightmap(
+                body.referenceImageDataUrl,
+                undefined,
+                true,
+                anySignal([signal, AbortSignal.timeout(6000)]),
+                { detrendPlane: false, rawDepth: true },
+              );
+              if (grid?.photo?.rgbBase64) {
+                const { width: pw, height: ph, rgbBase64 } = grid.photo;
+                const photoRgb = Buffer.from(rgbBase64, 'base64');
+                const depthBytes = Buffer.from(grid.dataBase64, 'base64');
+                if (
+                  Number.isInteger(pw) &&
+                  Number.isInteger(ph) &&
+                  photoRgb.length === 3 * pw * ph &&
+                  depthBytes.length === 2 * grid.width * grid.height
+                ) {
+                  const depth = new Float32Array(pw * ph);
+                  for (let y = 0; y < ph; y++) {
+                    for (let x = 0; x < pw; x++) {
+                      const ix = Math.floor(((x + 0.5) * grid.width) / pw);
+                      const iy = Math.floor(((y + 0.5) * grid.height) / ph);
+                      depth[y * pw + x] = depthBytes.readUInt16LE(2 * (iy * grid.width + ix)) / 65535;
+                    }
+                  }
+                  const spec = analyzeBoothSceneFromPhoto({
+                    width: pw,
+                    height: ph,
+                    rgb: new Uint8Array(photoRgb),
+                    depth,
+                    usedRawDepth: true,
+                    size: {
+                      widthMm: anchor?.selectedWallLengthMm ?? 5600,
+                      depthMm: 4400,
+                      heightMm: anchor?.selectedWallHeightMm ?? anchor?.ceilingHeightMm ?? 3400,
+                    },
+                  });
+                  measuredEvidence = formatBoothSceneEvidenceForPrompt(spec);
+                }
+              }
+            } catch {
+              // Non-fatal: continue AI plan even if depth-worker is offline
+            }
+          }
+
           const userPrompt = [
             refImg
               ? 'REFERENCE PHOTO ATTACHED: Break down EVERY physical element visible in the photo into progressive stages (floor slab, 0..4 walls, overhead/roof/hanging signs, wall detailing, interior/foreground items, lighting & exact visible 3D signage text).'
               : '',
+            measuredEvidence,
             prompt ? `USER BRIEF: ${prompt}` : 'USER BRIEF: Faithfully reconstruct the complete architecture in the photo.',
             anchorNote,
           ]
@@ -259,12 +408,18 @@ export async function POST(req: NextRequest) {
               jsonMode: true,
               thinkingBudget: 512,
               maxOutputTokens: 4096,
-              timeoutMs: 90_000,
+              timeoutMs: 85_000,
+              deadlineMs: routeDeadlineMs,
+              signal,
               onStatus: (m) => emit({ type: 'status', message: m }),
             },
           );
           if (!aiRes.text) {
-            emit({ type: 'error', message: aiRes.error || 'AI could not produce an architectural build plan.' });
+            emit({
+              type: 'error',
+              message: aiRes.error || 'AI could not produce an architectural build plan.',
+              ...(aiRes.quotaStop ? { quotaStop: true } : {}),
+            });
             controller.close();
             return;
           }
@@ -354,7 +509,7 @@ export async function POST(req: NextRequest) {
                 : 'USER REFINEMENT REQUEST: Make this a true 1:1 architectural replica of IMAGE 1 — add any missing solid walls/enclosures/arches, thicken skinny sticks to real architectural thickness (200..360 mm), anchor all floating roofs/details, and resolve every clash.',
               extraDirective ? `CRITICAL MANDATORY CORRECTIONS:\n${extraDirective}` : '',
               initialFloating.length
-                ? `FLOATING / UNSUPPORTED PARTS DETECTED (MUST BE SUPPORTED BY SOLID FLOOR-TO-ROOF WALLS/PIERS!):\n${initialFloating.map((s) => `- ${s}`).join('\n')}`
+                ? `FLOATING / UNSUPPORTED PARTS DETECTED (MUST BE SUPPORTED BY SOLID FLOOR-TO-ROOF WALLS/PIERS!):\n${initialFloating.slice(0, 60).map((s) => `- ${s}`).join('\n')}`
                 : '',
               initialClashLines.length
                 ? `EXACT INTERSECTING / CLASHING PART PAIRS TO SEPARATE (currently ${prevClashCount} clashes):\n${initialClashLines.join('\n')}`
@@ -371,6 +526,9 @@ export async function POST(req: NextRequest) {
               .join('\n\n');
 
           const attemptPolish = async (extraDirective?: string, modelOverride?: string | null) => {
+            if (signal.aborted || remainingMs() < 8000) {
+              return { ok: false as const, error: 'Insufficient remaining time budget for polish pass.', quotaStop: false };
+            }
             const aiRes = await callBoothAi(
               resolvedProvider!,
               VISUAL_REPLICA_POLISH_SYSTEM_PROMPT,
@@ -379,22 +537,28 @@ export async function POST(req: NextRequest) {
               {
                 thinkingBudget: 768,
                 maxOutputTokens: 8192,
-                timeoutMs: 105_000,
+                timeoutMs: 75_000,
+                deadlineMs: routeDeadlineMs,
+                signal,
                 preferredModel: modelOverride,
                 requireScultaCode: true,
                 onStatus: (m) => emit({ type: 'status', message: m }),
               },
             );
             if (!aiRes.text) {
-              return { ok: false as const, error: aiRes.error || '1:1 visual replica polish failed.' };
+              return {
+                ok: false as const,
+                error: aiRes.error || '1:1 visual replica polish failed.',
+                quotaStop: Boolean(aiRes.quotaStop),
+              };
             }
-            let script = sanitizeScultaPipeCode(aiRes.text ?? '').trim();
+            let script = sanitizeScultaPipeCode(aiRes.text).trim();
             if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
             emit({ type: 'status', message: 'Compiling 1:1 polished model in Sculta v0.4.6…' });
-            let compiledRes = await compileStageScript(script, title, true);
+            let compiledRes = await compile(script, title, true);
             let repairs = 0;
 
-            if (!compiledRes.ok) {
+            if (!compiledRes.ok && !signal.aborted && remainingMs() > 12_000) {
               repairs++;
               emit({ type: 'status', message: 'Auto-repairing Sculta syntax on 1:1 replica…' });
               const rep = await callBoothAi(
@@ -405,25 +569,34 @@ export async function POST(req: NextRequest) {
                 {
                   thinkingBudget: 384,
                   maxOutputTokens: 8192,
-                  timeoutMs: 65_000,
+                  timeoutMs: 45_000,
+                  deadlineMs: routeDeadlineMs,
+                  signal,
                   preferredModel: aiRes.modelUsed,
                   requireScultaCode: true,
                   onStatus: (m) => emit({ type: 'status', message: m }),
                 },
               );
+              if (rep.quotaStop) {
+                return { ok: false as const, error: rep.error || 'Quota limit reached.', quotaStop: true };
+              }
               if (rep.text) {
                 script = sanitizeScultaPipeCode(rep.text).trim();
                 if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
-                compiledRes = await compileStageScript(script, title, true);
+                compiledRes = await compile(script, title, true);
               }
             }
 
             if (!compiledRes.ok || !compiledRes.compiled) {
-              return { ok: false as const, error: compiledRes.error || 'Polished 1:1 script could not compile in Sculta.' };
+              return {
+                ok: false as const,
+                error: compiledRes.error || 'Polished 1:1 script could not compile in Sculta.',
+                quotaStop: false,
+              };
             }
 
             const floatingAfter = detectFloatingParts(
-              compiledRes.compiled.manifest.parts,
+              physicalParts(compiledRes.compiled),
               compiledRes.compiled.manifest.contacts ?? [],
               floorH,
               allowSuspended,
@@ -441,7 +614,11 @@ export async function POST(req: NextRequest) {
           // Always start polish with user's configured primary model (do NOT lock to old fallback!)
           let best = await attemptPolish(undefined, null);
           if (!best.ok) {
-            emit({ type: 'error', message: best.error });
+            emit({
+              type: 'error',
+              message: best.error,
+              ...(best.quotaStop ? { quotaStop: true } : {}),
+            });
             controller.close();
             return;
           }
@@ -466,7 +643,7 @@ export async function POST(req: NextRequest) {
                 ? 'Your previous output was identical to the input script! You MUST make real structural improvements.'
                 : '',
               best.floatingAfter.length
-                ? `STILL FLOATING (MUST ADD SOLID WALLS/PIERS FROM Z=${floorH} TO ROOF BOTTOM!):\n${best.floatingAfter.join('\n')}`
+                ? `STILL FLOATING (MUST ADD SOLID WALLS/PIERS FROM Z=${floorH} TO ROOF BOTTOM!):\n${best.floatingAfter.slice(0, 60).join('\n')}`
                 : '',
               remainingClashes.length ? `STILL INTERSECTING (SEPARATE THESE EXACT PAIRS!):\n${remainingClashes.join('\n')}` : '',
             ]
@@ -474,11 +651,16 @@ export async function POST(req: NextRequest) {
               .join('\n\n');
 
             const second = await attemptPolish(directive, null);
+            if (!second.ok && second.quotaStop) {
+              emit({ type: 'error', message: second.error, quotaStop: true });
+              controller.close();
+              return;
+            }
             if (second.ok) {
               const firstScore = best.floatingAfter.length * 10 + best.compiled.manifest.clashCount;
               const secondScore = second.floatingAfter.length * 10 + second.compiled.manifest.clashCount;
               const secondAddedMass =
-                second.compiled.manifest.parts.length >= best.compiled.manifest.parts.length &&
+                physicalParts(second.compiled).length >= physicalParts(best.compiled).length &&
                 second.floatingAfter.length <= best.floatingAfter.length;
               if (secondScore < firstScore || (unchangedScript && secondAddedMass)) {
                 best = second;
@@ -489,18 +671,18 @@ export async function POST(req: NextRequest) {
           // Monotonic safety guard: never wipe out the model with a tiny degenerate script
           if (
             prevPartCount >= 4 &&
-            best.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.5))
+            physicalParts(best.compiled).length < Math.max(2, Math.floor(prevPartCount * 0.5))
           ) {
             emit({
               type: 'error',
-              message: `Polish produced too few parts (${best.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current model.`,
+              message: `Polish produced too few parts (${physicalParts(best.compiled).length} vs ${prevPartCount}); keeping current model.`,
             });
             controller.close();
             return;
           }
 
           console.info(
-            `[Progressive Sculta Polish] ${best.modelUsed ?? 'ai'} "${title}" -> ${best.compiled.manifest.parts.length} parts, ${best.compiled.manifest.clashCount} clashes, ${best.floatingAfter.length} floating (was ${prevPartCount} parts, ${prevClashCount} clashes, ${initialFloating.length} floating), repairs=${best.repairs}`,
+            `[Progressive Sculta Polish] ${best.modelUsed ?? 'ai'} "${title}" -> ${physicalParts(best.compiled).length} parts, ${best.compiled.manifest.clashCount} clashes, ${best.floatingAfter.length} floating (was ${prevPartCount} parts, ${prevClashCount} clashes, ${initialFloating.length} floating), repairs=${best.repairs}`,
           );
 
           emit({
@@ -533,16 +715,49 @@ export async function POST(req: NextRequest) {
             body.existingLintFindings ?? [],
             body.existingContacts ?? [],
           );
-          const clashCount = body.prevClashCount ?? clashLines.length;
+          const clashCount = unpermittedClashCount(
+            body.prevClashCount,
+            body.existingContacts ?? [],
+            body.existingLintFindings ?? [],
+          );
+          const workshopWarningCount = Math.max(body.workshopWarningCount ?? 0,
+            body.existingLintFindings?.filter(f => f.code !== 'PART_INTERSECTION').length ?? 0,
+            body.existingContacts?.filter(c => c.kind === 'NearGap').length ?? 0,
+            body.failedStagesSummary?.length ?? 0);
+          const refImg = hasImageBytes(reference) ? reference : null;
+
+          // Truthfulness gate: visual likeness scoring REQUIRES both Reference Photo AND 4-view render.
+          // If either image is absent, return an honest unscored geometry-only report (NEVER fabricate score 85 or passed:true!).
+          if (!refImg || !hasPreviewPng) {
+            const missingReason = !refImg && !hasPreviewPng
+              ? 'no reference photo or 4-view render provided'
+              : !refImg
+                ? 'no reference photo provided'
+                : '4-view CAD render unavailable';
+            const check = buildUnscoredGeometryCheckResult({
+              round,
+              partCount: existingParts.length,
+              clashCount,
+              floatingCount: floatingIssues.length,
+              workshopWarningCount,
+              missingReason,
+              missingFeatures: body.failedStagesSummary ?? [],
+              geometryFixes: [...floatingIssues.slice(0, 6), ...clashLines.slice(0, 6)],
+            });
+            console.info(
+              `[Progressive Design Check #${round}] unscored geometry-only "${title}" (${missingReason}; floating=${floatingIssues.length}, clashes=${clashCount})`,
+            );
+            emit({ type: 'design-check', check });
+            controller.close();
+            return;
+          }
 
           emit({ type: 'status', message: `Running Design Check #${round} (comparing 4-view CAD vs photo)…` });
 
-          const refImg = parseDataImageUrl(body.referenceImageDataUrl);
-          const checkImgs: InlineImage[] = [];
-          if (refImg) checkImgs.push(refImg);
-          if (body.currentPreviewPngBase64) {
-            checkImgs.push({ mimeType: 'image/png', base64: body.currentPreviewPngBase64 });
-          }
+          const checkImgs: InlineImage[] = [
+            refImg,
+            { mimeType: 'image/png', base64: body.currentPreviewPngBase64!.trim() },
+          ];
 
           const checkUserPrompt = [
             `DESIGN CHECK ROUND #${round} FOR: "${title}"`,
@@ -555,7 +770,7 @@ export async function POST(req: NextRequest) {
               : '',
             `CURRENT COMPILED PARTS (${existingParts.length} parts):\n${formatExistingPartsTable(existingParts)}`,
             floatingIssues.length
-              ? `DETERMINISTIC FLOATING / UNSUPPORTED PARTS (${floatingIssues.length}):\n${floatingIssues.join('\n')}`
+              ? `DETERMINISTIC FLOATING / UNSUPPORTED PARTS (${floatingIssues.length}):\n${floatingIssues.slice(0, 60).join('\n')}`
               : 'GROUNDING CHECK: 0 floating parts.',
             clashLines.length
               ? `DETERMINISTIC CLASH REPORT (${clashCount} overlaps):\n${clashLines.join('\n')}`
@@ -573,47 +788,56 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 512,
               maxOutputTokens: 2048,
-              timeoutMs: 75_000,
+              timeoutMs: 65_000,
+              deadlineMs: routeDeadlineMs,
+              signal,
               jsonMode: true,
               onStatus: (m) => emit({ type: 'status', message: m }),
             },
           );
 
-          const rawObj = extractJsonObject(aiRes.text ?? '');
-          const check = rawObj
-            ? normalizeDesignCheckResult(rawObj, {
-                round,
-                partCount: existingParts.length,
-                clashCount,
-                floatingCount: floatingIssues.length,
-                modelUsed: aiRes.modelUsed,
-              })
-            : normalizeDesignCheckResult(
-                {
-                  score: floatingIssues.length > 0 || (body.failedStagesSummary?.length ?? 0) > 0 ? 58 : clashCount > 4 ? 72 : 85,
-                  passed: floatingIssues.length === 0 && clashCount <= 4 && (body.failedStagesSummary?.length ?? 0) === 0,
-                  verdict:
-                    floatingIssues.length > 0
-                      ? `${floatingIssues.length} floating part(s) and ${clashCount} overlap(s) need structural anchoring.`
-                      : clashCount > 4
-                        ? `${clashCount} part overlaps need clearance cleanup.`
-                        : 'Geometry matches target proportions with clean contacts.',
-                  matchedFeatures: existingParts.slice(0, 4).map((p) => p.name),
-                  missingFeatures: body.failedStagesSummary ?? [],
-                  geometryFixes: [...floatingIssues.slice(0, 4), ...clashLines.slice(0, 4)],
-                  nextDevelopmentBrief: 'Rebuild any missing major features and separate all clashing pairs by 2..5 mm.',
-                },
-                {
-                  round,
-                  partCount: existingParts.length,
-                  clashCount,
-                  floatingCount: floatingIssues.length,
-                  modelUsed: aiRes.modelUsed,
-                },
-              );
+          // NEVER fabricate a score or pass on provider error, billing cap, timeout, or malformed JSON!
+          if (!aiRes.text) {
+            emit({
+              type: 'error',
+              message: aiRes.error || `Design Check #${round} failed: AI provider returned no response.`,
+              ...(aiRes.quotaStop ? { quotaStop: true } : {}),
+            });
+            controller.close();
+            return;
+          }
+
+          const rawObj = extractJsonObject(aiRes.text);
+          if (!rawObj) {
+            emit({
+              type: 'error',
+              message: `Design Check #${round} failed: AI returned malformed JSON (no visual score fabricated).`,
+            });
+            controller.close();
+            return;
+          }
+
+          const validated = BoothDesignCheckSchema.safeParse(rawObj);
+          if (!validated.success) {
+            emit({
+              type: 'error',
+              message: `Design Check #${round} failed: AI JSON did not match Design Check schema.`,
+            });
+            controller.close();
+            return;
+          }
+
+          const check = normalizeDesignCheckResult(validated.data, {
+            round,
+            partCount: existingParts.length,
+            clashCount,
+            floatingCount: floatingIssues.length,
+            workshopWarningCount,
+            modelUsed: aiRes.modelUsed,
+          });
 
           console.info(
-            `[Progressive Design Check #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> score=${check.score}/100 passed=${check.passed} (missing=${check.missingFeatures.length}, fixes=${check.geometryFixes.length}, floating=${floatingIssues.length}, clashes=${clashCount})`,
+            `[Progressive Design Check #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> score=${check.score}/100 visualPassed=${check.visualPassed} fabReady=${check.fabricationReady} passed=${check.passed} (missing=${check.missingFeatures.length}, fixes=${check.geometryFixes.length}, floating=${floatingIssues.length}, clashes=${clashCount})`,
           );
 
           emit({ type: 'design-check', check });
@@ -668,7 +892,7 @@ export async function POST(req: NextRequest) {
               : '',
             dc
               ? [
-                  `DESIGN CHECK #${round} SCORE: ${dc.score}/100 — ${dc.verdict}`,
+                  `DESIGN CHECK #${round} ${dc.score === null ? 'GEOMETRY ONLY' : 'SCORE: ' + dc.score + '/100'} — ${dc.verdict}`,
                   dc.matchedFeatures.length ? `KEEP THESE MATCHED FEATURES:\n- ${dc.matchedFeatures.join('\n- ')}` : '',
                   dc.missingFeatures.length ? `MUST ADD THESE MISSING FEATURES:\n- ${dc.missingFeatures.join('\n- ')}` : '',
                   dc.geometryFixes.length ? `MUST EXECUTE THESE GEOMETRY FIXES:\n- ${dc.geometryFixes.join('\n- ')}` : '',
@@ -677,7 +901,7 @@ export async function POST(req: NextRequest) {
                   .filter(Boolean)
                   .join('\n\n')
               : '',
-            floatingIssues.length ? `FLOATING PARTS TO GROUND IMMEDIATELY:\n${floatingIssues.join('\n')}` : '',
+            floatingIssues.length ? `FLOATING PARTS TO GROUND IMMEDIATELY:\n${floatingIssues.slice(0, 60).join('\n')}` : '',
             clashLines.length ? `CLASHING PAIRS TO SEPARATE BY 2..5 mm:\n${clashLines.join('\n')}` : '',
             body.prompt ? `USER BRIEF / NOTES:\n${body.prompt}` : '',
             `CURRENT PART BOUNDS:\n${formatExistingPartsTable(existingParts)}`,
@@ -694,20 +918,33 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 512,
               maxOutputTokens: 8192,
-              timeoutMs: 105_000,
+              timeoutMs: 75_000,
+              deadlineMs: routeDeadlineMs,
+              signal,
               requireScultaCode: true,
               onStatus: (m) => emit({ type: 'status', message: m }),
             },
           );
 
-          let script = sanitizeScultaPipeCode(aiRes.text ?? '').trim();
+          // Stop immediately on quota cap, timeout, cancellation, or empty output — NEVER waste repair calls!
+          if (!aiRes.text) {
+            emit({
+              type: 'error',
+              message: aiRes.error || `Developing Loop #${round} failed: AI returned no code.`,
+              ...(aiRes.quotaStop ? { quotaStop: true } : {}),
+            });
+            controller.close();
+            return;
+          }
+
+          let script = sanitizeScultaPipeCode(aiRes.text).trim();
           if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
 
           emit({ type: 'status', message: `Compiling Developing Loop #${round} in Sculta…` });
-          let compiledRes = await compileStageScript(script, title, true);
+          let compiledRes = await compile(script, title, true);
           let repairs = 0;
 
-          for (let attempt = 1; attempt <= 2 && !compiledRes.ok; attempt++) {
+          for (let attempt = 1; attempt <= 2 && !compiledRes.ok && !signal.aborted && remainingMs() > 12_000; attempt++) {
             repairs++;
             const errStr = compiledRes.error ?? 'Compile failed';
             const specificHint = /WT=false|invalid solid|self-intersecting/i.test(errStr)
@@ -724,16 +961,23 @@ export async function POST(req: NextRequest) {
               {
                 thinkingBudget: 384,
                 maxOutputTokens: 8192,
-                timeoutMs: 85_000,
+                timeoutMs: 45_000,
+                deadlineMs: routeDeadlineMs,
+                signal,
                 preferredModel: aiRes.modelUsed,
                 requireScultaCode: true,
                 onStatus: (m) => emit({ type: 'status', message: m }),
               },
             );
+            if (rep.quotaStop) {
+              emit({ type: 'error', message: rep.error || 'Quota limit reached.', quotaStop: true });
+              controller.close();
+              return;
+            }
             if (rep.text) {
               script = sanitizeScultaPipeCode(rep.text).trim();
               if (!/^\s*units\s*\(/im.test(script)) script = `units("mm")\n${script}`;
-              compiledRes = await compileStageScript(script, title, true);
+              compiledRes = await compile(script, title, true);
             } else {
               break;
             }
@@ -751,25 +995,25 @@ export async function POST(req: NextRequest) {
           // Monotonic safety guard: never wipe out a populated booth with a degenerate stub
           if (
             prevPartCount >= 4 &&
-            compiledRes.compiled.manifest.parts.length < Math.max(2, Math.floor(prevPartCount * 0.55))
+            physicalParts(compiledRes.compiled).length < Math.max(2, Math.floor(prevPartCount * 0.55))
           ) {
             emit({
               type: 'error',
-              message: `Developing Loop #${round} dropped too many parts (${compiledRes.compiled.manifest.parts.length} vs ${prevPartCount}); keeping current build.`,
+              message: `Developing Loop #${round} dropped too many parts (${physicalParts(compiledRes.compiled).length} vs ${prevPartCount}); keeping current build.`,
             });
             controller.close();
             return;
           }
 
           const floatingAfter = detectFloatingParts(
-            compiledRes.compiled.manifest.parts,
+            physicalParts(compiledRes.compiled),
             compiledRes.compiled.manifest.contacts ?? [],
             floorH,
             allowSuspended,
           );
 
           console.info(
-            `[Progressive Develop #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> ${compiledRes.compiled.manifest.parts.length} parts (was ${prevPartCount}), ${compiledRes.compiled.manifest.clashCount} clashes (was ${prevClashCount}), ${floatingAfter.length} floating, repairs=${repairs}`,
+            `[Progressive Develop #${round}] ${aiRes.modelUsed ?? 'ai'} "${title}" -> ${physicalParts(compiledRes.compiled).length} parts (was ${prevPartCount}), ${compiledRes.compiled.manifest.clashCount} clashes (was ${prevClashCount}), ${floatingAfter.length} floating, repairs=${repairs}`,
           );
 
           emit({
@@ -795,7 +1039,7 @@ export async function POST(req: NextRequest) {
             return;
           }
           emit({ type: 'status', message: 'Generating final watertight STEP AP214 & 3-view SVG blueprint…' });
-          const fin = await compileStageScript(script, title, true);
+          const fin = await compile(script, title, true);
           if (!fin.ok || !fin.compiled) {
             emit({ type: 'error', message: fin.error || 'Final Sculta STEP/SVG export failed.' });
             controller.close();
@@ -866,7 +1110,9 @@ export async function POST(req: NextRequest) {
           {
             thinkingBudget: 640,
             maxOutputTokens: 8192,
-            timeoutMs: 90_000,
+            timeoutMs: 75_000,
+            deadlineMs: routeDeadlineMs,
+            signal,
             // Do NOT lock stages to a previous fallback model; try user's primary model first unless explicitly requested
             preferredModel: body.preferredModel,
             requireScultaCode: true,
@@ -875,7 +1121,11 @@ export async function POST(req: NextRequest) {
         );
 
         if (!aiRes.text) {
-          emit({ type: 'error', message: aiRes.error || `AI failed to generate Sculta code for ${shortLabel}.` });
+          emit({
+            type: 'error',
+            message: aiRes.error || `AI failed to generate Sculta code for ${shortLabel}.`,
+            ...(aiRes.quotaStop ? { quotaStop: true } : {}),
+          });
           controller.close();
           return;
         }
@@ -885,10 +1135,10 @@ export async function POST(req: NextRequest) {
         let repairsUsed = 0;
 
         emit({ type: 'status', message: `Compiling ${shortLabel} in Sculta v0.4.6…` });
-        let compileRes = await compileStageScript(fullScript, plan.title, isFinal);
+        let compileRes = await compile(fullScript, plan.title, isFinal);
 
         // ---- Repair Pass 1 (up to 2 attempts): Syntax / Eval / Organic Watertight Error ----
-        for (let syntaxAttempt = 1; syntaxAttempt <= 2 && !compileRes.ok; syntaxAttempt++) {
+        for (let syntaxAttempt = 1; syntaxAttempt <= 2 && !compileRes.ok && !signal.aborted && remainingMs() > 12_000; syntaxAttempt++) {
           repairsUsed++;
           const errStr = compileRes.error ?? 'Evaluation failed.';
           const isWatertightErr = /WT=false|invalid solid|self-intersecting/i.test(errStr);
@@ -920,16 +1170,23 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 384,
               maxOutputTokens: 3500,
-              timeoutMs: 60_000,
+              timeoutMs: 45_000,
+              deadlineMs: routeDeadlineMs,
+              signal,
               preferredModel: aiRes.modelUsed ?? body.preferredModel,
               requireScultaCode: true,
             },
           );
+          if (rep.quotaStop) {
+            emit({ type: 'error', message: rep.error || 'Quota limit reached.', quotaStop: true });
+            controller.close();
+            return;
+          }
           if (rep.text) {
             snippet = sanitizeAppendedSnippet(rep.text, plan, isFirst);
             fullScript = mergeScripts(baseScript, snippet, stageTitle, isFirst);
             emit({ type: 'status', message: `Recompiling ${shortLabel}…` });
-            compileRes = await compileStageScript(fullScript, plan.title, isFinal);
+            compileRes = await compile(fullScript, plan.title, isFinal);
           } else {
             break;
           }
@@ -947,17 +1204,24 @@ export async function POST(req: NextRequest) {
         let bestCompiled = compileRes.compiled;
         let bestScript = fullScript;
 
+        const boundsFromCompiled = physicalParts;
+
         // ---- Repair Pass 2: Alignment / Out-of-Bounds / Floating / New Clashes Check ----
-        const oobIssues = detectOutOfBoundsParts(bestCompiled.manifest.parts, plan.overallMm, existingNameSet);
+        const bestBounds = boundsFromCompiled(bestCompiled);
+        const oobIssues = detectOutOfBoundsParts(bestBounds, plan.overallMm, existingNameSet);
         const floatingIssues = detectFloatingParts(
-          bestCompiled.manifest.parts,
+          bestBounds,
           bestCompiled.manifest.contacts ?? [],
           plan.floor.heightMm,
           plan.overhead.mode === 'hanging-rings',
         ).filter((msg) => !existingParts.some((ep) => msg.includes(`"${ep.name}"`)));
         const newClashes = Math.max(0, bestCompiled.manifest.clashCount - prevClashCount);
 
-        if (oobIssues.length > 0 || floatingIssues.length > 0 || newClashes > 0) {
+        if (
+          (oobIssues.length > 0 || floatingIssues.length > 0 || newClashes > 0) &&
+          !signal.aborted &&
+          remainingMs() > 14_000
+        ) {
           repairsUsed++;
           emit({
             type: 'status',
@@ -979,7 +1243,7 @@ export async function POST(req: NextRequest) {
             ...(oobIssues.length ? ['OUT-OF-BOUNDS FLOATING PARTS:', ...oobIssues] : []),
             ...(floatingIssues.length ? ['FLOATING / UNSUPPORTED PARTS (ANCHOR TO FLOOR OR WALL!):', ...floatingIssues] : []),
             ...(clashLines.length ? ['CLASH / OVERLAP FINDINGS:', ...clashLines] : []),
-            `CURRENT COMPILED PART BOUNDS:\n${formatExistingPartsTable(bestCompiled.manifest.parts)}`,
+            `CURRENT COMPILED PART BOUNDS:\n${formatExistingPartsTable(bestBounds)}`,
             `STAGE SNIPPET TO FIX (adjust move()/align()/rot()/dimensions so every new part is physically supported, inside envelope, and clash-free; output ONLY the fixed snippet lines for THIS stage):\n${snippet}`,
           ].join('\n\n');
 
@@ -997,26 +1261,39 @@ export async function POST(req: NextRequest) {
             {
               thinkingBudget: 384,
               maxOutputTokens: 3500,
-              timeoutMs: 60_000,
+              timeoutMs: 45_000,
+              deadlineMs: routeDeadlineMs,
+              signal,
               preferredModel: aiRes.modelUsed,
               requireScultaCode: true,
               onStatus: (m) => emit({ type: 'status', message: m }),
             },
           );
 
+          if (fixed.quotaStop) {
+            emit({
+              type: 'error',
+              message: fixed.error || 'Quota limit reached during alignment repair.',
+              quotaStop: true,
+            });
+            controller.close();
+            return;
+          }
+
           if (fixed.text) {
             const fixedSnippet = sanitizeAppendedSnippet(fixed.text, plan, isFirst);
             const fixedFull = mergeScripts(baseScript, fixedSnippet, stageTitle, isFirst);
             emit({ type: 'status', message: `Verifying polished ${shortLabel}…` });
-            const fixedCompile = await compileStageScript(fixedFull, plan.title, isFinal);
+            const fixedCompile = await compile(fixedFull, plan.title, isFinal);
             if (fixedCompile.ok && fixedCompile.compiled) {
+              const fixedBounds = boundsFromCompiled(fixedCompile.compiled);
               const fixedOob = detectOutOfBoundsParts(
-                fixedCompile.compiled.manifest.parts,
+                fixedBounds,
                 plan.overallMm,
                 existingNameSet,
               );
               const fixedFloat = detectFloatingParts(
-                fixedCompile.compiled.manifest.parts,
+                fixedBounds,
                 fixedCompile.compiled.manifest.contacts ?? [],
                 plan.floor.heightMm,
                 plan.overhead.mode === 'hanging-rings',
@@ -1032,11 +1309,11 @@ export async function POST(req: NextRequest) {
         }
 
         const warnings: string[] = [];
-        const finalOob = detectOutOfBoundsParts(bestCompiled.manifest.parts, plan.overallMm, existingNameSet);
+        const finalOob = detectOutOfBoundsParts(boundsFromCompiled(bestCompiled), plan.overallMm, existingNameSet);
         if (finalOob.length > 0) warnings.push(finalOob[0]!);
 
         console.info(
-          `[Progressive Sculta Stage] ${stageId} (${shortLabel}) -> ${bestCompiled.manifest.parts.length} parts, ${bestCompiled.manifest.clashCount} clashes, repairs=${repairsUsed}`,
+          `[Progressive Sculta Stage] ${stageId} (${shortLabel}) -> ${physicalParts(bestCompiled).length} parts, ${bestCompiled.manifest.clashCount} clashes, repairs=${repairsUsed}`,
         );
 
         emit({
@@ -1057,6 +1334,7 @@ export async function POST(req: NextRequest) {
         controller.close();
       }
     },
+    cancel() { cancelled.abort(); },
   });
 
   return new Response(stream, {

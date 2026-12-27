@@ -100,3 +100,20 @@ packages/design-build-geometric-extraction/evidence/code06/vector-lineage/post-i
 # third-party sample drawings downloaded for generalisation tests (not ours to redistribute)
 test drawings and png/fresh/
 test drawings and png/fresh-*/
+
+# ---------------------------------------------------------------------------
+# Local GPU / Vision-CAD pipeline, Python virtualenvs & heavy ML weights
+# (kept locally for GPU development; excluded from GitHub & cloud deploys)
+# ---------------------------------------------------------------------------
+tools/vision-cad-worker/
+tools/depth-worker/.cache/
+.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+*.onnx
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf

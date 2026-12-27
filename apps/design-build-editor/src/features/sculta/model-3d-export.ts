@@ -11,6 +11,11 @@ import { sceneRegistry } from '@pascal-app/core';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import type { ScultaAssemblyMetadata } from 'design-build-export-services';
 import { base64ToUint8 } from './glb-box-builder';
+import {
+  currentGeometryRevision, hasCurrentCadArtifacts, hasExternalMeshLoad, isDeformedMeshOnlySculta, isExactCadEngine,
+} from './geometry-revision';
+import { loadCachedScultaGlb, matchesScultaGlb } from './sculta-glb-cache';
+import { matchingScultaTemplate, type ScultaCompiledAssemblyResult } from './sculta-templates';
 import { isPilotCommercialExcluded } from '../window-pilot/install-pilot-windows';
 
 export type Item3DExportFormat = 'glb' | 'step' | 'obj' | 'stl' | 'svg' | 'sculta';
@@ -37,39 +42,75 @@ export function triggerFileDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function resolveItemGlbBytes(node: Record<string, unknown>): Promise<Uint8Array> {
-  const asset = (node.asset ?? {}) as { src?: string };
-  if (typeof asset.src === 'string' && asset.src.trim()) {
-    try {
-      const res = await fetch(asset.src);
-      if (res.ok) {
-        return new Uint8Array(await res.arrayBuffer());
-      }
-    } catch {
-      // fall through to Sculta recompile
-    }
+async function rebuildForExport(
+  node: Record<string, unknown>,
+  sculta: ScultaAssemblyMetadata,
+  format: 'step' | 'svg' | 'glb',
+) {
+  if (isDeformedMeshOnlySculta(sculta)) {
+    throw new Error('The finished curved, relief, sculpted, or photo-skinned mesh is unavailable. Reload or rebuild before exporting.');
   }
-  const meta = (node.metadata ?? {}) as { scultaAssembly?: ScultaAssemblyMetadata };
-  const script = meta.scultaAssembly?.sourceScript;
-  if (!script) {
-    throw new Error('This item does not have a downloadable 3D mesh source.');
-  }
-  const res = await fetch('/api/models/sculta', {
+  const templateMesh = format === 'glb' && sculta.manifest?.sourceEngine === 'parametric-ts' && matchingScultaTemplate(sculta);
+  const response = await fetch('/api/models/sculta', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       assemblyId: String(node.id || 'export'),
       name: String(node.name || 'Model'),
-      script,
+      ...(templateMesh ? { templateId: sculta.templateId } : { script: sculta.sourceScript }),
+      params: sculta.params,
+      hostWall: sculta.hostWallContext ?? null,
+      requireSculta: !templateMesh,
+      includeStep: format === 'step',
+      includeSvg: format === 'svg',
       includePng: false,
-      includeStep: false,
     }),
   });
-  const data = (await res.json().catch(() => null)) as { ok?: boolean; glbBase64?: string; error?: string } | null;
-  if (!res.ok || !data?.ok || !data.glbBase64) {
-    throw new Error(data?.error || 'Could not compile 3D GLB for export.');
+  const data = (await response.json().catch(() => null)) as (ScultaCompiledAssemblyResult & { error?: string }) | null;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || 'Sculta CAD worker is unavailable. No substitute was downloaded.');
   }
-  return base64ToUint8(data.glbBase64);
+  if (templateMesh && data.engine === 'parametric-ts' && data.templateId === sculta.templateId &&
+      data.script === sculta.sourceScript) return data;
+  if (!isExactCadEngine(data.engine) || isDeformedMeshOnlySculta(data)) {
+    throw new Error('Sculta could not recover the exact CAD model. No substitute was downloaded.');
+  }
+  const revision = currentGeometryRevision({ ...sculta, manifest: undefined, engineVersion: data.engine });
+  if (revision !== data.geometryRevision || (format !== 'glb' && revision !== data.artifactRevision)) {
+    throw new Error('The CAD export does not match the selected model revision. Recompile the model and try again.');
+  }
+  return data;
+}
+
+export async function resolveItemGlbBytesForExport(node: Record<string, unknown>): Promise<Uint8Array> {
+  const asset = (node.asset ?? {}) as { src?: string };
+  const sculta = (node.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined)?.scultaAssembly;
+  const current = !sculta?.geometryRevision || sculta.geometryRevision === currentGeometryRevision(sculta);
+  const substitute = sculta?.manifest?.sourceEngine === 'parametric-ts' && !matchingScultaTemplate(sculta);
+  if (current && !substitute && typeof asset.src === 'string' && asset.src.trim()) {
+    try {
+      const res = await fetch(asset.src);
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (matchesScultaGlb(bytes, sculta?.meshOverrideHash)) return bytes;
+      }
+    } catch {
+      // An expired blob may be restored from cache or rebuilt from the same CAD model.
+    }
+  }
+  if (current && !substitute && sculta && (sculta.meshOverrideHash || hasExternalMeshLoad(sculta.sourceScript))) {
+    const { recoverScultaMeshGlb } = await import('./compile-sculta-client');
+    const bytes = await recoverScultaMeshGlb(String(node.id || 'export'), sculta);
+    if (bytes) return bytes;
+  } else if (current && !substitute && sculta?.geometryRevision) {
+    const cached = await loadCachedScultaGlb(sculta.geometryRevision);
+    if (cached && matchesScultaGlb(cached)) return cached;
+  }
+  if (!sculta?.sourceScript) throw new Error('This item does not have a downloadable 3D mesh source.');
+  const data = await rebuildForExport(node, sculta, 'glb');
+  const bytes = base64ToUint8(data.glbBase64 ?? '');
+  if (!matchesScultaGlb(bytes)) throw new Error('Sculta did not return a valid GLB model.');
+  return bytes;
 }
 
 async function parseGlbToThreeGroup(glbBytes: Uint8Array): Promise<THREE.Object3D> {
@@ -99,6 +140,10 @@ export async function exportSelectedItem3D(
   }).nodes ?? {};
   const node = nodes[nodeId];
   if (!node) throw new Error('Selected 3D item is no longer in the scene.');
+  function assertSelectionCurrent() {
+    const state = getPascalStores().useScene.getState() as unknown as { nodes?: Record<string, unknown> };
+    if (state.nodes?.[nodeId] !== node) throw new Error('The selected model changed during export. Try again.');
+  }
 
   const baseName = slugify(String(node.name || 'Model'));
   const meta = (node.metadata ?? {}) as { scultaAssembly?: ScultaAssemblyMetadata };
@@ -113,52 +158,33 @@ export async function exportSelectedItem3D(
   }
 
   if (format === 'step' || format === 'svg') {
-    if (format === 'step' && sculta?.stepBase64) {
-      const bytes = base64ToUint8(sculta.stepBase64);
-      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/step' });
-      const filename = `${baseName}.step`;
-      triggerFileDownload(blob, filename);
-      return { filename, bytes: blob.size };
-    }
-    if (format === 'svg' && sculta?.blueprintSvg) {
-      const blob = new Blob([sculta.blueprintSvg], { type: 'image/svg+xml;charset=utf-8' });
-      const filename = `${baseName}_Blueprint.svg`;
-      triggerFileDownload(blob, filename);
-      return { filename, bytes: blob.size };
-    }
     if (!sculta?.sourceScript) {
       throw new Error(`${format.toUpperCase()} export is available for Sculta parametric models and AI booths.`);
     }
-    const res = await fetch('/api/models/sculta', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        assemblyId: `export_${nodeId}`,
-        name: String(node.name || 'Model'),
-        script: sculta.sourceScript,
-        includeStep: format === 'step',
-        includeSvg: format === 'svg',
-        includePng: false,
-      }),
-    });
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      stepBase64?: string;
-      svg?: string;
-      error?: string;
-    } | null;
+    if (isDeformedMeshOnlySculta(sculta)) {
+      throw new Error(
+        `${format.toUpperCase()} export is unavailable for curved, bas-relief, sculpted, or photo-skinned mesh-only assemblies (exporting source CAD would fail or produce an undeformed substitute). Export .GLB, .OBJ, or .STL for the exact finished surface.`,
+      );
+    }
+    const cached = hasCurrentCadArtifacts(sculta) &&
+      (format === 'step' ? sculta.stepBase64 : sculta.blueprintSvg);
+    const data = cached
+      ? { stepBase64: sculta.stepBase64, svg: sculta.blueprintSvg, error: undefined }
+      : await rebuildForExport(node, sculta, format);
+    assertSelectionCurrent();
     if (format === 'step') {
-      if (!res.ok || !data?.ok || !data.stepBase64) {
-        throw new Error(data?.error || 'Could not generate STEP AP214 CAD file.');
+      if (!data.stepBase64) {
+        throw new Error(data.error || 'Could not generate STEP AP214 CAD file.');
       }
       const bytes = base64ToUint8(data.stepBase64);
-      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/step' });
+      // A decoded Buffer may be a slice of a larger shared backing store.
+      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/step' });
       const filename = `${baseName}.step`;
       triggerFileDownload(blob, filename);
       return { filename, bytes: blob.size };
     }
-    if (!res.ok || !data?.ok || !data.svg) {
-      throw new Error(data?.error || 'Could not generate 3-view SVG blueprint.');
+    if (!data.svg) {
+      throw new Error(data.error || 'Could not generate 3-view SVG blueprint.');
     }
     const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
     const filename = `${baseName}_Blueprint.svg`;
@@ -166,10 +192,11 @@ export async function exportSelectedItem3D(
     return { filename, bytes: blob.size };
   }
 
-  const glbBytes = await resolveItemGlbBytes(node);
+  const glbBytes = await resolveItemGlbBytesForExport(node);
+  assertSelectionCurrent();
 
   if (format === 'glb') {
-    const blob = new Blob([glbBytes.buffer as ArrayBuffer], { type: 'model/gltf-binary' });
+    const blob = new Blob([new Uint8Array(glbBytes)], { type: 'model/gltf-binary' });
     const filename = `${baseName}.glb`;
     triggerFileDownload(blob, filename);
     return { filename, bytes: blob.size };
@@ -180,6 +207,7 @@ export async function exportSelectedItem3D(
 
   if (format === 'obj') {
     const { OBJExporter } = await import('three/examples/jsm/exporters/OBJExporter.js');
+    assertSelectionCurrent();
     const objText = new OBJExporter().parse(threeObj);
     const blob = new Blob([objText], { type: 'text/plain;charset=utf-8' });
     const filename = `${baseName}.obj`;
@@ -188,6 +216,7 @@ export async function exportSelectedItem3D(
   }
 
   const { STLExporter } = await import('three/examples/jsm/exporters/STLExporter.js');
+  assertSelectionCurrent();
   const stlBuf = new STLExporter().parse(threeObj, { binary: true }) as DataView;
   const blob = new Blob([stlBuf.buffer as ArrayBuffer], { type: 'model/stl' });
   const filename = `${baseName}.stl`;

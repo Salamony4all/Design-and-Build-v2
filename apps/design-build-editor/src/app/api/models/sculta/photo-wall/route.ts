@@ -178,6 +178,7 @@ export async function POST(req: Request) {
         assemblyId,
         hostWall,
         script: cad.script,
+        params: cad.params,
         name: 'Photo wall',
         category: 'wall-addon',
         basRelief: cad.relief,

@@ -290,7 +290,7 @@
   top: 68px;
   left: 50%;
   transform: translate(-50%, -10px);
-  z-index: 24;
+  z-index: 30;
   opacity: 0;
   transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease;
 }
@@ -677,7 +677,28 @@
 .pro-overlay__top-controls { top: 124px; }
 .pro-overlay:not(.has-panel) .pro-overlay__top-controls { left: 16px; top: 116px; }
 
+.pro-overlay__compact-properties .db-props.is-pro-embedded {
+  position: static;
+  top: auto;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 332px;
+  max-width: calc(100vw - 360px);
+  max-height: calc(100vh - 168px);
+  overflow-y: auto;
+}
+.pro-overlay__compact-properties .db-props.is-pro-embedded.is-studio-open {
+  width: min(410px, calc(100vw - 360px));
+}
+
 @media (max-width: 720px) {
+  .pro-overlay__compact-properties .db-props.is-pro-embedded,
+  .pro-overlay__compact-properties .db-props.is-pro-embedded.is-studio-open {
+    width: 100%;
+    max-width: 100%;
+    max-height: 100%;
+  }
   .pro-overlay__left {
     top: 112px;
     left: 8px;

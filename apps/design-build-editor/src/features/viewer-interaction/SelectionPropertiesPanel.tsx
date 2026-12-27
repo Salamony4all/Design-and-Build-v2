@@ -34,6 +34,7 @@ import { useWallDone, wallEditRequests, type WallDoneRef } from '../sculta/wall-
 import { SavedPhotoWallEditor } from '../sculta/SavedPhotoWallEditor';
 import { BoothEditStudio } from '../sculta/BoothEditStudio';
 import { BoothProcessInspector } from '../sculta/BoothProcessInspector';
+import { hasExternalMeshLoad, isDeformedMeshOnlySculta } from '../sculta/geometry-revision';
 import { exportSelectedItem3D, type Item3DExportFormat } from '../sculta/model-3d-export';
 import { FeatureWallStudio } from '../sculta/FeatureWallStudio';
 import { StructureAddonStudio } from '../sculta/StructureAddonStudio';
@@ -1107,6 +1108,7 @@ function ScultaItemStudioSection({
     const m = sculta.manifest;
     const totalPieces = m.parts.reduce((acc, p) => acc + p.qty, 0);
     const [wMm, dMm, hMm] = m.overallMm;
+    const isHybridMeshOnly = hasExternalMeshLoad(sculta.sourceScript);
     return (
       <section className="db-wall-studio" aria-label="Parametric Fabrication Studio">
         <div className="db-wall-studio__head">
@@ -1122,7 +1124,13 @@ function ScultaItemStudioSection({
             }}
           >
             {m.verified ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-            {m.verified ? 'Clash-Free' : `${m.clashCount} Clash`}
+            {m.verified
+              ? 'Verified'
+              : m.clashCount > 0
+                ? `${m.clashCount} Clash`
+                : m.unsupportedParts?.length
+                  ? `${m.unsupportedParts.length} Unsupported`
+                  : 'Review Required'}
           </span>
         </div>
 
@@ -1152,9 +1160,13 @@ function ScultaItemStudioSection({
                 className="db-wall-chip on"
                 disabled={busy}
                 onClick={() => { discard(); setBoothCanvasItem(itemId); }}
-                title="Open interactive 2D Plan & Front canvas to stretch booth, move/resize parts, or drag straight/curved points"
+                title={
+                  isHybridMeshOnly && !sculta.sourceAssets
+                    ? 'Original meshes unavailable. Inspect parts or export GLB, OBJ or STL.'
+                    : 'Move, resize, rotate or delete individual parts and adjust CAD outlines'
+                }
               >
-                <Maximize2 size={11} /> Edit Geometry (Points / Stretch)
+                <Maximize2 size={11} /> {isHybridMeshOnly ? (sculta.sourceAssets ? 'Edit Parts / Export' : 'Inspect Parts / Export') : 'Edit Geometry (Points / Stretch)'}
               </button>
               <button type="button" className="db-wall-chip" disabled={busy} onClick={() => { discard(); setAddStructure(true); }}>
                 <Layers size={11} /> Attach Canopy / Shell
@@ -1164,20 +1176,27 @@ function ScultaItemStudioSection({
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
           <span style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginRight: 2 }}>Export 3D:</span>
-          {(['glb', 'step', 'obj', 'stl', 'svg'] as const).map((fmt) => (
-            <button
-              key={fmt}
-              type="button"
-              className="db-wall-chip"
-              disabled={busy || exportBusy !== null}
-              onClick={() => void handleExport3D(fmt)}
-              style={{ fontSize: 10, padding: '2px 6px' }}
-              title={`Download this 3D model as .${fmt.toUpperCase()}`}
-            >
-              {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
-              .{fmt.toUpperCase()}
-            </button>
-          ))}
+          {(['glb', 'step', 'obj', 'stl', 'svg'] as const).map((fmt) => {
+            const cadBlocked = (fmt === 'step' || fmt === 'svg') && isDeformedMeshOnlySculta(sculta);
+            return (
+              <button
+                key={fmt}
+                type="button"
+                className="db-wall-chip"
+                disabled={busy || exportBusy !== null || cadBlocked}
+                onClick={() => void handleExport3D(fmt)}
+                style={{ fontSize: 10, padding: '2px 6px', ...(cadBlocked ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+                title={
+                  cadBlocked
+                    ? 'Unavailable for curved, bas-relief, sculpted, or photo-skinned mesh-only assemblies — export .GLB, .OBJ, or .STL for the exact surface'
+                    : `Download this 3D model as .${fmt.toUpperCase()}`
+                }
+              >
+                {exportBusy === fmt ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+                .{fmt.toUpperCase()}
+              </button>
+            );
+          })}
         </div>
         {sculta.aiNote && (
           <div
@@ -1199,9 +1218,13 @@ function ScultaItemStudioSection({
             <button
               type="button"
               className={`db-wall-chip ${sculta.referenceSkinEnabled === true ? 'on' : ''}`}
-              disabled={busy}
-              style={{ flex: 1, justifyContent: 'center' }}
-              title="Optional: project the uploaded image directly onto the 3D surface (best for clean murals/marble slabs without foreground furniture)"
+              disabled={busy || isHybridMeshOnly}
+              style={{ flex: 1, justifyContent: 'center', ...(isHybridMeshOnly ? { opacity: 0.5, cursor: 'not-allowed' } : {}) }}
+              title={
+                isHybridMeshOnly
+                  ? 'Use Edit Parts to change Hybrid geometry'
+                  : 'Optional: project the uploaded image directly onto the 3D surface (best for clean murals/marble slabs without foreground furniture)'
+              }
               onClick={() => commit('skin')}
             >
               <Sparkles size={11} /> {sculta.referenceSkinEnabled === true ? 'Photo Skin: On (Mural)' : 'Photo Skin: Off (3D CAD)'}
@@ -1245,7 +1268,7 @@ function ScultaItemStudioSection({
                         max={spec.max}
                         step={spec.step}
                         value={val}
-                        disabled={busy}
+                        disabled={busy || isHybridMeshOnly}
                         onChange={(e) => editDimension(spec.name, Number(e.target.value))}
                       />
                       <input
@@ -1254,7 +1277,7 @@ function ScultaItemStudioSection({
                         max={spec.max}
                         step={spec.step}
                         value={val}
-                        disabled={busy}
+                        disabled={busy || isHybridMeshOnly}
                         style={{ width: 56, fontSize: 11, padding: '2px 4px' }}
                         onChange={(e) => {
                           const nv = Number(e.target.value);
@@ -1268,7 +1291,8 @@ function ScultaItemStudioSection({
                 <button
                   type="button"
                   className="db-wall-btn"
-                  disabled={busy}
+                  disabled={busy || isHybridMeshOnly}
+                  title={isHybridMeshOnly ? 'Use Edit Parts to change Hybrid geometry' : undefined}
                   onClick={() => commit('params')}
                   style={{ marginTop: 4 }}
                 >
@@ -1328,8 +1352,17 @@ function ScultaItemStudioSection({
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="AI refine or match reference photo..."
-            disabled={busy}
+            placeholder={
+              isHybridMeshOnly
+                ? 'Hybrid 1:1 binary mesh is read-only for AI script refine…'
+                : 'AI refine or match reference photo...'
+            }
+            disabled={busy || isHybridMeshOnly}
+            title={
+              isHybridMeshOnly
+                ? 'Hybrid 1:1 sculpted binary meshes cannot be AI-refined from script in place. Rebuild with Staged Clay CAD or AI Booth for script refinement.'
+                : undefined
+            }
             style={{
               flex: 1,
               fontSize: 11,
@@ -1338,12 +1371,18 @@ function ScultaItemStudioSection({
               border: '1px solid rgba(148,163,184,0.35)',
               background: 'rgba(255,255,255,0.85)',
               color: '#0f172a',
+              ...(isHybridMeshOnly ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
             }}
           />}
           <button
             type="button"
             className="db-wall-btn"
-            disabled={busy || (!refImage && (!!sculta.photoWall || !prompt.trim()))}
+            disabled={busy || isHybridMeshOnly || (!refImage && (!!sculta.photoWall || !prompt.trim()))}
+            title={
+              isHybridMeshOnly
+                ? 'Hybrid 1:1 sculpted binary meshes cannot be AI-refined from script in place. Rebuild with Staged Clay CAD or AI Booth for script refinement.'
+                : undefined
+            }
             onClick={() => commit('reference')}
           >
             {busy ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />} {sculta.photoWall ? 'Rebuild from photo' : 'Refine'}
@@ -1940,9 +1979,11 @@ function DoorStudioSection({
 export function SelectionPropertiesPanel({
   onZoomTo,
   onInvalidate,
+  embedded = false,
 }: {
   onZoomTo?: () => void;
   onInvalidate?: () => void;
+  embedded?: boolean;
 }) {
   const { selected } = useSelectionInfo();
   const done: WallDoneRef = useRef(null);
@@ -1996,7 +2037,7 @@ export function SelectionPropertiesPanel({
     const names = new Set(selected.map((s) => (s.nodeType === 'item' ? String(s.editableProperties.name ?? '') : '')));
     const product = names.size === 1 ? [...names][0] : '';
     return (
-      <aside className="db-props glass" aria-label="Selection">
+      <aside className={`db-props glass${embedded ? ' is-pro-embedded' : ''}${embedded && studioExpanded ? ' is-studio-open' : ''}`} aria-label="Selection">
         <div className="db-props__head">
           <div>
             <h3>{product || `${selected.length} elements`}</h3>
@@ -2040,7 +2081,7 @@ export function SelectionPropertiesPanel({
   const status = w.reviewStatus === 'approved' ? 'Checked' : w.reviewStatus === 'review' ? 'Needs review' : w.reviewStatus === 'invalid' ? 'Problem' : null;
 
   return (
-    <aside className="db-props glass" aria-label="Selection">
+    <aside className={`db-props glass${embedded ? ' is-pro-embedded' : ''}${embedded && (studioExpanded || swapExpanded) ? ' is-studio-open' : ''}`} aria-label="Selection">
       <div className="db-props__head">
         <div>
           <h3>{label(w.nodeType)}</h3>

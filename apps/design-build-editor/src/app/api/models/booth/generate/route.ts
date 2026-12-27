@@ -15,7 +15,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getApiKey, getProvider, loadRegistry } from 'design-build-provider-registry';
 import { readRequestProvider, type RequestProvider } from '../../../../../features/providers/request-provider';
-import { compileScultaServerRequest } from '../../../../../features/sculta/compile-sculta-server';
+import { compileScultaServerRequest, ScultaScriptRejected } from '../../../../../features/sculta/compile-sculta-server';
 import {
   FREE_SCULTA_REPAIR_PROMPT,
   FREE_SCULTA_SYSTEM_PROMPT,
@@ -343,7 +343,11 @@ async function compileLiveScultaScript(
     includePng: true,
     pngView: 'quad',
     pngSize: 512,
+  }).catch((err: unknown) => {
+    if (err instanceof ScultaScriptRejected) return err;
+    throw err;
   });
+  if (compiled instanceof ScultaScriptRejected) return { ok: false, error: compiled.message };
 
   if (compiled.engine !== 'sculta-worker' || !compiled.ok || !compiled.glbBase64 || compiled.manifest.parts.length === 0) {
     return {

@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  boothPartTransform,
   editBoothPartInScript,
   extractEditableBoothCurves,
   findPartAssignmentSpan,
+  previewBoothTransform,
+  resolveBoothEditParts,
   stretchBoothEnvelopeInScript,
+  tryEditBoothPartInScript,
+  tryStretchBoothEnvelopeInScript,
   updateBoothCurvePoint,
 } from './booth-geometry-edit';
 
@@ -25,6 +30,118 @@ arch_led = tube(_arch_curve, 18) | color(1.0, 0.92, 0.76) | mat(roughness=0.1)
 `.trim();
 
 describe('booth-geometry-edit', () => {
+  it('sizes and turns one half of a shared sculpted mesh while leaving the sibling and source unchanged', () => {
+    const script = [
+      '_source = load("shell.glb") | remesh(voxel_size=16)',
+      'roof = _source | bisect(normal=(0,0,-1), offset=-100)',
+      'base = _source | bisect(normal=(0,0,1), offset=100)',
+    ].join('\n');
+    const roof = {
+      instanceId: 'roof', scriptTarget: 'roof', partTag: 'P1', materialCode: 'plaster',
+      bboxMinMm: [-140, 100, 100] as [number, number, number],
+      bboxMaxMm: [260, 300, 250] as [number, number, number],
+    };
+    const transform = boothPartTransform(roof, [800, 100, 300], [10, -20, 35], 90);
+    const edited = tryEditBoothPartInScript(script, roof.scriptTarget, transform);
+    expect(edited.ok).toBe(true);
+    expect(edited.script).toEqual(script.replace(
+      'offset=-100)',
+      'offset=-100) | move(-60, -200, -100) | scale(2, 0.5, 2) | rot(0, 0, 90) | move(60, 200, 100) | move(10, -20, 35)',
+    ));
+    const preview = previewBoothTransform(roof, transform);
+    expect(preview.bboxMinMm.map(Math.round)).toEqual([20, -220, 135]);
+    expect(preview.bboxMaxMm.map(Math.round)).toEqual([120, 580, 435]);
+    expect(tryEditBoothPartInScript(script, 'roof', { scale: [0, 1, 1] }).ok).toBe(false);
+    expect(tryEditBoothPartInScript(script, 'roof', { rotateDeg: NaN }).ok).toBe(false);
+    expect(tryEditBoothPartInScript(script, 'base', { deletePart: true }).script).toBe(script.slice(0, script.indexOf('base =')));
+  });
+
+  it('freezes cut operands without changing neighbours, quoted labels or comments', () => {
+    const profile = 'extrude2d([(0,0),(500,0),(500,100),(0,100)],0,800)';
+    const source = [
+      `wall = ${profile}`,
+      'counter = box(700,400,500) | cut(wall) | group("wall") # wall',
+      'shelf = box(600,200,50) | cut( wall )',
+    ].join('\n');
+    const moved = tryEditBoothPartInScript(source, 'wall', { moveMm: [100, 0, 0] });
+    expect(moved.ok).toBe(true);
+    expect(moved.script).toEqual([
+      `wall = ${profile} | move(100, 0, 0)`,
+      `_saved_cut_0 = ${profile}`,
+      'counter = box(700,400,500) | cut(_saved_cut_0) | group("wall") # wall',
+      'shelf = box(600,200,50) | cut( _saved_cut_0 )',
+    ].join('\n'));
+    expect(extractEditableBoothCurves(moved.script)).toHaveLength(1);
+    const deleted = tryEditBoothPartInScript(source, 'wall', { deletePart: true });
+    expect(deleted.script).toBe(moved.script.slice(moved.script.indexOf('\n') + 1));
+    const reshape = updateBoothCurvePoint(source, extractEditableBoothCurves(source)[0]!, 0, [-200, 0]);
+    expect(reshape).toContain('wall = extrude2d([(-200, 0)');
+    expect(reshape).toContain(`_saved_cut_0 = ${profile}`);
+    expect(tryEditBoothPartInScript(source + '\nalias = wall', 'wall', { deletePart: true }).ok).toBe(false);
+  });
+
+  const ribs = '# @part rib_0 | role=rib\nrib_0 = box(40, 60, 2400)\n' +
+    '# @part rib_1 | role=rib\nrib_1 = box(40, 60, 2400) | move(500, 0, 0)';
+  it('moves, stretches and deletes just one numbered rib even when both share the same balloon', () => {
+    const parts = resolveBoothEditParts({
+      parts: [],
+      instances: ['rib_0', 'rib_1'].map((name, i) => ({
+        instanceId: name, scriptTarget: name, baseName: 'rib', partTag: 'P01', materialCode: 'OAK',
+        group: 'assembly', bboxMinMm: [i * 500, 0, 0], bboxMaxMm: [i * 500 + 40, 60, 2400],
+        sizeMm: [40, 60, 2400], watertight: true, supported: true,
+      })),
+    });
+    expect(parts.map(p => p.instanceId)).toEqual(['rib_0', 'rib_1']);
+    const target = parts[1]!.scriptTarget;
+    const moved = tryEditBoothPartInScript(ribs, target, { moveMm: [20, 0, 0] });
+    expect(moved).toEqual({ ok: true, script: ribs + ' | move(20, 0, 0)' });
+    const staged = previewBoothTransform(parts[1]!, { moveMm: [20, 0, 0] });
+    expect(staged.bboxMinMm).toEqual([520, 0, 0]);
+    expect(previewBoothTransform(staged, { scale: [2, 1, 1], pivotMm: [540, 30, 1200] }))
+      .toMatchObject({ bboxMinMm: [500, 0, 0], bboxMaxMm: [580, 60, 2400] });
+    expect(parts[1]!.bboxMinMm).toEqual([500, 0, 0]);
+    const scaled = tryEditBoothPartInScript(ribs, target, { scale: [1, 1.5, 1] });
+    expect(scaled.script).toBe(ribs + ' | scale(1, 1.5, 1)');
+    const deleted = tryEditBoothPartInScript(ribs, target, { deletePart: true });
+    expect(deleted.script).toBe(ribs.split('# @part rib_1')[0]);
+  });
+
+  it('renders duplicate script targets as read-only while preserving their separate bounds and IDs', () => {
+    const rows = resolveBoothEditParts({
+      parts: [],
+      instances: ['rib', 'rib#2'].map((name, i) => ({
+        instanceId: name, scriptTarget: 'rib', baseName: 'rib', partTag: 'P01', materialCode: 'OAK',
+        group: 'assembly', bboxMinMm: [i * 500, 0, 0], bboxMaxMm: [i * 500 + 40, 60, 2400],
+        sizeMm: [40, 60, 2400], watertight: true, supported: true,
+      })),
+    });
+    expect(rows.map(p => p.instanceId)).toEqual(['rib', 'rib#2']);
+    const source = 'rib = box(40, 60, 2400)';
+    for (const row of rows) expect(tryEditBoothPartInScript(source, row.scriptTarget, { deletePart: true }))
+      .toMatchObject({ ok: false, script: source });
+  });
+
+  it('rejects missing, grouped, repeated and indirectly shared targets without changing the script', () => {
+    const errors = [
+      [ribs, 'rib'], [ribs + '\nrib_1 = box(40,60,2)', 'rib_1'],
+      [ribs + '\nmirror = rib_0 | move(10, 0, 0)', 'rib_0'],
+      ['panel = box(10, 20, 30) | mat(\n name = "oak"\n)', 'name'],
+      [ribs, ''],
+    ] as const;
+    for (const [script, target] of errors) {
+      expect(tryEditBoothPartInScript(script, target, { moveMm: [100, 0, 0] }))
+        .toMatchObject({ ok: false, script, error: expect.any(String) });
+    }
+    const whole = tryStretchBoothEnvelopeInScript(ribs, ['rib_0', 'rib_1', 'rib_2'], 2, 1, 1);
+    expect(whole).toMatchObject({ ok: false, script: ribs, editedCount: 0, skippedTargets: ['rib_2'] });
+  });
+
+  it('appends a move after multiline geometry while preserving inline annotations and quoted hashes', () => {
+    const script = 'rib_1 = box(\n 40, # thickness\n 60, 2400\n) | group("a#b") # output';
+    const edit = tryEditBoothPartInScript(script, 'rib_1', { moveMm: [10, 0, 0] });
+    expect(edit.script).toBe(script.replace(' # output', ' | move(10, 0, 0) # output'));
+  });
+
   it('finds multi-line and single-line part assignment spans accurately', () => {
     const span = findPartAssignmentSpan(SAMPLE_BOOTH_SCRIPT, 'counter_body');
     expect(span).not.toBeNull();

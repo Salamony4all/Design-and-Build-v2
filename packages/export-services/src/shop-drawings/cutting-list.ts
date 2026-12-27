@@ -13,6 +13,7 @@ import {
   type FabricationCncOp,
   type FabricationContact,
   type FabricationEdgeBanding,
+  type FabricationInstanceSpec,
   type FabricationPartRole,
   type FabricationPartSpec,
   type HardwareScheduleRow,
@@ -172,6 +173,7 @@ export interface ScultaPartAnnotation {
   stockLenMm?: number;
   lengthMm?: number;
   allowedJoint?: boolean;
+  support?: string;
   notes?: string;
 }
 
@@ -243,6 +245,7 @@ export function parseScultaAnnotations(script: string): ScultaAssemblyAnnotation
           else if (k === 'stock_len') ann.stockLenMm = Number(v);
           else if (k === 'lengthMm' && Number.isFinite(Number(v)) && Number(v) > 0) ann.lengthMm = Number(v);
           else if (k === 'joint') ann.allowedJoint = v !== 'none';
+          else if (k === 'support' && v) ann.support = v.toLowerCase();
           else if (k === 'note' || k === 'notes') ann.notes = v;
         }
         parts.set(partName, ann);
@@ -469,31 +472,132 @@ function stripMetrics(script: string): Map<string, StripProfileMetric> {
 }
 
 /** Validate individual instances before the cutting list merges equal-sized parts.
- * A branch touching a floating leaf is still unsupported. Only connected components
- * rooted at the host wall (Y=0) or a fixed, non-botanical surface carry load. */
-function botanicalSupportWarnings(parts: readonly ScultaCompilePartPayload[], contacts: FabricationContact[]): string[] {
-  const detail = /^(branch|leaf)(?:_\d+)?$/;
-  const motifs = parts.filter(p => detail.test(p.name));
-  if (!motifs.length) return [];
-  const adjacent = new Map<string, string[]>();
-  for (const { a, b, kind } of contacts) {
-    if (kind !== 'FlushContact') continue;
-    for (const [from, to] of [[a, b], [b, a]] as const) {
-      if (!adjacent.has(from)) adjacent.set(from, []);
-      adjacent.get(from)!.push(to);
+ * Checks BOTH strict botanical backing contact AND general structural load-path
+ * continuity (floor-grounded, wall-mounted, ceiling-mounted, or explicit support
+ * annotation) so hovering roofs and disconnected parts fail `verified` everywhere. */
+function evaluatePhysicalSupport(
+  rawEntries: ReadonlyArray<{
+    instanceId: string;
+    scriptTarget: string;
+    baseName: string;
+    part: ScultaCompilePartPayload;
+    ann?: ScultaPartAnnotation;
+  }>,
+  contacts: readonly FabricationContact[],
+  opts: {
+    category: FabricationAssemblyManifest['category'];
+    hostWallId?: string;
+    assemblyType?: string;
+    overallMaxZ: number;
+  },
+): {
+  supportByInstance: Map<string, { supported: boolean; reason: string }>;
+  unsupportedIds: string[];
+  warnings: string[];
+} {
+  const supportByInstance = new Map<string, { supported: boolean; reason: string }>();
+  const unsupportedIds: string[] = [];
+  const warnings: string[] = [];
+  if (rawEntries.length === 0) return { supportByInstance, unsupportedIds, warnings };
+
+  const eps = 0.01;
+  const botanical = (target: string) => /^(branch|leaf)(?:_\d+)?$/.test(target);
+  const isWall = opts.category === 'wall-addon' || Boolean(opts.hostWallId) || opts.assemblyType === 'wall-addon';
+  const declaredSupports = new Set(['suspended', 'suspension', 'hanger', 'cable', 'ceiling', 'wall', 'bracket', 'backing']);
+  const byTarget = new Map<string, string | null>();
+  const edges = new Map<string, Set<string>>();
+  const excluded = new Set<string>();
+  for (const { instanceId, scriptTarget, part } of rawEntries) {
+    edges.set(instanceId, new Set());
+    if (byTarget.has(scriptTarget)) {
+      if (byTarget.get(scriptTarget)) warnings.push(`Ambiguous part name ${scriptTarget}. Assign unique script names before issue.`);
+      byTarget.set(scriptTarget, null);
+    } else {
+      byTarget.set(scriptTarget, instanceId);
+    }
+    if ((part.qty ?? 1) > 1) {
+      warnings.push(`Part ${instanceId} has several units but only one recorded position. Verify each support separately.`);
     }
   }
-  const reachable = new Set(parts.filter(p => Math.abs(p.invariants.bbox_max[1]) <= 0.05 ||
-    /^(medallion_disk|backing|panel|fluted_slat|custom_face|custom_slat|gypsum_sweep)(_|$)/.test(p.name)).map(p => p.name));
-  const queue = [...reachable];
-  for (const name of queue) {
-    for (const other of adjacent.get(name) ?? []) {
-      if (reachable.has(other) || !detail.test(other)) continue;
-      reachable.add(other);
-      queue.push(other);
+  const connect = (a: string, b: string) => {
+    edges.get(a)!.add(b);
+    edges.get(b)!.add(a);
+  };
+  const pair = (a: string, b: string) => a < b ? a + '\0' + b : b + '\0' + a;
+  for (const c of contacts) {
+    const a = byTarget.get(c.a), b = byTarget.get(c.b);
+    if (!a || !b) continue;
+    if (c.kind === 'FlushContact' || (c.kind === 'Intersecting' && c.allowedJoint && !botanical(c.a) && !botanical(c.b))) {
+      connect(a, b);
+    } else {
+      excluded.add(pair(a, b));
     }
   }
-  return motifs.filter(p => !reachable.has(p.name)).map(p => 'Unsupported botanical piece ' + p.name + ' has no continuous backing contact.');
+  // GLB-only boxes (e.g. instanced slats) are absent from CAD lint. Infer
+  // contacts only between solid cuboids with a coincident face. Overlapping
+  // envelopes of curved parts and near-gaps do not establish support.
+  const boxes = rawEntries.filter(({ scriptTarget, part: { invariants: v } }) => {
+    const volume = v.size[0] * v.size[1] * v.size[2];
+    return !botanical(scriptTarget) && v.watertight && v.faces === 12 && volume > 0 && Math.abs(v.volume - volume) <= volume * 1e-5;
+  });
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i]!;
+    const va = a.part.invariants;
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j]!;
+      const vb = b.part.invariants;
+      let faces = 0;
+      for (let axis = 0; axis < 3; axis++) {
+        const overlap = Math.min(va.bbox_max[axis]!, vb.bbox_max[axis]!) - Math.max(va.bbox_min[axis]!, vb.bbox_min[axis]!);
+        if (overlap < -eps) { faces = 0; break; }
+        if (overlap <= eps) faces++;
+      }
+      if (faces === 1 && !excluded.has(pair(a.instanceId, b.instanceId))) connect(a.instanceId, b.instanceId);
+    }
+  }
+
+  // A named backing must itself have a path to the wall or other support.
+  const queue: string[] = [];
+  const byId = new Map(rawEntries.map(e => [e.instanceId, e]));
+  const anchor = (id: string, reason: string) => {
+    supportByInstance.set(id, { supported: true, reason });
+    queue.push(id);
+  };
+  for (const { instanceId, scriptTarget, part, ann } of rawEntries) {
+    const { bbox_min: min, bbox_max: max } = part.invariants;
+    if (isWall && (Math.abs(max[1]) <= eps || Math.abs(min[1]) <= eps)) {
+      anchor(instanceId, botanical(scriptTarget) ? 'backing-contact' : 'wall-mounted');
+    } else if (!botanical(scriptTarget)) {
+      if (ann?.support && declaredSupports.has(ann.support)) anchor(instanceId, `annotated:${ann.support}`);
+      else if (Math.abs(min[2]) <= eps) anchor(instanceId, 'floor-grounded');
+      else if (opts.category === 'ceiling-feature' && Math.abs(opts.overallMaxZ - max[2]) <= eps) {
+        anchor(instanceId, 'ceiling-mounted');
+      }
+    }
+  }
+  for (const id of queue) {
+    const from = byId.get(id)!;
+    for (const other of edges.get(id)!) {
+      if (supportByInstance.has(other)) continue;
+      const to = byId.get(other)!;
+      if (botanical(to.scriptTarget)) {
+        if (!botanical(from.scriptTarget) && !/^(medallion_disk|backing|panel|fluted_slat|custom_face|custom_slat|gypsum_sweep)(_|$)/.test(from.scriptTarget)) continue;
+        anchor(other, 'backing-contact');
+      } else if (!botanical(from.scriptTarget)) {
+        anchor(other, 'contact-path');
+      }
+    }
+  }
+  for (const { instanceId, scriptTarget, part } of rawEntries) {
+    if (supportByInstance.has(instanceId)) continue;
+    const detail = botanical(scriptTarget);
+    supportByInstance.set(instanceId, { supported: false, reason: detail ? 'no-backing-contact' : 'floating' });
+    unsupportedIds.push(instanceId);
+    warnings.push(detail
+      ? `Unsupported botanical piece ${instanceId} has no continuous backing contact.`
+      : `Unsupported / floating part ${instanceId} (Z ${Math.round(part.invariants.bbox_min[2])}..${Math.round(part.invariants.bbox_max[2])} mm) has no support path to floor, wall or suspension.`);
+  }
+  return { supportByInstance, unsupportedIds, warnings };
 }
 
 /**
@@ -545,6 +649,18 @@ export function extractFabricationManifestFromSculta(input: {
   }
 
   const buckets = new Map<string, Bucket>();
+  const rawInstanceDrafts: Array<{
+    instanceId: string;
+    scriptTarget: string;
+    baseName: string;
+    sig: string;
+    group: string;
+    materialCode: string;
+    part: ScultaCompilePartPayload;
+    ann?: ScultaPartAnnotation;
+    watertight: boolean;
+  }> = [];
+  const seenInstanceNames = new Map<string, number>();
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
@@ -676,9 +792,24 @@ export function extractFabricationManifestFromSculta(input: {
 
     const existing = buckets.get(sig);
     const incQty = Math.max(1, p.qty ?? 1);
+    const isWatertight = inv.watertight && inv.non_manifold_edges === 0;
+    const dupCount = seenInstanceNames.get(p.name) ?? 0;
+    seenInstanceNames.set(p.name, dupCount + 1);
+    const instanceId = dupCount === 0 ? p.name : `${p.name}#${dupCount + 1}`;
+    rawInstanceDrafts.push({
+      instanceId,
+      scriptTarget: p.name,
+      baseName,
+      sig,
+      group,
+      materialCode,
+      part: p,
+      ann: pAnn,
+      watertight: isWatertight,
+    });
     if (existing) {
       existing.qty += incQty;
-      existing.watertight &&= inv.watertight && inv.non_manifold_edges === 0;
+      existing.watertight &&= isWatertight;
     } else {
       buckets.set(sig, {
         rep: p,
@@ -694,7 +825,7 @@ export function extractFabricationManifestFromSculta(input: {
         cncOps,
         isCurved,
         linearLengthMm,
-        watertight: inv.watertight && inv.non_manifold_edges === 0,
+        watertight: isWatertight,
         qty: incQty,
         bboxMinMm: [...inv.bbox_min] as [number, number, number],
         bboxMaxMm: [...inv.bbox_max] as [number, number, number],
@@ -704,10 +835,13 @@ export function extractFabricationManifestFromSculta(input: {
   }
 
   let tagIdx = 0;
-  const partsOut: FabricationPartSpec[] = [...buckets.values()].map((b) => {
+  const tagBySig = new Map<string, string>();
+  const partsOut: FabricationPartSpec[] = [...buckets.entries()].map(([sig, b]) => {
     tagIdx += 1;
+    const partTag = `P${String(tagIdx).padStart(2, '0')}`;
+    tagBySig.set(sig, partTag);
     return {
-      partTag: `P${String(tagIdx).padStart(2, '0')}`,
+      partTag,
       name: b.baseName,
       group: b.group,
       role: b.role,
@@ -749,7 +883,30 @@ export function extractFabricationManifestFromSculta(input: {
     warnings.push(`${clashCount} unpermitted panel intersection(s) detected — review before workshop issue.`);
   }
   const lintFindings = input.lintFindings ? [...input.lintFindings] : [];
-  warnings.push(...botanicalSupportWarnings(input.parts, contacts));
+  const supportAudit = evaluatePhysicalSupport(rawInstanceDrafts, contacts, {
+    category: input.category,
+    hostWallId: input.hostWallId,
+    assemblyType: ann.assemblyType,
+    overallMaxZ: Number.isFinite(maxZ) ? maxZ : 0,
+  });
+  warnings.push(...supportAudit.warnings);
+  const instancesOut: FabricationInstanceSpec[] = rawInstanceDrafts.map((d) => {
+    const sup = supportAudit.supportByInstance.get(d.instanceId)!;
+    return {
+      instanceId: d.instanceId,
+      scriptTarget: d.scriptTarget,
+      baseName: d.baseName,
+      partTag: tagBySig.get(d.sig) ?? 'P01',
+      group: d.group,
+      materialCode: d.materialCode,
+      bboxMinMm: [...d.part.invariants.bbox_min] as [number, number, number],
+      bboxMaxMm: [...d.part.invariants.bbox_max] as [number, number, number],
+      sizeMm: [...d.part.invariants.size] as [number, number, number],
+      watertight: d.watertight,
+      supported: sup.supported,
+      supportReason: sup.reason,
+    };
+  });
   const rail = input.parts.find(p => /^rail_\d+$/.test(p.name) && /canopy/.test(p.group ?? ann.groupByPart.get(p.name) ?? ''));
   if (rail && rail.invariants.bbox_min[2] < 2100) {
     warnings.push('Canopy clear headroom ' + Math.round(rail.invariants.bbox_min[2]) + ' mm is below 2100 mm.');
@@ -784,13 +941,19 @@ export function extractFabricationManifestFromSculta(input: {
     ...(input.hostWallId ? { hostWallId: input.hostWallId } : {}),
     overallMm,
     parts: partsOut,
+    instances: instancesOut,
+    ...(supportAudit.unsupportedIds.length ? { unsupportedParts: supportAudit.unsupportedIds } : {}),
     contacts,
     clashCount,
     warnings,
     ...(typeof input.lintClean === 'boolean' ? { lintClean: input.lintClean } : {}),
     ...(lintFindings.length ? { lintFindings } : {}),
     ...(input.booleanApproximate ? { booleanApproximate: true } : {}),
-    verified: allWatertight && clashCount === 0 && warnings.length === 0,
+    verified:
+      allWatertight &&
+      clashCount === 0 &&
+      supportAudit.unsupportedIds.length === 0 &&
+      warnings.length === 0,
     sourceEngine: input.sourceEngine,
   };
 }
@@ -1144,7 +1307,34 @@ export function buildProjectCuttingList(
   const surfaceGroups = new Map<string, SurfaceMaterialTakeoff>();
   const hardwareSchedule: HardwareScheduleRow[] = [];
   const unnestedSheetParts: UnnestedSheetPart[] = [];
-  const reviewed = assemblies.map((asm) => ({ ...asm, warnings: [...asm.warnings] }));
+  const reviewed = assemblies.map((asm) => {
+    const mult = Math.max(1, Math.round(asm.placementCount ?? 1));
+    const warnings = [...asm.warnings];
+    if (asm.instances) {
+      // Instance records describe one design. Validate them before extending
+      // the quantities across placements of that design in the project.
+      const ids = new Set<string>();
+      const qtyByTag = new Map<string, number>();
+      for (const inst of asm.instances) {
+        if (ids.has(inst.instanceId)) warnings.push(`Duplicate physical part ID ${inst.instanceId}. Verify the cut list.`);
+        ids.add(inst.instanceId);
+        qtyByTag.set(inst.partTag, (qtyByTag.get(inst.partTag) ?? 0) + 1);
+      }
+      for (const p of asm.parts) {
+        const actual = qtyByTag.get(p.partTag) ?? 0;
+        if (p.qty !== actual) warnings.push(`${p.partTag} quantity mismatch — ${p.qty} cuts for ${actual} physical parts per assembly.`);
+        qtyByTag.delete(p.partTag);
+      }
+      for (const tag of qtyByTag.keys()) warnings.push(`Physical parts for ${tag} are missing from the cut list.`);
+    }
+    return {
+      ...asm,
+      placementCount: mult,
+      parts: asm.parts.map((p) => (mult > 1 ? { ...p, qty: p.qty * mult } : { ...p })),
+      warnings,
+      verified: asm.verified && asm.clashCount === 0 && warnings.length === 0,
+    };
+  });
   const byAssembly = new Map(reviewed.map((asm) => [asm.assemblyId, asm]));
   const warn = (assemblyId: string, message: string) => {
     const asm = byAssembly.get(assemblyId);
@@ -1157,7 +1347,17 @@ export function buildProjectCuttingList(
   let totalClashes = 0;
 
   for (const asm of reviewed) {
-    totalClashes += asm.clashCount;
+    const mult = Math.max(1, Math.round(asm.placementCount ?? 1));
+    totalClashes += asm.clashCount * mult;
+    const unsupported = new Set(asm.unsupportedParts ?? []);
+    for (const p of asm.instances ?? []) if (!p.supported) unsupported.add(p.instanceId);
+    if (unsupported.size) {
+      asm.unsupportedParts = [...unsupported];
+      asm.verified = false;
+      if (!asm.warnings.some(w => /unsupported|floating/i.test(w))) {
+        asm.warnings.push(`Unsupported parts require review — ${asm.unsupportedParts.join(', ')}.`);
+      }
+    }
     let hingedDoors = 0;
     let maxDoorH = 0;
     const ledRuns = new Map<string, { mm: number; pieces: number; estimated: boolean }>();
@@ -1311,7 +1511,7 @@ export function buildProjectCuttingList(
         assemblyName: asm.name,
         code: 'HW-ZCLIP-ALU',
         description: 'Interlocking Aluminium French Cleat / Z-Clip Wall Mounting Rail',
-        qty: Math.max(2, Math.ceil((asm.overallMm[0] / 1000) * 2)),
+        qty: Math.max(2, Math.ceil((asm.overallMm[0] / 1000) * 2)) * mult,
         unit: 'lm',
       });
     }

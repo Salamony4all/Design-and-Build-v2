@@ -11,6 +11,8 @@ export interface ComposerProps {
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onStartImport?: () => void;
   onStartPro?: () => void;
+  /** Launch 3D studio on the Build from Image pipeline (AI Vision or CAD Accuracy). */
+  onStartBuildFromImage?: (pipeline: 'ai' | 'deterministic', imageFile?: File) => void;
   /** Build a 3D model from an attached drawing. */
   onExtract?: (source: AttachmentRef, method?: 'geometric' | 'ai') => void;
   method?: 'geometric' | 'ai';
@@ -72,8 +74,12 @@ export function Composer(props: ComposerProps) {
   const [text, setText] = useState('');
   const [pending, setPending] = useState<AttachmentRef[]>([]);
   const [drag, setDrag] = useState(false);
+  const [imgDrag, setImgDrag] = useState(false);
+  const [imgPipeline, setImgPipeline] = useState<'ai' | 'deterministic'>('deterministic');
   const [notice, setNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const imgFileRef = useRef<HTMLInputElement>(null);
+  const pendingImgPipeRef = useRef<'ai' | 'deterministic'>('deterministic');
   const method = props.method ?? 'geometric';
 
   const toRefs = (files: File[]): AttachmentRef[] => files.map((f) => {
@@ -393,6 +399,85 @@ export function Composer(props: ComposerProps) {
 
         {/* Right Column: Secondary Studio Actions */}
         <div className="db-studio-side">
+          {props.onStartBuildFromImage && (
+            <div
+              className={`db-studio-card db-studio-card--image ${imgDrag ? 'is-drag' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setImgDrag(true);
+              }}
+              onDragLeave={() => setImgDrag(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setImgDrag(false);
+                const dropped = Array.from(e.dataTransfer.files).find((f) =>
+                  /^image\/(jpeg|jpg|png|webp)$/i.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name),
+                );
+                if (dropped) props.onStartBuildFromImage?.(imgPipeline, dropped);
+              }}
+              aria-label="Build 3D model from image"
+            >
+              <input
+                ref={imgFileRef}
+                type="file"
+                hidden
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0];
+                  e.target.value = '';
+                  if (chosen) props.onStartBuildFromImage?.(pendingImgPipeRef.current, chosen);
+                }}
+              />
+              <div className="db-studio-card__head">
+                <div className="db-studio-card__icon db-studio-card__icon--teal">
+                  <ImageIcon size={18} strokeWidth={2} />
+                </div>
+                <span className="db-studio-pill db-studio-pill--teal">Photo → 3D CAD</span>
+              </div>
+              <h3>Build from Image</h3>
+              <p>
+                Turn a booth, kiosk, or display photo into 3D CAD — choose local 3D Vision CAD or Cloud AI Vision.
+              </p>
+              <div className="db-studio-card__actions">
+                <button
+                  type="button"
+                  className="db-studio-pipe-btn is-cad"
+                  onClick={() => {
+                    setImgPipeline('deterministic');
+                    pendingImgPipeRef.current = 'deterministic';
+                    props.onStartBuildFromImage?.('deterministic');
+                  }}
+                >
+                  <Ruler size={13} aria-hidden />
+                  <span>CAD Accuracy</span>
+                </button>
+                <button
+                  type="button"
+                  className="db-studio-pipe-btn is-ai"
+                  onClick={() => {
+                    setImgPipeline('ai');
+                    pendingImgPipeRef.current = 'ai';
+                    props.onStartBuildFromImage?.('ai');
+                  }}
+                >
+                  <Sparkles size={13} aria-hidden />
+                  <span>AI Vision</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="db-studio-img-browse"
+                onClick={() => {
+                  pendingImgPipeRef.current = imgPipeline;
+                  imgFileRef.current?.click();
+                }}
+              >
+                <Upload size={12} aria-hidden />
+                <span>{imgDrag ? 'Drop image to build' : 'Browse or drop photo'}</span>
+              </button>
+            </div>
+          )}
+
           <div
             className="db-studio-card db-studio-card--pro"
             onClick={() => props.onStartPro?.()}

@@ -201,6 +201,7 @@ interface ParsedItem {
   finishes?: { role: string; code: string; name: string; hex: string }[];
   scultaAssembly?: ScultaAssemblyMetadata;
   structureAddon?: StructureAddonMetadata;
+  provisionalBooth?: boolean;
 }
 
 interface SceneGeometry {
@@ -902,6 +903,7 @@ function parseSceneGeometry(
             ? -num(spec.facing)
             : undefined;
 
+      const processStatus = (meta.boothProcess as { status?: string } | undefined)?.status;
       const item: ParsedItem = {
         id: String(n.id ?? `it_${items.length}`),
         kind,
@@ -928,6 +930,7 @@ function parseSceneGeometry(
         ...(Array.isArray(product?.finishes) ? { finishes: product.finishes as ParsedItem['finishes'] } : {}),
         ...(scultaAssembly ? { scultaAssembly } : {}),
         ...(structureAddon ? { structureAddon } : {}),
+        provisionalBooth: processStatus === 'building' || processStatus === 'paused',
       };
 
       const parentPieceId = typeof meta.parentPieceId === 'string' ? meta.parentPieceId : '';
@@ -2585,26 +2588,90 @@ interface JoinerySheetEntry {
 function buildJoinerySheets(
   items: readonly ParsedItem[],
   workshopStandards?: Partial<WorkshopStandards>,
-  expectedBoqLedLmByAssembly?: ReadonlyMap<string, number>,
+  expectedBoqLedLmByNode?: ReadonlyMap<string, number>,
 ): {
   entries: JoinerySheetEntry[];
   pages: { title: string; entities: CadEntity[]; meta?: CadSheetSpec['sheetMeta'] }[];
   cuttingList?: ReturnType<typeof buildProjectCuttingList>;
 } {
-  const joinery = items.filter((it) => it.isJoinery || Boolean(it.scultaAssembly));
+  // Preserve paused geometry in the plan, but never release it as a production cut.
+  const joinery = items.filter((it) => !it.provisionalBooth && (it.isJoinery || it.scultaAssembly));
   if (!joinery.length) return { entries: [], pages: [] };
 
-  const seen = new Map<string, ParsedItem>();
-  for (const j of joinery) {
-    const key = j.scultaAssembly
-      ? `sculta:${j.scultaAssembly.manifest.assemblyId}`
-      : `${j.label}|${Math.round(j.wMm)}x${Math.round(j.dMm)}x${Math.round(j.hMm)}`;
-    if (!seen.has(key)) seen.set(key, j);
+  interface GroupedJoinery {
+    item: ParsedItem;
+    count: number;
+    designRevision?: string;
+    nodeIds: string[];
+    ambiguous?: boolean;
   }
-  const uniqueItems = [...seen.values()];
+  // Legacy placements may share an assembly ID even after one copy was edited.
+  // Compare fabrication inputs before reusing a drawing. A newly stamped copy
+  // can inherit its original's sheet only when the geometry is unambiguous.
+  const keys = new Map<ParsedItem, string>();
+  const revisions = new Map<string, Set<string>>();
+  for (const item of joinery) {
+    const sc = item.scultaAssembly;
+    if (!sc?.manifest) continue;
+    const m = sc.manifest;
+    const key = JSON.stringify([
+      sc.engineVersion, sc.sourceScript?.trim(), Object.entries(sc.params ?? {}).sort(),
+      sc.curvedWallRadiusMm, sc.basReliefSpec, item.structureAddon?.design,
+      m.category, m.overallMm, m.parts, m.instances, m.clashCount, m.warnings, m.verified, m.unsupportedParts,
+    ]);
+    keys.set(item, key);
+    const rev = sc.geometryRevision || m.designRevision;
+    if (rev) {
+      const candidates = revisions.get(key) ?? new Set<string>();
+      candidates.add(rev);
+      revisions.set(key, candidates);
+    }
+  }
+  const seen = new Map<string, GroupedJoinery>();
+  const byAssembly = new Map<string, GroupedJoinery>();
+  for (const j of joinery) {
+    const sc = j.scultaAssembly;
+    const signature = keys.get(j);
+    const candidates = signature ? revisions.get(signature) : undefined;
+    const designRev = sc?.geometryRevision || sc?.manifest?.designRevision ||
+      (candidates?.size === 1 ? candidates.values().next().value : undefined);
+    const asmId = sc?.manifest?.assemblyId || j.id;
+    const key = signature
+      ? `sculta:${designRev ?? asmId}:${signature}`
+      : JSON.stringify([j.label, j.wMm, j.dMm, j.hMm, j.structureAddon?.design]);
+    let grp = seen.get(key);
+    if (!grp) {
+      grp = { item: j, count: 0, designRevision: designRev, nodeIds: [] };
+      seen.set(key, grp);
+    }
+    grp.count++;
+    grp.nodeIds.push(j.id);
+    const previous = byAssembly.get(asmId);
+    if (previous && previous !== grp) previous.ambiguous = grp.ambiguous = true;
+    byAssembly.set(asmId, grp);
+  }
+  const uniqueGroups = [...seen.values()];
 
-  const rawEntries: JoinerySheetEntry[] = uniqueItems
-    .map((it) => {
+  // Aggregate expected BOQ LED totals across all placements that share one design key
+  const aggregatedExpectedBoqLed = expectedBoqLedLmByNode ? new Map<string, number>() : undefined;
+
+  const rawEntries: JoinerySheetEntry[] = uniqueGroups
+    .map((grp) => {
+      const it = grp.item;
+      const repAsmId = grp.ambiguous ? it.id : it.scultaAssembly?.manifest?.assemblyId || it.id;
+      if (aggregatedExpectedBoqLed && expectedBoqLedLmByNode) {
+        let sumLed = 0;
+        let found = false;
+        for (const id of grp.nodeIds) {
+          const val = expectedBoqLedLmByNode.get(id);
+          if (val !== undefined) {
+            sumLed += val;
+            found = true;
+          }
+        }
+        if (found) aggregatedExpectedBoqLed.set(repAsmId, sumLed);
+      }
+
       if (it.scultaAssembly?.manifest) {
         const rawViews = it.scultaAssembly.manifest.projectedViews;
         const hasViews = Boolean(rawViews && (rawViews.plan.length > 0 || rawViews.front.length > 0));
@@ -2624,8 +2691,18 @@ function buildJoinerySheets(
             : it.structureAddon
               ? buildStructureAddonProjectedViews(it.structureAddon, it.scultaAssembly.manifest)
               : buildProjectedViewsFromParts(it.scultaAssembly.manifest.parts);
-        const existingWarnings = [...(it.scultaAssembly.manifest.warnings ?? [])];
-        let verified = it.scultaAssembly.manifest.verified;
+        const saved = it.scultaAssembly.manifest;
+        const existingWarnings = [...(saved.warnings ?? [])];
+        let verified = saved.verified;
+        if ((saved.category === 'booth' || it.kind === 'booth' || it.subtype === 'free-sculta-booth') &&
+            !saved.instances?.length && saved.parts.some((p) => p.qty > 1)) {
+          existingWarnings.push('Grouped booth parts lack individual positions. Recompile to verify support for every piece.');
+          verified = false;
+        }
+        if (grp.ambiguous) {
+          existingWarnings.push('Conflicting designs share a saved assembly ID. Review each placement before fabrication.');
+          verified = false;
+        }
         if (it.structureAddon?.design.kind === 'canopy') {
           const metrics = resolveStructureMetrics(it.structureAddon);
           if (metrics.kind === 'canopy' && metrics.upright < 2100) {
@@ -2636,9 +2713,12 @@ function buildJoinerySheets(
         }
         const m: FabricationAssemblyManifest = {
           ...it.scultaAssembly.manifest,
+          assemblyId: repAsmId,
           nodeId: it.id,
+          placementCount: grp.count,
+          ...(grp.designRevision ? { designRevision: grp.designRevision } : {}),
           verified,
-          ...(existingWarnings.length ? { warnings: existingWarnings } : {}),
+          warnings: existingWarnings,
           ...(it.refSn ? { boqRef: it.refSn } : {}),
           projectedViews: resolvedViews,
         };
@@ -2646,6 +2726,7 @@ function buildJoinerySheets(
       }
       if (it.structureAddon) {
         const m = extractSchematicManifestFromItem(it);
+        m.placementCount = grp.count;
         m.projectedViews = buildStructureAddonProjectedViews(it.structureAddon, m);
         if (it.structureAddon.design.kind === 'canopy') {
           const metrics = resolveStructureMetrics(it.structureAddon);
@@ -2659,9 +2740,11 @@ function buildJoinerySheets(
         }
         return { item: it, manifest: m };
       }
+      const m = extractSchematicManifestFromItem(it);
+      m.placementCount = grp.count;
       return {
         item: it,
-        manifest: extractSchematicManifestFromItem(it),
+        manifest: m,
       };
     })
     // Prioritize engineered Tier-1 Sculta / B-Rep assemblies on J-101..J-10n ahead of schematic items
@@ -2677,7 +2760,7 @@ function buildJoinerySheets(
     ? buildProjectCuttingList(
         rawEntries.map((e) => e.manifest),
         workshopStandards,
-        expectedBoqLedLmByAssembly ? { expectedBoqLedLmByAssembly } : undefined,
+        aggregatedExpectedBoqLed ? { expectedBoqLedLmByAssembly: aggregatedExpectedBoqLed } : undefined,
       )
     : undefined;
   const reviewedById = new Map(cuttingList?.assemblies.map((a) => [a.assemblyId, a]) ?? []);
@@ -2968,10 +3051,11 @@ function buildJoinerySheets(
       const twoColGap = 420;
       const firstBatch = manifest.parts.slice(0, useTwoColTable ? 20 : (group.length === 1 ? 20 : 14));
       const secondBatch = useTwoColTable ? manifest.parts.slice(20, 40) : [];
+      const multBadge = (manifest.placementCount ?? 1) > 1 ? ` · ×${manifest.placementCount} PLACEMENTS` : '';
       const firstBotY = emitCutTable(
         cursorX,
         firstBatch,
-        `CUTTING LIST (${manifest.parts.length} PARTS | ${statusLabel})`,
+        `CUTTING LIST (${manifest.parts.length} ROWS${multBadge} | ${statusLabel})`,
       );
       if (secondBatch.length > 0) {
         emitCutTable(
@@ -2993,12 +3077,13 @@ function buildJoinerySheets(
 
       // Header label + finish summary
       const finishText = (j.finishes ?? []).slice(0, 2).map((f) => `${f.role}:${f.name}`).join(' | ');
+      const placementTag = (manifest.placementCount ?? 1) > 1 ? ` [×${manifest.placementCount}]` : '';
       out.push({
         kind: 'text',
         layer: 'A-ANNO-TAGS',
         position: { x: cursorX, y: ey + h + 420 },
         height: 120,
-        text: `${j.refSn ? `[#${j.refSn}] ` : ''}${j.label}${finishText ? ` — ${finishText}` : ''}`,
+        text: `${j.refSn ? `[#${j.refSn}] ` : ''}${j.label}${placementTag}${finishText ? ` — ${finishText}` : ''}`,
       });
       const blockTableSpan = secondBatch.length > 0 ? tableW * 2 + twoColGap : tableW;
       cursorX += Math.max(Math.max(w, planMaxX) + sideSpanD + 2200, blockTableSpan + 1300);
@@ -3439,17 +3524,14 @@ export function buildShopDrawingDocument(
   // Build Structure Add-on BOQ first so LED quantities can be cross-checked
   // against the cutting-list hardware schedule (>1% mismatch triggers review).
   const structureBoq = buildStructureAddonBoqRows(rawNodes);
-  const expectedBoqLedLmByAssembly = new Map<string, number>();
+  const expectedBoqLedLmByNode = new Map<string, number>();
   for (const row of structureBoq) {
     if (row.code !== 'FAB-LED') continue;
-    const rawNode = rawNodes[row.nodeId] as Record<string, unknown> | undefined;
-    const sculta = (rawNode?.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined)?.scultaAssembly;
-    const asmId = sculta?.manifest?.assemblyId ?? row.nodeId;
-    expectedBoqLedLmByAssembly.set(asmId, (expectedBoqLedLmByAssembly.get(asmId) ?? 0) + row.qty);
+    expectedBoqLedLmByNode.set(row.nodeId, (expectedBoqLedLmByNode.get(row.nodeId) ?? 0) + row.qty);
   }
 
   // Row 3: Paginated Joinery & Custom Fabrication Sheets (J-101..J-10n)
-  const joineryBuilt = buildJoinerySheets(scene.items, opts.workshopStandards, expectedBoqLedLmByAssembly);
+  const joineryBuilt = buildJoinerySheets(scene.items, opts.workshopStandards, expectedBoqLedLmByNode);
   const joineryLayers = ['A-MILL', 'A-MILL-DETL', 'A-MILL-HID', 'A-MILL-CUT', 'A-MILL-PART', 'A-SECT-PATT', 'A-ANNO-DIMS', 'A-ANNO-TAGS'];
   joineryBuilt.pages.forEach((page, idx) => {
     registerRegion(

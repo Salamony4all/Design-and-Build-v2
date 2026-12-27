@@ -29,19 +29,19 @@ export async function POST(req: NextRequest) {
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ ok: false, error: 'Invalid JSON request body.' }, { status: 400 });
     }
-    if (!body.script && !body.templateId) {
+    if ((body.script != null && typeof body.script !== 'string') ||
+        (!body.script?.trim() && !SCULTA_TEMPLATE_CATALOG.some((template) => template.id === body.templateId))) {
       return NextResponse.json(
         { ok: false, error: 'Provide either `templateId` or `script`.' },
         { status: 400 },
       );
     }
 
-    const compiled = await compileScultaServerRequest(body);
+    const compiled = await compileScultaServerRequest(body, { signal: req.signal });
     return NextResponse.json(compiled);
   } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'Sculta compilation failed.' },
-      { status: 500 },
-    );
+    const message = err instanceof Error ? err.message : 'Sculta compilation failed.';
+    const status = /could not compile|unavailable|worker/i.test(message) ? 503 : 500;
+    return NextResponse.json({ ok: false, error: message }, { status });
   }
 }

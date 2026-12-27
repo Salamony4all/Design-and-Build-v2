@@ -18,6 +18,7 @@ import {
   type ProjectPlanMetaInput,
 } from '@/features/project-export/dynamic-project-planner';
 import { filterCommercialNodes } from '@/features/project-export/ExportRail';
+import { hasCurrentCadArtifacts } from '@/features/sculta/geometry-revision';
 import { captureViewForRender, readPlanUnderlay } from '@/features/render/capture-view';
 import type { PlanFurniture } from '@/features/furniture/plan-furniture';
 import { recordDeck, deckToPdfBlob } from './slide-deck-pdf';
@@ -2219,14 +2220,15 @@ export async function runStandaloneExport(kind: StandaloneExportKind, ctx: Stand
       const meta = (node.metadata ?? {}) as Record<string, unknown>;
       const sculta = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
       const asmSlug = safeSlug(sculta?.manifest?.name || String(node.name || nodeId));
-      if (sculta?.stepBase64) {
+      const currentCad = hasCurrentCadArtifacts(sculta);
+      if (currentCad && sculta?.stepBase64) {
         stepIdx++;
         addFile(
           `Drawings/CNC/${String(stepIdx).padStart(2, '0')}_${asmSlug}.step`,
           dataUrlToBlob(`data:application/step;base64,${sculta.stepBase64}`),
         );
       }
-      if (sculta?.blueprintSvg) {
+      if (currentCad && sculta?.blueprintSvg) {
         svgIdx++;
         addFile(
           `Drawings/CNC/${String(svgIdx).padStart(2, '0')}_${asmSlug}_Blueprint.svg`,

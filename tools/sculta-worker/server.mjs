@@ -11,8 +11,9 @@ import { loadSculta } from 'sculta-3d';
 const PORT = Number(process.env.PORT || process.env.SCULTA_WORKER_PORT || 8788);
 const HOST = process.env.HOST || process.env.SCULTA_WORKER_HOST || '0.0.0.0';
 const AUTH_TOKEN = process.env.SCULTA_WORKER_TOKEN?.trim() || '';
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 28 * 1024 * 1024;
 const MAX_SCRIPT_CHARS = 65_536;
+const SAFE_ASSET_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const VALID_UNITS = new Set(['m', 'cm', 'mm', 'um', 'in', 'ft']);
 const VALID_VIEWS = new Set(['quad', 'front', 'back', 'right', 'left', 'top', 'iso']);
 
@@ -152,6 +153,7 @@ export async function compileScultaAssembly(payload = {}) {
   const unit = VALID_UNITS.has(payload.unit) ? payload.unit : 'mm';
   const dialect = payload.dialect === 'compact' ? 'compact' : 'pipe';
   const strict = payload.strict === true;
+  const allowSelfIntersection = payload.allowSelfIntersection === true;
   const includeStep = payload.includeStep === true;
   const includePng = payload.includePng !== false;
   const includeSvg = payload.includeSvg === true;
@@ -165,16 +167,47 @@ export async function compileScultaAssembly(payload = {}) {
 
   try {
     session.setUnit(unit);
-    const obs = session.eval(code, { dialect, strict, unit });
+    if (payload.assets && typeof payload.assets === 'object') {
+      const entries = Object.entries(payload.assets).slice(0, 16);
+      for (const [assetName, assetB64] of entries) {
+        if (!SAFE_ASSET_NAME.test(assetName) || typeof assetB64 !== 'string' || !assetB64.length) continue;
+        session.insertAsset(assetName, new Uint8Array(Buffer.from(assetB64, 'base64')));
+      }
+    }
+    let obs;
+    try {
+      obs = session.eval(code, { dialect, strict, unit });
+    } catch (error) {
+      // The engine also throws line-numbered script diagnostics. Keep runtime
+      // failures as HTTP 500 so clients never spend credits repairing outages.
+      if (!(error instanceof Error) || !/^line \d+:/i.test(error.message)) throw error;
+      return { ok: false, engine: 'sculta-worker', elapsedMs: Date.now() - started, error: error.message };
+    }
     if (!obs?.ok) {
-      return {
-        ok: false,
-        engine: 'sculta-worker',
-        elapsedMs: Date.now() - started,
-        error: obs?.text || 'Sculta evaluation failed.',
-        warnings: Array.isArray(obs?.warnings) ? obs.warnings : [],
-        text: obs?.text || '',
-      };
+      const partValues = Object.values(obs?.parts || {});
+      const obsText = String(obs?.text || '');
+      const hasFatalErr = /WT\s*=\s*(?:BAD|OPEN)|line \d+:|unknown identifier/i.test(obsText);
+      const onlySelfIntersect =
+        allowSelfIntersection &&
+        partValues.length > 0 &&
+        /self-intersecting/i.test(obsText) &&
+        !hasFatalErr &&
+        partValues.every((p) => p?.watertight !== false && (Number(p?.non_manifold_edges) || 0) === 0);
+      if (onlySelfIntersect) {
+        obs.warnings = [
+          ...(Array.isArray(obs?.warnings) ? obs.warnings : []),
+          'Non-fatal self-intersection warning tolerated on watertight remeshed geometry.',
+        ];
+      } else {
+        return {
+          ok: false,
+          engine: 'sculta-worker',
+          elapsedMs: Date.now() - started,
+          error: obs?.text || 'Sculta evaluation failed.',
+          warnings: Array.isArray(obs?.warnings) ? obs.warnings : [],
+          text: obs?.text || '',
+        };
+      }
     }
 
     const partNames = Object.keys(obs.parts || {});

@@ -239,6 +239,37 @@ function buildTestSceneWithStructures(): Record<string, Record<string, unknown>>
 }
 
 describe('packages/export-services -> Structure Add-on shop drawings, DXF & BOQ', () => {
+  it('sums LED quantities for copies on one drawing and isolates conflicting legacy assembly IDs', () => {
+    const { item_canopy } = buildTestSceneWithStructures();
+    const a = item_canopy.metadata as { scultaAssembly: { geometryRevision: string; manifest: FabricationAssemblyManifest } };
+    a.scultaAssembly.geometryRevision = 'canopy-original';
+    const led = a.scultaAssembly.manifest.parts.find((p) => p.name === 'led')!;
+    const each = buildStructureAddonBoqRows({ item_canopy }).find((r) => r.code === 'FAB-LED')!.qty;
+    led.linearLengthMm = each * 1000 / led.qty;
+    const copy = structuredClone(item_canopy);
+    copy.id = 'second_canopy';
+    copy.position = [10, 0, 0];
+    const b = copy.metadata as typeof a;
+    b.scultaAssembly.manifest.assemblyId = 'second_canopy';
+    const scene = { item_canopy, second_canopy: copy };
+    const shared = buildShopDrawingDocument(scene);
+    expect(shared.summary.joineryDetails).toBe(1);
+    expect(shared.structureBoq?.filter((r) => r.code === 'FAB-LED')).toHaveLength(2);
+    expect(shared.cuttingList?.hardwareSchedule.find((r) => r.code === 'LED_WARM_2700K')?.qty).toBeCloseTo(2 * each, 2);
+    expect(shared.fabricationAssemblies?.[0]?.warnings.join(' ')).not.toContain('BOQ vs Excel LED mismatch');
+
+    b.scultaAssembly.manifest.assemblyId = 'item_canopy';
+    b.scultaAssembly.geometryRevision = 'canopy-edited';
+    b.scultaAssembly.manifest.parts[0]!.cutMm[0] = 3100;
+    const split = buildShopDrawingDocument(scene);
+    expect(split.summary.joineryDetails).toBe(2);
+    for (const m of split.fabricationAssemblies!) {
+      expect(m.verified).toBe(false);
+      expect(m.warnings.join(' ')).toContain('Conflicting designs');
+      expect(m.warnings.join(' ')).not.toContain('BOQ vs Excel LED mismatch');
+    }
+  });
+
   it('exports host-relative Plan, Elevation, Section, IE-10x, J-10x sheets and DXF with exact millimeter callouts', () => {
     const nodes = buildTestSceneWithStructures();
     const doc = buildShopDrawingDocument(nodes, { projectMeta: { projectName: 'Structure Add-on Export Check' } });

@@ -3,7 +3,9 @@
 // rehydrating Sculta parametric models (booths, custom furniture, elevation wall
 // addons & decorative addons) as persisted Pascal ItemNodes.
 
-import { ItemNode } from '@pascal-app/core';
+import { ItemNode, WallNode } from '@pascal-app/core';
+import { partFrame, wallSection, wallTypes, worldPlan, type NativeWall } from './booth-rebuild';
+import type { EditableBoothPart } from './booth-geometry-edit';
 import type { AnyNode } from '@pascal-app/core';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import {
@@ -14,12 +16,26 @@ import {
 import { uid } from '@/harness/ai-scene-install/helpers';
 import { providerRequestHeaders } from '../providers/browser-provider-store';
 import { getActiveArchitecturalFeatures } from '../furniture/architectural-features';
+import { COMMERCIAL_GLB_BY_SLUG } from '../furniture/commercial-glb-catalog';
 import { registerManagedGlbBlob } from '../furniture/plan-furniture';
+import type { BoothLibraryFurnitureItem } from './clean-cad-booth';
+import { makeBoothEditId, type PersistedBoothProcess } from './booth-process-state';
 import { structureCad, type StructureDesign } from './structure-cad';
 import { previewStructureMount, type StructureAddon } from './structure-mount';
 import { photoWallSchema } from './photo-wall-fit';
 import { photoWallCad } from './photo-wall-cad';
 import { base64ToUint8 } from './glb-box-builder';
+import {
+  computeScultaGeometryRevision,
+  currentGeometryRevision,
+  hasCurrentCadArtifacts,
+  hasExternalMeshLoad,
+  hashGlbOverrideBase64,
+  isDeformedMeshOnlySculta,
+  isExactCadEngine,
+  resolveScultaSourceAssets,
+} from './geometry-revision';
+import { loadCachedScultaGlb, matchesScultaGlb, saveCachedScultaGlb } from './sculta-glb-cache';
 import { appendBoothEditEntry, readBoothProcessFromNode } from './booth-process-state';
 import type { ReferenceSkinOptions } from './glb-wall-bend';
 import type { BasReliefDisplacementSpec } from './spec-to-sculta';
@@ -34,6 +50,7 @@ import {
 import {
   compileFallbackParametricAssembly,
   getScultaTemplateEntry,
+  matchingScultaTemplate,
   matchPromptToScultaTemplate,
   type ScultaCompiledAssemblyResult,
   type ScultaTemplateId,
@@ -68,9 +85,12 @@ function resolveActiveLevelId(nodes: Record<string, Record<string, unknown>>, fa
 
 export async function compileScultaViaApi(payload: {
   assemblyId: string;
+  assets?: Record<string, string>;
+  allowSelfIntersection?: boolean;
   photoCad?: boolean;
   photoWall?: Record<string, unknown>;
   name?: string;
+  category?: 'booth' | 'kiosk' | 'stand' | 'installation' | 'joinery' | 'wall-addon' | 'furniture' | 'ceiling-feature';
   templateId?: ScultaTemplateId;
   script?: string;
   params?: Record<string, number>;
@@ -106,20 +126,21 @@ export async function compileScultaViaApi(payload: {
     }
     return data;
   }
+  const requireSculta = !!payload.script?.trim() || !payload.templateId;
   try {
     const res = await fetch('/api/models/sculta', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, requireSculta }),
     });
-    if (res.ok) {
-      const data = (await res.json()) as ScultaCompiledAssemblyResult;
-      if (data?.ok && data.glbBase64 && data.manifest) {
-        return data;
-      }
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok && data.glbBase64 && data.manifest &&
+        (isExactCadEngine(data.engine) || (!requireSculta && data.templateId === payload.templateId))) {
+      return data;
     }
-  } catch {
-    // Offline or non-browser fallback
+    if (requireSculta) throw new Error(data?.error || 'Custom scripts require a Sculta CAD worker. No substitute was installed.');
+  } catch (error) {
+    if (requireSculta) throw error;
   }
   return compileFallbackParametricAssembly(payload);
 }
@@ -159,14 +180,18 @@ export async function generateScultaViaApi(payload: {
     }
     if (res.ok) {
       const data = (await res.json()) as ScultaCompiledAssemblyResult;
+      if (payload.baseScript && (!isExactCadEngine(data.engine) || data.templateId)) {
+        throw new Error('The edit returned a template. The existing assembly was kept.');
+      }
       if (data?.ok && data.glbBase64 && data.manifest) {
         return data;
       }
     }
   } catch (error) {
-    if (payload.forceDepthRelief) throw error;
+    if (payload.forceDepthRelief || payload.baseScript) throw error;
     // Fallback to matched template
   }
+  if (payload.baseScript) throw new Error('Sculta could not refine the existing assembly.');
   const matched = matchPromptToScultaTemplate(payload.prompt || payload.referenceImageTitle || '', payload.placement);
   const fallback = compileFallbackParametricAssembly({
     assemblyId,
@@ -190,11 +215,37 @@ function buildAssemblyMetadata(
   compiled: ScultaCompiledAssemblyResult,
   hostWall?: HostWallContextMm | null,
   refImage?: { dataUrl?: string; title?: string },
+  extra?: { meshOverrideHash?: string; forceDeformedMeshOnly?: boolean },
 ): ScultaAssemblyMetadata {
   const manifest = {
     ...compiled.manifest,
     projectedViews: compiled.projectedViews ?? compiled.manifest.projectedViews,
   };
+  const deformedMeshOnly =
+    Boolean(extra?.forceDeformedMeshOnly) ||
+    isDeformedMeshOnlySculta({
+      ...compiled,
+      sourceScript: compiled.script,
+      meshOverrideHash: extra?.meshOverrideHash,
+      hostWallContext: hostWall ?? undefined,
+    });
+  const geometryRevision = computeScultaGeometryRevision({
+    sourceScript: compiled.script,
+    params: compiled.params,
+    engine: compiled.engine,
+    curvedWallRadiusMm: compiled.curvedWallRadiusMm,
+    basReliefSpec: compiled.basReliefSpec,
+    hostWallContext: hostWall ?? null,
+    meshOverrideHash: extra?.meshOverrideHash,
+  });
+  manifest.designRevision = geometryRevision;
+  const exact = !deformedMeshOnly && isExactCadEngine(compiled.engine) &&
+    (!compiled.geometryRevision || compiled.geometryRevision === geometryRevision) &&
+    (!compiled.artifactRevision || compiled.artifactRevision === geometryRevision);
+  const safeStep = exact ? compiled.stepBase64 : undefined;
+  const safeSvg = exact ? compiled.svg : undefined;
+  const artifactRevision = safeStep || safeSvg ? geometryRevision : undefined;
+
   const raw: ScultaAssemblyMetadata = {
     ...(compiled.photoWall ? { photoWall: compiled.photoWall } : {}),
     engineVersion: compiled.engine === 'sculta-worker' ? 'sculta-0.4.6' : compiled.engine,
@@ -202,6 +253,7 @@ function buildAssemblyMetadata(
     sourceScript: compiled.script,
     params: compiled.params,
     paramSchema: compiled.paramSchema,
+    ...(compiled.sourceAssets ? { sourceAssets: compiled.sourceAssets } : {}),
     ...(hostWall ? { hostWallContext: hostWall } : {}),
     manifest,
     ...(compiled.previewPngBase64 ? { previewPngDataUrl: `data:image/png;base64,${compiled.previewPngBase64}` } : {}),
@@ -221,8 +273,12 @@ function buildAssemblyMetadata(
       : {}),
     ...(typeof compiled.aiSynthesized === 'boolean' ? { aiSynthesized: compiled.aiSynthesized } : {}),
     ...(compiled.aiNote ? { aiNote: compiled.aiNote } : {}),
-    ...(compiled.stepBase64 ? { stepBase64: compiled.stepBase64 } : {}),
-    ...(compiled.svg ? { blueprintSvg: compiled.svg } : {}),
+    geometryRevision,
+    ...(artifactRevision ? { artifactRevision } : {}),
+    ...(deformedMeshOnly ? { deformedMeshOnly: true } : {}),
+    ...(extra?.meshOverrideHash ? { meshOverrideHash: extra.meshOverrideHash } : {}),
+    ...(safeStep ? { stepBase64: safeStep } : {}),
+    ...(safeSvg ? { blueprintSvg: safeSvg } : {}),
     ...(typeof compiled.lintClean === 'boolean' ? { lintClean: compiled.lintClean } : {}),
     ...(compiled.lintFindings?.length ? { lintFindings: compiled.lintFindings } : {}),
     ...(compiled.booleanApproximate ? { booleanApproximate: true } : {}),
@@ -418,6 +474,11 @@ export async function installScultaWallAddon(opts: {
 export async function installScultaFloorAssembly(opts: {
   templateId?: ScultaTemplateId;
   script?: string;
+  category?: 'booth' | 'kiosk' | 'stand' | 'installation' | 'joinery' | 'wall-addon' | 'furniture' | 'ceiling-feature';
+  kind?: 'joinery' | 'booth';
+  subtype?: string;
+  boothGroupId?: string;
+  floorMode?: string;
   prompt?: string;
   locationDescription?: string;
   referenceImageDataUrl?: string;
@@ -428,6 +489,19 @@ export async function installScultaFloorAssembly(opts: {
   position?: [number, number, number];
   rotationY?: number;
   replaceNodeId?: string;
+  overrideGlbBase64?: string;
+  overridePreviewPngBase64?: string;
+  overrideOverallMm?: [number, number, number];
+  precompiled?: ScultaCompiledAssemblyResult;
+  stageLog?: Array<{
+    stage: string;
+    label: string;
+    partCount: number;
+    clashCount: number;
+    verified: boolean;
+    note?: string;
+  }>;
+  engineLabel?: string;
   onInvalidate?: () => void;
 }): Promise<{ nodeId: string; compiled: ScultaCompiledAssemblyResult } | null> {
   const scene = getScene();
@@ -443,8 +517,20 @@ export async function installScultaFloorAssembly(opts: {
   });
 
   const nodeId = existing ? opts.replaceNodeId! : uid('item');
-  const compiled =
-    opts.prompt || opts.referenceImageDataUrl
+  const resolvedKind = opts.kind ?? 'joinery';
+  const compiled = opts.precompiled
+    ? opts.precompiled
+    : opts.script
+      ? await compileScultaViaApi({
+          assemblyId: nodeId,
+          name: opts.name,
+          category: opts.category ?? (resolvedKind === 'booth' ? 'booth' : undefined),
+          script: opts.script,
+          params: opts.params,
+          includeStep: true,
+          includeSvg: opts.includeSvg ?? true,
+        })
+    : opts.prompt || opts.referenceImageDataUrl
       ? await generateScultaViaApi({
           assemblyId: nodeId,
           prompt: opts.prompt,
@@ -455,33 +541,111 @@ export async function installScultaFloorAssembly(opts: {
           applyReferenceSkin: false,
           includeStep: true,
         })
-      : opts.script
-        ? await compileScultaViaApi({
-            assemblyId: nodeId,
-            name: opts.name,
-            script: opts.script,
-            params: opts.params,
-            includeStep: true,
-            includeSvg: opts.includeSvg ?? true,
-          })
-        : await compileScultaViaApi({
-            assemblyId: nodeId,
-            name: opts.name,
-            templateId: opts.templateId ?? 'exhibition-booth',
-            params: opts.params,
-            includeStep: true,
-            includeSvg: opts.includeSvg,
-            includePng: true,
-          });
+      : await compileScultaViaApi({
+          assemblyId: nodeId,
+          name: opts.name,
+          category: opts.category ?? (resolvedKind === 'booth' ? 'booth' : undefined),
+          templateId: opts.templateId ?? 'exhibition-booth',
+          params: opts.params,
+          includeStep: true,
+          includeSvg: opts.includeSvg,
+          includePng: true,
+        });
 
-  const glbBytes = base64ToUint8(compiled.glbBase64);
+  const effectiveGlbBase64 = opts.overrideGlbBase64 ?? compiled.glbBase64;
+  const isMeshBacked = Boolean(opts.overrideGlbBase64) || hasExternalMeshLoad(compiled.script);
+  const meshOverrideHash = isMeshBacked ? hashGlbOverrideBase64(effectiveGlbBase64) : undefined;
+  const glbBytes = base64ToUint8(effectiveGlbBase64);
   const src = registerManagedGlbBlob(glbBytes);
-  const dimsM = dimensionsMFromManifest(compiled);
+  const sourceAssets = hasExternalMeshLoad(compiled.script)
+    ? resolveScultaSourceAssets(compiled.script, compiled.sourceAssets)
+    : null;
+  const effectiveCompiled: ScultaCompiledAssemblyResult = {
+    ...compiled,
+    sourceAssets: sourceAssets ?? undefined,
+    previewPngBase64: opts.overridePreviewPngBase64 ?? compiled.previewPngBase64,
+  };
+  const dimsM: [number, number, number] = opts.overrideOverallMm
+    ? [
+        Math.max(0.05, Number((opts.overrideOverallMm[0] / 1000).toFixed(4))),
+        Math.max(0.05, Number((opts.overrideOverallMm[2] / 1000).toFixed(4))),
+        Math.max(0.05, Number((opts.overrideOverallMm[1] / 1000).toFixed(4))),
+      ]
+    : dimensionsMFromManifest(compiled);
   const displayName = opts.name || compiled.manifest.name || 'Parametric Joinery';
-  const scultaMeta = buildAssemblyMetadata(compiled, null, {
-    dataUrl: opts.referenceImageDataUrl,
-    title: opts.referenceImageTitle,
-  });
+  const scultaMeta = buildAssemblyMetadata(
+    effectiveCompiled,
+    null,
+    {
+      dataUrl: opts.referenceImageDataUrl,
+      title: opts.referenceImageTitle,
+    },
+    isMeshBacked ? { meshOverrideHash, forceDeformedMeshOnly: true } : undefined,
+  );
+  if (scultaMeta.deformedMeshOnly && scultaMeta.geometryRevision) {
+    void saveCachedScultaGlb(scultaMeta.geometryRevision, glbBytes);
+  }
+  const resolvedSubtype =
+    opts.subtype ??
+    compiled.templateId ??
+    (resolvedKind === 'booth' ? 'free-sculta-booth' : 'custom-joinery');
+  const boothMeta =
+    resolvedKind === 'booth'
+      ? {
+          placementId: nodeId,
+          boothGroupId: opts.boothGroupId ?? nodeId,
+          boothTitle: displayName,
+          floorMode: opts.floorMode ?? 'raised-rect-plinth',
+        }
+      : {};
+
+  const nowIso = new Date().toISOString();
+  const buildModel = opts.engineLabel ?? (scultaMeta.deformedMeshOnly ? 'Booth mesh' : 'Staged Clay CAD');
+  const partCount = compiled.manifest.instances?.length ??
+    compiled.manifest.parts.reduce((sum, part) => sum + (part.qty ?? 1), 0);
+  const clashCount = compiled.manifest.clashCount;
+  const persistedProcess: PersistedBoothProcess | undefined =
+    opts.stageLog && opts.stageLog.length > 0
+      ? {
+          version: 1,
+          boothGroupId: opts.boothGroupId ?? nodeId,
+          title: displayName,
+          status: 'completed',
+          modelUsed: buildModel,
+          exportStatus: scultaMeta.deformedMeshOnly ? 'mesh-only' :
+            hasCurrentCadArtifacts(scultaMeta) && scultaMeta.stepBase64 && scultaMeta.blueprintSvg ? 'complete' : 'missing-step-svg',
+          referenceImageDataUrl: opts.referenceImageDataUrl,
+          referenceImageTitle: opts.referenceImageTitle,
+          previewPngDataUrl: effectiveCompiled.previewPngBase64
+            ? `data:image/png;base64,${effectiveCompiled.previewPngBase64}`
+            : undefined,
+          stages: opts.stageLog.map((s) => ({
+            id: s.stage,
+            shortLabel: s.label,
+            title: s.label,
+            status: 'done' as const,
+            detail: s.note,
+            partCount: s.partCount,
+            clashCount: s.clashCount,
+          })),
+          stagesCompleted: opts.stageLog.length,
+          totalStages: opts.stageLog.length,
+          warnings: compiled.manifest.warnings ?? [],
+          editHistory: [
+            {
+              id: makeBoothEditId('build'),
+              at: nowIso,
+              kind: 'build',
+              summary: `Built ${scultaMeta.deformedMeshOnly ? 'booth mesh' : 'booth'} (${partCount} ${partCount === 1 ? 'part' : 'parts'} · ${clashCount} ${clashCount === 1 ? 'clash' : 'clashes'})`,
+              partCount,
+              clashCount,
+              modelUsed: buildModel,
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }
+      : undefined;
 
   if (existing) {
     const prevAsset = (existing.asset ?? {}) as Record<string, unknown>;
@@ -498,9 +662,11 @@ export async function installScultaFloorAssembly(opts: {
       metadata: {
         ...prevMeta,
         customModel: true,
-        kind: 'joinery',
-        subtype: compiled.templateId ?? prevMeta.subtype ?? 'custom-joinery',
+        kind: resolvedKind,
+        subtype: opts.subtype ?? compiled.templateId ?? prevMeta.subtype ?? (resolvedKind === 'booth' ? 'free-sculta-booth' : 'custom-joinery'),
+        ...boothMeta,
         scultaAssembly: scultaMeta,
+        ...(persistedProcess ? { boothProcess: persistedProcess } : {}),
       },
     });
   } else {
@@ -535,10 +701,12 @@ export async function installScultaFloorAssembly(opts: {
       metadata: {
         source: 'sculta-parametric',
         pieceId: nodeId,
-        kind: 'joinery',
-        subtype: compiled.templateId ?? 'custom-joinery',
+        kind: resolvedKind,
+        subtype: resolvedSubtype,
         customModel: true,
+        ...boothMeta,
         scultaAssembly: scultaMeta,
+        ...(persistedProcess ? { boothProcess: persistedProcess } : {}),
       },
     });
     scene.createNodes([{ node: parsed as AnyNode, parentId: levelId }]);
@@ -586,6 +754,7 @@ async function compileStructure(
       body: JSON.stringify({
         assemblyId,
         script,
+        params,
         category,
         name: design.kind === 'shell' ? 'Sculpted shell' : 'Slatted canopy',
         includeStep: !preview,
@@ -705,7 +874,8 @@ async function writeStructure(opts: StructureSave) {
           ...(design.platformLed ? { platformLed: true } : {}),
         },
       },
-      scultaAssembly: buildAssemblyMetadata(compiled, latestWall?.context ?? null),
+      // These structures mount tangent to the host. Their CAD has never been wall-bent.
+      scultaAssembly: buildAssemblyMetadata(compiled),
     },
   };
   if (existing) scene.updateNode(nodeId, patch);
@@ -753,6 +923,7 @@ export function openSavedPhotoWall(nodeId: string) {
 export async function recompileScultaItemNode(
   nodeId: string,
   updates: {
+    replacement?: PascalReplacement;
     photoWall?: Record<string, unknown>;
     expectedNode?: Record<string, unknown>;
     expectedWall?: string;
@@ -775,6 +946,24 @@ export async function recompileScultaItemNode(
   const meta = (node.metadata ?? {}) as Record<string, unknown>;
   const prev = meta.scultaAssembly as ScultaAssemblyMetadata | undefined;
   if (!prev) return null;
+
+  const replacement = updates.replacement;
+  if (replacement && (replacement.sourceScript !== prev.sourceScript || !updates.script ||
+      !/^[A-Za-z_]\w*$/.test(replacement.part.scriptTarget) ||
+      new RegExp('^\\s*'+replacement.part.scriptTarget+'\\s*=', 'm').test(updates.script))) {
+    throw Error('Reopen the booth and select an applied component before converting it.');
+  }
+  const wasHybrid = hasExternalMeshLoad(prev.sourceScript);
+  const needsAssets = hasExternalMeshLoad(updates.script ?? prev.sourceScript);
+  const assets = needsAssets ? resolveScultaSourceAssets(updates.script ?? prev.sourceScript, prev.sourceAssets) : undefined;
+  if ((wasHybrid || needsAssets) && (
+    !updates.script?.trim() || updates.prompt || updates.referenceImageDataUrl ||
+    updates.photoWall || updates.applyReferenceSkin !== undefined || assets === null
+  )) {
+    throw new Error(
+      'Hybrid edits require the original binary mesh assets. Use Edit Parts on a booth saved with its source meshes.',
+    );
+  }
 
   const structure = structureMetadata(node);
   if (structure) {
@@ -839,7 +1028,7 @@ export async function recompileScultaItemNode(
       includeStep: true,
     });
   } else {
-    const templateId = updates.script ? undefined : (prev.templateId as ScultaTemplateId | undefined);
+    const templateId = updates.script ? undefined : matchingScultaTemplate(prev);
     const nextScript = updates.script ?? (!prev.photoWall && !templateId && prev.sourceScript ? applyScultaParamOverrides(prev.sourceScript, mergedParams).script : undefined);
     const isCyl = !hostWall && /revolve\(|sculpted_core|tulip/i.test(nextScript ?? prev.sourceScript ?? '');
     const refSkin: ReferenceSkinOptions | null =
@@ -853,19 +1042,26 @@ export async function recompileScultaItemNode(
     compiled = await compileScultaViaApi({
       assemblyId: nodeId,
       photoWall: photoWall ?? prev.photoWall,
+      ...(assets ? { assets, allowSelfIntersection: true, category: 'booth' as const } : {}),
       name: typeof node.name === 'string' ? node.name : prev.manifest?.name,
       templateId,
       script: nextScript,
-      params: mergedParams,
+      params: updates.script ? updates.params : mergedParams,
       hostWall,
       referenceSkin: refSkin,
       basRelief: (prev.basReliefSpec as BasReliefDisplacementSpec | undefined) ?? null,
-      referenceImageDataUrl: nextRefUrl,
-      includeStep: true,
-      includeSvg: Boolean(updates.script || prev.blueprintSvg),
+      referenceImageDataUrl: assets ? undefined : nextRefUrl,
+      includeStep: !assets,
+      includeSvg: !assets && Boolean(updates.script || prev.blueprintSvg),
       includePng: true,
       boqRef: prev.manifest?.boqRef,
     });
+    // Keep the inputs for Undo even when the last mesh was removed, but only
+    // send the assets actually loaded by each script to the compiler.
+    if (prev.sourceAssets && updates.script) compiled = { ...compiled, sourceAssets: prev.sourceAssets };
+    if ((assets || replacement) && (compiled.engine !== 'sculta-worker' || compiled.script.trim() !== nextScript?.trim())) {
+      throw new Error('Sculta could not rebuild the selected parts from their original meshes.');
+    }
   }
 
   const latest = getScene().nodes;
@@ -880,7 +1076,10 @@ export async function recompileScultaItemNode(
   const nextMeta: ScultaAssemblyMetadata = buildAssemblyMetadata(compiled, hostWall, {
     dataUrl: nextRefUrl,
     title: nextRefTitle,
-  });
+  }, assets ? { meshOverrideHash: hashGlbOverrideBase64(compiled.glbBase64), forceDeformedMeshOnly: true } : undefined);
+  if (assets && nextMeta.geometryRevision) {
+    void saveCachedScultaGlb(nextMeta.geometryRevision, glbBytes);
+  }
 
   const existingProcess = readBoothProcessFromNode(node);
   let nextBoothProcess = existingProcess;
@@ -923,6 +1122,13 @@ export async function recompileScultaItemNode(
         updatedAt: new Date().toISOString(),
       };
     }
+    nextBoothProcess = {
+      ...nextBoothProcess!,
+      revision: (existingProcess.revision ?? 1) + 1,
+      exportStatus: nextMeta.deformedMeshOnly ? 'mesh-only' :
+        hasCurrentCadArtifacts(nextMeta) && nextMeta.stepBase64 && nextMeta.blueprintSvg ? 'complete' : 'missing-step-svg',
+      previewPngDataUrl: previewUrl,
+    };
   }
 
   const patch: Record<string, unknown> = {
@@ -949,10 +1155,51 @@ export async function recompileScultaItemNode(
     patch.rotation = pose.rotation;
   }
 
-  scene.updateNode(nodeId, patch);
+  const created = replacement ? installReplacement(nodeId, node, replacement) : [];
+  try {
+    scene.updateNode(nodeId, patch);
+  } catch (err) {
+    if (created.length) scene.deleteNodes(created);
+    throw err;
+  }
   (scene as unknown as { markDirty?: (id: string) => void }).markDirty?.(nodeId);
   updates.onInvalidate?.();
   return compiled;
+}
+
+/** Recover the saved mesh without mutating its part manifest, preview, or edit history. */
+export async function recoverScultaMeshGlb(
+  nodeId: string,
+  sculta: ScultaAssemblyMetadata,
+): Promise<Uint8Array | null> {
+  const revision = currentGeometryRevision(sculta);
+  if (sculta.geometryRevision && sculta.geometryRevision !== revision) return null;
+  const cached = await loadCachedScultaGlb(revision);
+  if (cached && matchesScultaGlb(cached, sculta.meshOverrideHash)) return cached;
+
+  // IndexedDB can be empty after a browser change. Only the original inputs
+  // can replay a Hybrid edit. Never remesh the already finished GLB.
+  if (!sculta.meshOverrideHash || !hasExternalMeshLoad(sculta.sourceScript)) return null;
+  const assets = resolveScultaSourceAssets(sculta.sourceScript, sculta.sourceAssets);
+  if (!assets) return null;
+  const compiled = await compileScultaViaApi({
+    assemblyId: nodeId,
+    name: sculta.manifest?.name,
+    category: 'booth',
+    script: sculta.sourceScript,
+    assets,
+    allowSelfIntersection: true,
+    includePng: false,
+    includeStep: false,
+    includeSvg: false,
+  });
+  const bytes = base64ToUint8(compiled.glbBase64);
+  if (compiled.engine !== 'sculta-worker' || compiled.script?.trim() !== sculta.sourceScript.trim() ||
+      hashGlbOverrideBase64(compiled.glbBase64) !== sculta.meshOverrideHash || !matchesScultaGlb(bytes)) {
+    throw new Error('The rebuilt mesh does not match the saved model revision.');
+  }
+  void saveCachedScultaGlb(revision, bytes);
+  return bytes;
 }
 
 /** Rebuilds an ephemeral GLB blob URL for a persisted Sculta ItemNode after reload. */
@@ -969,6 +1216,24 @@ export async function rehydrateScultaItemNode(
     if (JSON.stringify(structureMetadata(current)) !== JSON.stringify(structure)) return false;
     return !!(await writeStructure({ ...structure, itemId: nodeId }));
   }
+  const needsCachedGlb = hasExternalMeshLoad(sculta.sourceScript) || Boolean(sculta.meshOverrideHash);
+  if (needsCachedGlb) {
+    const expectedRev = currentGeometryRevision(sculta);
+    const bytes = await recoverScultaMeshGlb(nodeId, sculta);
+    if (!bytes) return false;
+    const latest = getScene().nodes[nodeId];
+    const latestMeta = latest?.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined;
+    if (
+      !latestMeta?.scultaAssembly ||
+      currentGeometryRevision(latestMeta.scultaAssembly) !== expectedRev
+    ) {
+      return false;
+    }
+    const src = registerManagedGlbBlob(bytes);
+    const prevAsset = (latest.asset ?? {}) as Record<string, unknown>;
+    getScene().updateNode(nodeId, { asset: { ...prevAsset, src } });
+    return true;
+  }
   const isCyl = !sculta.hostWallContext && /revolve\(|sculpted_core|tulip/i.test(sculta.sourceScript ?? '');
   const refSkin: ReferenceSkinOptions | null =
     sculta.referenceImageDataUrl && sculta.referenceSkinEnabled === true
@@ -978,23 +1243,40 @@ export async function rehydrateScultaItemNode(
           projection: isCyl ? 'cylindrical' : 'planar-front',
         }
       : null;
-  const res = await compileScultaViaApi({
-    assemblyId: nodeId,
-    photoWall: sculta.photoWall,
-    name: typeof node.name === 'string' ? node.name : sculta.manifest?.name,
-    templateId: sculta.templateId as ScultaTemplateId | undefined,
-    script: sculta.templateId ? undefined : sculta.sourceScript,
-    params: sculta.params,
-    hostWall: sculta.hostWallContext ?? null,
-    referenceSkin: refSkin,
-    basRelief: (sculta.basReliefSpec as BasReliefDisplacementSpec | undefined) ?? null,
-    referenceImageDataUrl: sculta.referenceImageDataUrl,
-    includeStep: Boolean(sculta.stepBase64),
-    includePng: true,
-  });
+  const templateId = matchingScultaTemplate(sculta);
+  let res: ScultaCompiledAssemblyResult;
+  try {
+    res = await compileScultaViaApi({
+      assemblyId: nodeId,
+      photoWall: sculta.photoWall,
+      name: typeof node.name === 'string' ? node.name : sculta.manifest?.name,
+      templateId,
+      script: templateId ? undefined : sculta.sourceScript,
+      params: sculta.params,
+      hostWall: sculta.hostWallContext ?? null,
+      referenceSkin: refSkin,
+      basRelief: (sculta.basReliefSpec as BasReliefDisplacementSpec | undefined) ?? null,
+      referenceImageDataUrl: sculta.referenceImageDataUrl,
+      includeStep: Boolean(sculta.stepBase64),
+      includeSvg: Boolean(sculta.blueprintSvg),
+      includePng: true,
+    });
+  } catch (err) {
+    if (/\bload\s*\(/.test(sculta.sourceScript ?? '')) {
+      return false;
+    }
+    throw err;
+  }
+  const latest = getScene().nodes[nodeId];
+  const latestMeta = latest?.metadata as { scultaAssembly?: ScultaAssemblyMetadata } | undefined;
+  if (!latestMeta?.scultaAssembly ||
+      currentGeometryRevision(latestMeta.scultaAssembly) !== currentGeometryRevision(sculta)) return false;
+  if (isDeformedMeshOnlySculta(sculta) && !isDeformedMeshOnlySculta(res)) {
+    throw new Error('Sculta did not restore the saved curved or relief surface.');
+  }
   const src = registerManagedGlbBlob(base64ToUint8(res.glbBase64));
   const dimsM = dimensionsMFromManifest(res);
-  const prevAsset = (node.asset ?? {}) as Record<string, unknown>;
+  const prevAsset = (latest.asset ?? {}) as Record<string, unknown>;
   const rehydratedMeta = buildAssemblyMetadata(
     {
       ...res,
@@ -1010,9 +1292,141 @@ export async function rehydrateScultaItemNode(
   getScene().updateNode(nodeId, {
     asset: { ...prevAsset, src, dimensions: dimsM },
     metadata: {
-      ...meta,
+      ...latestMeta,
       scultaAssembly: rehydratedMeta,
     },
   });
   return true;
+}
+
+/**
+ * Installs selectable, movable, swappable CC-BY-4.0 commercial furniture GLBs
+ * alongside a clean CAD booth, converting booth-local Sculta Z-up mm coords into
+ * Pascal world Y-up meters.
+ */
+export function installBoothLibraryFurniture(opts: {
+  boothGroupId: string;
+  boothPosition: [number, number, number];
+  boothRotationY: number;
+  floorHeightMm?: number;
+  items: BoothLibraryFurnitureItem[];
+  onInvalidate?: () => void;
+}): string[] {
+  if (!opts.items.length) return [];
+  const scene = getScene();
+  const nodes = scene.nodes ?? {};
+  const parent = nodes[opts.boothGroupId]?.parentId;
+  const levelId = resolveActiveLevelId(nodes, typeof parent === 'string' ? parent : undefined);
+  if (!levelId) return [];
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const createdIds: string[] = [];
+  const ops: Array<{ node: AnyNode; parentId: string }> = [];
+
+  for (const item of opts.items) {
+    const entry = COMMERCIAL_GLB_BY_SLUG.get(item.slug);
+    if (!entry) continue;
+    const scale = Math.max(0.4, Math.min(2.0, Number(item.scale) || 1));
+    // Sculta Z-up mm (x, y, z) -> glTF/Pascal local Y-up meters (x/1000, z/1000, -y/1000)
+    const [wx, wz] = worldPlan([item.xMm, item.yMm], opts.boothPosition, opts.boothRotationY);
+    const ly = (item.zMm ?? opts.floorHeightMm ?? 90) / 1000;
+    const wy = Number((opts.boothPosition[1] + ly).toFixed(4));
+    const rotY = Number((opts.boothRotationY + (item.yawDeg * Math.PI) / 180).toFixed(5));
+    const nodeId = uid('item');
+    const dims: [number, number, number] = [
+      Number((entry.dimensionsM[0] * scale).toFixed(4)),
+      Number((entry.dimensionsM[1] * scale).toFixed(4)),
+      Number((entry.dimensionsM[2] * scale).toFixed(4)),
+    ];
+    const absSrc = entry.src.startsWith('http') ? entry.src : `${origin}${entry.src}`;
+    const absThumb = entry.thumbnail && !entry.thumbnail.startsWith('http') ? `${origin}${entry.thumbnail}` : entry.thumbnail;
+    ops.push({
+      parentId: levelId,
+      node: ItemNode.parse({
+        id: nodeId,
+        name: entry.name,
+        parentId: levelId,
+        position: [wx, wy, wz],
+        rotation: [0, rotY, 0],
+        asset: {
+          id: entry.id || entry.slug,
+          category: 'furniture',
+          name: entry.name,
+          thumbnail: absThumb || '',
+          src: absSrc,
+          dimensions: dims,
+          scale: [scale, scale, scale],
+          rotation: [0, 0, 0],
+        },
+        metadata: {
+          source: 'booth-library-furniture',
+          pieceId: nodeId,
+          boothGroupId: opts.boothGroupId,
+          commercialSlug: entry.slug,
+          kind: 'furniture',
+          subtype: entry.subtypes[0] ?? 'furniture',
+        },
+      }) as AnyNode,
+    });
+    createdIds.push(nodeId);
+  }
+
+  if (ops.length > 0) {
+    scene.createNodes(ops);
+    opts.onInvalidate?.();
+  }
+  return createdIds;
+}
+
+export type PascalReplacement = {
+  sourceScript: string;
+  part: EditableBoothPart;
+  target: { wall: NativeWall; rise: number; thickness: number } | { slug: string; yawDeg: number };
+};
+
+function installReplacement(id: string, node: Record<string, unknown>, replacement: PascalReplacement) {
+  const { part, target } = replacement;
+  const scene = getScene();
+  const level = node.parentId;
+  if (typeof level !== 'string' || scene.nodes[level]?.type !== 'level') throw Error('Place the booth on a level first.');
+  const pos = node.position as [number, number, number];
+  const rot = (node.rotation ?? [0,0,0]) as number[];
+  if (!pos || rot[0] || rot[2] || (node.scale as number[] | undefined)?.some(s => s !== 1)) {
+    throw Error('Apply the booth scale and keep it upright before converting a part.');
+  }
+  const yaw = rot[1] ?? 0;
+  const {length,depth,z,Z,point,center,alongX} = partFrame(part);
+  if ('slug' in target) {
+    const entry = COMMERCIAL_GLB_BY_SLUG.get(target.slug);
+    if (!entry) throw Error('The catalog entry is unavailable.');
+    const [w,h] = entry.dimensionsM;
+    const scale = Math.min(2, length/(1000*w),(Z-z)/(1000*h));
+    if (scale < .4) throw Error('The selected area is too small for this item.');
+    const ids = installBoothLibraryFurniture({
+      boothGroupId:id, boothPosition:pos, boothRotationY:yaw,
+      items:[{id:part.scriptTarget, slug:target.slug,xMm:center[0],yMm:center[1],zMm:z,
+        yawDeg:target.yawDeg+(alongX?0:90),scale}],
+    });
+    if (!ids.length) throw Error('Could not place this catalog item.');
+    return ids;
+  }
+  // Pascal walls start at level elevation. Keep suspended bands in Sculta.
+  if (Math.abs(pos[1]) > .001 || z < -1 || z > 601 || Z-z < 300) throw Error('Only floor-standing components can become level walls.');
+  const curved = target.wall === 'arc' || target.wall === 'curvedGlass';
+  const glass = target.wall === 'glass' || target.wall === 'curvedGlass';
+  const {chord,offset,thickness} = wallSection(length,depth,curved?target.rise:0,target.thickness);
+  if (curved && Math.abs(offset) <= Math.min(30,Math.max(5,chord*.005))) {
+    throw Error('Increase the bend so Pascal retains the curved wall.');
+  }
+  const base = curved ? target.rise/2-offset : 0;
+  const wall = WallNode.parse({
+    id:uid('wall'),parentId:level,name:wallTypes[target.wall],
+    start:worldPlan(point(-chord/2,base),pos,yaw),end:worldPlan(point(chord/2,base),pos,yaw),
+    curveOffset:-offset/1000,thickness:thickness/1000,height:Z/1000,
+    ...(glass ? {material:{preset:'glass'}} : {materialPreset:'white'}),
+    metadata:{source:'hybrid-booth-wall',boothGroupId:id,physicalWallId:id+'_'+part.scriptTarget,
+      wallClassification:glass?'GLASS_PARTITION':curved?'CURVED_WALL':'WALL'},
+  });
+  scene.createNodes([{node:wall,parentId:level}]);
+  return [wall.id];
 }

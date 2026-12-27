@@ -8,6 +8,7 @@
     "start": "next start -p 3003",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "verify:sculta": "node scripts/verify-sculta.mjs",
     "verify:mupdf-pure": "vitest run --root ../../packages/extraction-mupdf"
   },
   "dependencies": {

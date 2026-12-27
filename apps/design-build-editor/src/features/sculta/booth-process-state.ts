@@ -32,7 +32,12 @@ export type BoothEditLogKind =
 export interface BoothDesignCheckRecord {
   round: number;
   at: string;
-  score: number;
+  /** True ONLY when both Reference Photo + 4-view render were scored by validated AI output. */
+  scored?: boolean;
+  /** Visual likeness score (0..100), or null when unscored (geometry-only check). */
+  score: number | null;
+  visualPassed?: boolean;
+  fabricationReady?: boolean;
   passed: boolean;
   verdict: string;
   matchedFeatures: string[];
@@ -42,6 +47,7 @@ export interface BoothDesignCheckRecord {
   partCount: number;
   clashCount: number;
   floatingCount: number;
+  workshopWarningCount?: number;
   modelUsed?: string | null;
 }
 
@@ -73,7 +79,12 @@ export interface PersistedBoothAnchor {
 export interface PersistedBoothResumeState {
   plan: ProgressiveBuildPlan;
   stages: ProgressiveStageStep[];
+  /** Exact resumed execution phase so Resume only runs unfinished work. */
+  phase?: 'stages' | 'design-check' | 'develop' | 'finalize';
   nextStageIndex: number;
+  devRound?: number;
+  maxDevRounds?: number;
+  geometryKey?: string;
   failedStagesSummary: string[];
   usedModels: string[];
   hasFinalStepSvg: boolean;
@@ -83,6 +94,10 @@ export interface PersistedBoothResumeState {
 export interface PersistedBoothProcess {
   version: 1;
   boothGroupId: string;
+  /** Monotonically incremented on every accepted geometry or process mutation to block stale async overwrites. */
+  revision?: number;
+  /** Status of STEP/SVG fabrication artifacts on the latest revision. */
+  exportStatus?: 'complete' | 'missing-step-svg' | 'mesh-only';
   title: string;
   status: 'building' | 'paused' | 'completed';
   modelUsed: string | null;
@@ -128,7 +143,11 @@ export function readBoothProcessFromNode(
       referenceImageTitle: raw.referenceImageTitle || sculta?.referenceImageTitle,
       previewPngDataUrl: raw.previewPngDataUrl || sculta?.previewPngDataUrl,
       editHistory: Array.isArray(raw.editHistory) ? raw.editHistory : [],
-      designChecks: Array.isArray(raw.designChecks) ? raw.designChecks : [],
+      // Pre-audit scores could be synthetic, even after billing failures.
+      designChecks: (raw.designChecks ?? []).map(c => c.scored === undefined
+        ? { ...c, scored: false, score: null, passed: false, visualPassed: false,
+            fabricationReady: false, verdict: 'Legacy result. Run a new design check.' }
+        : c),
       warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
     };
   }
@@ -231,6 +250,7 @@ export function appendBoothEditEntry(
     ...(opts?.resumeState !== undefined ? { resumeState: opts.resumeState } : {}),
     ...(opts?.designChecks ? { designChecks: opts.designChecks.slice(-12) } : {}),
     editHistory: [...prev.editHistory, nextEntry].slice(-MAX_EDIT_HISTORY),
+    revision: (prev.revision ?? 1) + 1,
     updatedAt: now,
   };
 }

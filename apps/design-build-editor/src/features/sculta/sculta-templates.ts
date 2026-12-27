@@ -14,6 +14,7 @@ import {
   type AssemblyProjectedViews,
   type FabricationAssemblyManifest,
   type HostWallContextMm,
+  type ScultaAssemblyMetadata,
   type ScultaCompilePartPayload,
   type ScultaLintFinding,
   type ScultaParamSpec,
@@ -381,6 +382,15 @@ export const SCULTA_TEMPLATE_CATALOG: readonly ScultaTemplateCatalogEntry[] = [
 
 export function getScultaTemplateEntry(id: string): ScultaTemplateCatalogEntry | undefined {
   return SCULTA_TEMPLATE_CATALOG.find((t) => t.id === id);
+}
+
+/** Old fallback saves sometimes carry a template ID alongside an unrelated custom source. */
+export function matchingScultaTemplate(meta: ScultaAssemblyMetadata): ScultaTemplateId | undefined {
+  const entry = meta.templateId && getScultaTemplateEntry(meta.templateId);
+  if (!entry) return undefined;
+  return !meta.sourceScript || buildScultaTemplateScript(entry.id, meta.params, meta.hostWallContext) === meta.sourceScript
+    ? entry.id
+    : undefined;
 }
 
 const MAT_RGB: Record<string, { rgb: [number, number, number]; metallic?: number; roughness?: number; alpha?: number; emissive?: [number, number, number] }> = {
@@ -1870,6 +1880,8 @@ export function buildScultaTemplateScript(
 }
 
 export interface ScultaCompiledAssemblyResult {
+  /** Original load() inputs before slicing, smoothing or component transforms. */
+  sourceAssets?: Record<string, string>;
   photoWall?: Record<string, unknown>;
   ok: true;
   engine: 'sculta-worker' | 'sculta-cli' | 'parametric-ts';
@@ -1904,6 +1916,12 @@ export interface ScultaCompiledAssemblyResult {
   basReliefSpec?: Record<string, unknown>;
   /** Optional 3-axis CNC grayscale relief heightmap PNG (base64, extracted via Depth Anything V2 Small). */
   cncHeightmapPngBase64?: string;
+  /** Deterministic revision fingerprint binding GLB/STEP/SVG exports to this exact compiled geometry. */
+  geometryRevision?: string;
+  /** Revision fingerprint of embedded stepBase64 / svg artifacts. */
+  artifactRevision?: string;
+  /** True when post-CAD mesh deformation (curved wall bend / bas-relief) invalidates flat STEP/SVG exports. */
+  deformedMeshOnly?: boolean;
 }
 
 export function compileFallbackParametricAssembly(opts: {
@@ -1918,10 +1936,14 @@ export function compileFallbackParametricAssembly(opts: {
   standards?: Partial<WorkshopStandards>;
 }): ScultaCompiledAssemblyResult {
   const started = Date.now();
-  const templateId: ScultaTemplateId = opts.templateId ?? 'reception-counter';
+  const templateId = opts.templateId;
+  if (!templateId || opts.script?.trim()) {
+    throw new Error('Offline compilation requires an explicit template. Custom scripts require the Sculta CAD worker.');
+  }
   const entry = getScultaTemplateEntry(templateId);
+  if (!entry) throw new Error('Unknown Sculta template.');
   const resolvedParams = resolveTemplateParams(templateId, opts.params, opts.hostWall);
-  const script = opts.script?.trim() || buildScultaTemplateScript(templateId, resolvedParams, opts.hostWall);
+  const script = buildScultaTemplateScript(templateId, resolvedParams, opts.hostWall);
   const fallbackParts = buildTemplateFallbackParts(templateId, resolvedParams, opts.hostWall);
 
   const glbBytes = buildMultiPartGlbBytes(fallbackParts);

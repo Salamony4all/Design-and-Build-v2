@@ -33,6 +33,8 @@ export interface BoothDraftState {
   } | null;
 }
 
+export type ModelStudioTab = 'workspace' | 'upload-glb' | 'ai-booth' | 'booth-deterministic';
+
 export interface PlacementPickState {
   active: boolean;
   target: PlacementPickTarget | null;
@@ -47,6 +49,10 @@ export interface PlacementPickState {
   pendingBoothAutoBuild: boolean;
   /** Persisted AI Booth form draft so picking a 3D spot never clears the uploaded photo. */
   boothDraft: BoothDraftState;
+  /** Requested "+ New Model" tab to open as soon as ViewerToolbar is mounted. */
+  pendingModelStudioTab: ModelStudioTab | null;
+  /** Preloaded photo passed into BoothDeterministicStudio from the landing page. */
+  deterministicDraftPhoto: { dataUrl: string; title: string } | null;
 
   startPick: (target: PlacementPickTarget) => void;
   setHoverPoint: (pt: PickedPlacementPoint | null) => void;
@@ -55,6 +61,9 @@ export interface PlacementPickState {
   consumePendingBoothAutoBuild: () => void;
   clearBoothPoint: () => void;
   setBoothDraft: (patch: Partial<BoothDraftState>) => void;
+  requestOpenModelStudio: (tab: ModelStudioTab, photo?: { dataUrl: string; title: string } | null) => void;
+  consumePendingModelStudioTab: () => void;
+  consumeDeterministicDraftPhoto: () => void;
   resetBoothSession: () => void;
   cancelPick: () => void;
 }
@@ -69,6 +78,8 @@ export const usePlacementPickStore = create<PlacementPickState>((set) => ({
   boothResetVersion: 0,
   pendingBoothAutoBuild: false,
   boothDraft: { prompt: '', refImg: null, lastBuilt: null },
+  pendingModelStudioTab: null,
+  deterministicDraftPhoto: null,
 
   startPick: (target) =>
     set({
@@ -104,6 +115,26 @@ export const usePlacementPickStore = create<PlacementPickState>((set) => ({
       boothDraft: { ...s.boothDraft, ...patch },
     })),
 
+  requestOpenModelStudio: (tab, photo = null) =>
+    set((s) => ({
+      active: false,
+      target: null,
+      hoverPoint: null,
+      pickedBoothPoint: null,
+      pendingBoothAutoBuild: false,
+      pendingModelStudioTab: tab,
+      ...(tab === 'ai-booth'
+        ? { boothDraft: { prompt: '', refImg: photo ?? null, lastBuilt: null } }
+        : tab === 'booth-deterministic'
+          ? { deterministicDraftPhoto: photo ?? null }
+          : {}),
+      ...(photo ? {} : { boothResetVersion: s.boothResetVersion + 1 }),
+    })),
+
+  consumePendingModelStudioTab: () => set({ pendingModelStudioTab: null }),
+
+  consumeDeterministicDraftPhoto: () => set({ deterministicDraftPhoto: null }),
+
   resetBoothSession: () =>
     set((s) => ({
       active: false,
@@ -112,6 +143,7 @@ export const usePlacementPickStore = create<PlacementPickState>((set) => ({
       pickedBoothPoint: null,
       pendingBoothAutoBuild: false,
       boothDraft: { prompt: '', refImg: null, lastBuilt: null },
+      deterministicDraftPhoto: null,
       boothResetVersion: s.boothResetVersion + 1,
     })),
 

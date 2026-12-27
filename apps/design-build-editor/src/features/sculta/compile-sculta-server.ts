@@ -40,6 +40,8 @@ import {
   enhanceScultaGlbMaterials,
   type ReferenceSkinOptions,
 } from './glb-wall-bend';
+import { computeScultaGeometryRevision, isDeformedMeshOnlySculta } from './geometry-revision';
+import { flattenScultaListExpressions } from './sculta-list-flatten';
 import type { BasReliefDisplacementSpec, BasReliefHeightmapGrid } from './spec-to-sculta';
 
 /**
@@ -51,6 +53,8 @@ export async function tryExtractDepthReliefHeightmap(
   imageDataUrl: string | undefined,
   cropUV?: [number, number, number, number],
   photoCad = false,
+  signal?: AbortSignal,
+  options?: { detrendPlane?: boolean; rawDepth?: boolean },
 ): Promise<(BasReliefHeightmapGrid & { photo?: { width: number; height: number; rgbBase64: string; traces?: unknown } }) | null> {
   const workerUrl = process.env.DEPTH_WORKER_URL?.trim();
   if (!workerUrl || !imageDataUrl) return null;
@@ -66,10 +70,11 @@ export async function tryExtractDepthReliefHeightmap(
         cropUV,
         gridSize: 160,
         photoCad,
-        detrendPlane: true,
+        detrendPlane: options?.detrendPlane ?? true,
+        rawDepth: options?.rawDepth ?? false,
         localContrast: 0.42,
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: workerSignal(signal),
     });
     if (!upstream.ok) return null;
     const data = (await upstream.json()) as {
@@ -95,6 +100,7 @@ export async function tryExtractDepthReliefHeightmap(
       ...(photoCad && data.photo ? { photo: data.photo } : {}),
     };
   } catch (err) {
+    signal?.throwIfAborted();
     console.warn('[Sculta] Depth Anything V2 worker fallback:', err instanceof Error ? err.message : String(err));
     return null;
   }
@@ -102,12 +108,31 @@ export async function tryExtractDepthReliefHeightmap(
 
 const execFileAsync = promisify(execFile);
 
+function workerSignal(signal?: AbortSignal, timeoutMs = 30_000) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+  const controller = new AbortController();
+  for (const s of [signal, timeout]) {
+    if (s.aborted) {
+      controller.abort(s.reason);
+      return controller.signal;
+    }
+    s.addEventListener('abort', () => controller.abort(s.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/** A worker evaluation diagnostic is repairable. Transport and authorization failures are not. */
+export class ScultaScriptRejected extends Error {}
+
 export interface ScultaCompileRequestPayload {
   assemblyId?: string;
   name?: string;
   category?: FabricationAssemblyManifest['category'];
   templateId?: ScultaTemplateId;
   script?: string;
+  assets?: Record<string, string>;
   params?: Record<string, number>;
   hostWall?: HostWallContextMm | null;
   referenceSkin?: ReferenceSkinOptions | null;
@@ -121,6 +146,9 @@ export interface ScultaCompileRequestPayload {
   pngView?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
   pngSize?: number;
   strict?: boolean;
+  allowSelfIntersection?: boolean;
+  /** When true, refuse built-in parametric template substitution if Sculta worker/CLI is offline or fails. */
+  requireSculta?: boolean;
   standards?: Partial<WorkshopStandards>;
 }
 
@@ -245,6 +273,7 @@ function applyHostWallSurfaceConformance(
           ...(basRelief.heightmap
             ? {
                 heightmapEngine: basRelief.heightmap.engine ?? 'depth-anything-v2-small',
+                heightmapRevision: computeScultaGeometryRevision({ sourceScript: basRelief.heightmap.dataBase64 }),
                 heightmapGrid: [basRelief.heightmap.width, basRelief.heightmap.height],
                 heightmapAspect: basRelief.heightmap.sourceAspect,
               }
@@ -269,28 +298,40 @@ function applyHostWallSurfaceConformance(
  */
 export async function compileScultaServerRequest(
   req: ScultaCompileRequestPayload,
-  options: { requireSculta?: boolean } = {},
+  options: { requireSculta?: boolean; signal?: AbortSignal } = {},
 ): Promise<ScultaCompiledAssemblyResult & { workerError?: string }> {
+  options.signal?.throwIfAborted();
   const started = Date.now();
   const assemblyId = req.assemblyId?.trim() || `sculta_${Date.now().toString(36)}`;
-  const templateId = req.templateId;
+  // An edited script takes precedence over any original template identifier.
+  const templateId = req.script?.trim() ? undefined : req.templateId;
   const entry = templateId ? getScultaTemplateEntry(templateId) : undefined;
+  if (templateId && !entry) throw new Error('Unknown Sculta template.');
   const resolvedParams = templateId
     ? resolveTemplateParams(templateId, req.params, req.hostWall)
     : { ...(req.params ?? {}) };
 
   let sourceScript = '';
   if (typeof req.script === 'string' && req.script.trim().length > 0) {
-    sourceScript = req.params ? applyScultaParamOverrides(req.script, req.params).script : req.script;
+    // Avoid reformatting assignments on export or rehydrate when no value changed.
+    const changed: Record<string, number> = {};
+    if (req.params) {
+      for (const spec of extractScultaParamSchema(req.script)) {
+        const value = req.params[spec.name];
+        if (Number.isFinite(value) && value !== spec.value) changed[spec.name] = value;
+      }
+    }
+    sourceScript = Object.keys(changed).length ? applyScultaParamOverrides(req.script, changed).script : req.script;
   } else if (templateId) {
     sourceScript = buildScultaTemplateScript(templateId, resolvedParams, req.hostWall);
   } else {
-    sourceScript = buildScultaTemplateScript('reception-counter', resolvedParams, req.hostWall);
+    throw new Error('Provide a Sculta script or choose a template.');
   }
 
   const displayName = req.name?.trim() || entry?.name || 'Parametric Assembly';
   const category = inferCategory(req, templateId);
   let workerError: string | undefined;
+  let rejected = false;
 
   // Hydrate deterministic Depth Anything V2 heightmap on recompile / rehydrate if not already attached
   let resolvedBasRelief = req.basRelief ?? null;
@@ -298,10 +339,50 @@ export async function compileScultaServerRequest(
     const hm = await tryExtractDepthReliefHeightmap(
       req.referenceImageDataUrl,
       resolvedBasRelief.reliefCropUV ?? req.referenceSkin?.cropUV,
+      false,
+      options.signal,
     );
     if (hm) {
       resolvedBasRelief = { ...resolvedBasRelief, heightmap: hm };
     }
+  }
+
+  const requireSculta = Boolean(options.requireSculta || req.requireSculta || !templateId);
+  // Flatten Python-style list concatenations at compile time ONLY so the user's
+  // editable parametric `sourceScript` stays intact for future W/D/H slider edits!
+  const compileCode = flattenScultaListExpressions(sourceScript);
+  const paramSchema = extractScultaParamSchema(sourceScript);
+  const mergedParams: Record<string, number> = { ...resolvedParams };
+  for (const sp of paramSchema) mergedParams[sp.name] = sp.value;
+
+  function revisionFor(
+    manifest: FabricationAssemblyManifest,
+    adapted: ReturnType<typeof applyHostWallSurfaceConformance>,
+    hasArtifacts: boolean,
+  ) {
+    const geometryRevision = computeScultaGeometryRevision({
+      sourceScript,
+      params: mergedParams,
+      engine: manifest.sourceEngine,
+      curvedWallRadiusMm: adapted.curvedWallRadiusMm,
+      basReliefSpec: adapted.basReliefSpec,
+      hostWallContext: req.hostWall,
+    });
+    manifest.designRevision = geometryRevision;
+    const hasAssets = Boolean(req.assets && Object.keys(req.assets).length > 0);
+    const deformedMeshOnly =
+      hasAssets ||
+      isDeformedMeshOnlySculta({
+        sourceScript,
+        curvedWallRadiusMm: adapted.curvedWallRadiusMm,
+        basReliefSpec: adapted.basReliefSpec,
+        hostWallContext: req.hostWall ?? undefined,
+      });
+    return {
+      geometryRevision,
+      deformedMeshOnly,
+      artifactRevision: !deformedMeshOnly && hasArtifacts ? geometryRevision : undefined,
+    };
   }
 
   // 1. Remote isolated GPLv3 Sculta HTTP worker (`SCULTA_WORKER_URL`)
@@ -312,13 +393,15 @@ export async function compileScultaServerRequest(
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
 
+      const hasAssets = Boolean(req.assets && Object.keys(req.assets).length > 0);
       const upstream = await fetch(`${workerUrl.replace(/\/+$/, '')}/v1/compile-assembly`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          code: sourceScript,
+          code: compileCode,
           unit: 'mm',
           strict: req.strict === true,
+          ...(req.allowSelfIntersection ? { allowSelfIntersection: true } : {}),
           includeStep: req.includeStep === true,
           includePng: req.includePng !== false,
           includeSvg: req.includeSvg === true,
@@ -326,11 +409,13 @@ export async function compileScultaServerRequest(
           includeLint: true,
           pngView: req.pngView ?? 'iso',
           pngSize: req.pngSize ?? 448,
+          ...(hasAssets ? { assets: req.assets } : {}),
         }),
-        signal: AbortSignal.timeout(30_000),
+        signal: workerSignal(options.signal, hasAssets ? 60_000 : 30_000),
       });
 
       const data = (await upstream.json()) as WorkerResponse;
+      options.signal?.throwIfAborted();
       if (upstream.ok && data.ok && data.glbBase64 && Array.isArray(data.parts) && data.parts.length > 0) {
         const lintFindings = Array.isArray(data.lintFindings) ? data.lintFindings : [];
         const booleanApproximate = Boolean(data.booleanApproximate);
@@ -361,9 +446,10 @@ export async function compileScultaServerRequest(
         );
         const projectedViews = adapted.projectedViews;
         manifest.projectedViews = projectedViews;
-        const paramSchema = extractScultaParamSchema(sourceScript);
-        const mergedParams: Record<string, number> = { ...resolvedParams };
-        for (const sp of paramSchema) mergedParams[sp.name] = sp.value;
+        const revision = revisionFor(manifest, adapted, !!(data.stepBase64 || (req.includeSvg && data.svg)));
+        // Post-CAD mesh deformation invalidates pre-deformation flat STEP/SVG exports.
+        const safeStepBase64 = revision.deformedMeshOnly ? null : (data.stepBase64 ?? null);
+        const safeSvg = revision.deformedMeshOnly ? null : (data.svg ?? null);
 
         return {
           ok: true,
@@ -374,15 +460,16 @@ export async function compileScultaServerRequest(
           params: mergedParams,
           paramSchema: paramSchema.length > 0 ? paramSchema : (entry?.paramSpecs ?? []),
           glbBase64: adapted.glbBase64,
-          stepBase64: data.stepBase64 ?? null,
+          stepBase64: safeStepBase64,
           previewPngBase64: data.previewPngBase64 ?? null,
-          ...(req.includeSvg ? { svg: data.svg ?? null } : {}),
+          ...(req.includeSvg ? { svg: safeSvg } : {}),
           manifest,
           projectedViews,
           warnings: manifest.warnings,
           lintClean,
           lintFindings,
           booleanApproximate,
+          ...revision,
           wallMountBackOffsetMm: adapted.wallMountBackOffsetMm,
           curvedWallRadiusMm: adapted.curvedWallRadiusMm,
           referenceCropUV: adapted.referenceCropUV,
@@ -392,8 +479,12 @@ export async function compileScultaServerRequest(
         };
       }
       workerError = data.error || `Sculta worker HTTP ${upstream.status}`;
-      console.warn('[Sculta] Remote worker failed; falling back:', workerError);
+      // Older workers reported thrown parser errors as HTTP 500.
+      rejected = data.ok === false && (upstream.status === 422 ||
+        (upstream.status === 500 && /^line \d+:/i.test(workerError)));
+      console.warn('[Sculta] CAD worker rejected request', workerError);
     } catch (err) {
+      options.signal?.throwIfAborted();
       workerError = err instanceof Error ? err.message : String(err);
       console.warn('[Sculta] Remote worker unreachable; falling back:', workerError);
     }
@@ -411,13 +502,13 @@ export async function compileScultaServerRequest(
       const glbPath = path.join(cliDir, 'assembly.glb');
       const stepPath = path.join(cliDir, 'assembly.step');
       const pngPath = path.join(cliDir, 'preview.png');
-      await writeFile(scriptPath, sourceScript, 'utf8');
+      await writeFile(scriptPath, compileCode, 'utf8');
 
       const args = ['eval', scriptPath, '--unit', 'mm', '--scene', '--out', glbPath];
       if (req.includeStep) args.push('--out', stepPath);
       if (req.includePng !== false) args.push('--render', pngPath);
 
-      await execFileAsync(localCli, args, { cwd: cliDir, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+      await execFileAsync(localCli, args, { cwd: cliDir, timeout: 30_000, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
 
       if (existsSync(glbPath)) {
         const glbBuf = await readFile(glbPath);
@@ -479,21 +570,23 @@ export async function compileScultaServerRequest(
           );
           const projectedViews = adapted.projectedViews;
           manifest.projectedViews = projectedViews;
-          const paramSchema = extractScultaParamSchema(sourceScript);
+          options.signal?.throwIfAborted();
+          const revision = revisionFor(manifest, adapted, !!stepBase64);
           return {
             ok: true,
             engine: 'sculta-cli',
             elapsedMs: Date.now() - started,
             templateId,
             script: sourceScript,
-            params: resolvedParams,
+            params: mergedParams,
             paramSchema: paramSchema.length > 0 ? paramSchema : (entry?.paramSpecs ?? []),
             glbBase64: adapted.glbBase64,
-            stepBase64,
+            stepBase64: revision.deformedMeshOnly ? null : stepBase64,
+            ...revision,
             previewPngBase64,
             manifest,
             projectedViews,
-            warnings: [],
+            warnings: manifest.warnings,
             wallMountBackOffsetMm: adapted.wallMountBackOffsetMm,
             curvedWallRadiusMm: adapted.curvedWallRadiusMm,
             referenceCropUV: adapted.referenceCropUV,
@@ -503,6 +596,7 @@ export async function compileScultaServerRequest(
         }
       }
     } catch (err) {
+      options.signal?.throwIfAborted();
       workerError = workerError || (err instanceof Error ? err.message : String(err));
       console.warn('[Sculta] Local CLI failed; falling back:', err instanceof Error ? err.message : String(err));
     } finally {
@@ -510,15 +604,19 @@ export async function compileScultaServerRequest(
     }
   }
 
-  if (options.requireSculta) {
-    throw new Error('Sculta could not compile this wall. Check the CAD worker or simplify the crop.');
+  if (requireSculta || !templateId) {
+    if (rejected && workerError) throw new ScultaScriptRejected(workerError);
+    throw new Error(
+      workerError
+        ? `Sculta CAD worker could not compile this custom model: ${workerError}`
+        : 'Sculta CAD worker is unavailable. Custom scripts cannot fall back to a substitute template.',
+    );
   }
-  // 3. Built-in pure-TS parametric fallback (always available on Vercel / offline)
+  // 3. Built-in pure-TS parametric fallback (ONLY for explicitly requested templates when Sculta is offline)
   const fallback = compileFallbackParametricAssembly({
     assemblyId,
     name: displayName,
-    templateId: templateId ?? 'reception-counter',
-    script: sourceScript,
+    templateId,
     params: resolvedParams,
     hostWall: req.hostWall,
     referenceSkin: req.referenceSkin,

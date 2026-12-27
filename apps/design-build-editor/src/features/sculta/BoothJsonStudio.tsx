@@ -35,12 +35,14 @@ import { readBoothProcessFromNode } from './booth-process-state';
 import { getPascalStores } from 'design-build-simplified-viewer-shell';
 import { resizeReferenceImageFile } from './wall-image';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
+import type { BuilderCapsuleProgress } from './BoothDeterministicStudio';
 
 interface BoothJsonStudioProps {
   onBuilt?: (result: { scultaItemIds: string[]; boothGroupId: string }) => void;
   onInvalidate?: () => void;
   /** Activates 3D canvas placement-point picking and closes the popover until clicked. */
   onRequestPickPoint?: (autoBuildAfterPick?: boolean) => void;
+  onProgressChange?: (progress: BuilderCapsuleProgress) => void;
 }
 
 interface LastFreeScultaBuilt {
@@ -69,7 +71,7 @@ interface PreviewModalState {
  *     Plan -> Slab -> (No Walls | Wall 1..4) -> Overhead -> Wall Detailing -> Items -> Lighting & Signage
  *   Every stage updates the 3D model and status checklist in real time!
  */
-export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: BoothJsonStudioProps) {
+export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint, onProgressChange }: BoothJsonStudioProps) {
   const pickedBoothPoint = usePlacementPickStore((s) => s.pickedBoothPoint);
   const boothResetVersion = usePlacementPickStore((s) => s.boothResetVersion);
   const pendingBoothAutoBuild = usePlacementPickStore((s) => s.pendingBoothAutoBuild);
@@ -96,6 +98,23 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
   const abortRef = useRef<AbortController | null>(null);
   const refInput = useRef<HTMLInputElement | null>(null);
   const prevResetRef = useRef(boothResetVersion);
+
+  useEffect(() => {
+    if (!onProgressChange) return;
+    if (!busy && !error && !stepText) return;
+    const total = stageProgress.length;
+    const completed = stageProgress.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+    const pct = total > 0 ? Math.min(98, Math.round((completed / total) * 100)) : busy ? undefined : 100;
+    onProgressChange({
+      busy,
+      source: 'ai',
+      message: error || stepText || (lastBuilt ? `Built ${lastBuilt.title}` : 'Ready'),
+      progressPct: busy ? pct : 100,
+      done: !busy && !error && Boolean(lastBuilt),
+      error: error || null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, stepText, stageProgress, error, lastBuilt]);
 
   const anchor = useMemo(
     () => inspectBoothPlacementContext(pickedBoothPoint),
@@ -256,6 +275,20 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
 
   async function handleRefineExisting() {
     if (!lastBuilt || (!refImg && !prompt.trim())) return;
+    // ALWAYS read live scene node before refining so manual BoothEditStudio changes are never clobbered!
+    const liveNodes = getPascalStores().useScene.getState().nodes as Record<string, Record<string, unknown> | undefined>;
+    const liveNode = liveNodes[lastBuilt.nodeId];
+    if (!liveNode) {
+      setError('This booth is no longer in the 3D scene. Start a new build instead.');
+      return;
+    }
+    const liveSculta = (liveNode.metadata as { scultaAssembly?: { sourceScript?: string; previewPngDataUrl?: string } } | undefined)?.scultaAssembly;
+    const liveScript = liveSculta?.sourceScript || lastBuilt.sourceScript;
+    const livePreview =
+      liveSculta?.previewPngDataUrl?.replace(/^data:image\/[^;]+;base64,/, '') ??
+      lastBuilt.previewPngBase64 ??
+      null;
+
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -276,8 +309,8 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         existingNodeId: lastBuilt.nodeId,
         boothGroupId: lastBuilt.boothGroupId,
         title: lastBuilt.title,
-        currentScript: lastBuilt.sourceScript,
-        currentPreviewPngBase64: lastBuilt.previewPngBase64 ?? null,
+        currentScript: liveScript,
+        currentPreviewPngBase64: livePreview,
         referenceImageDataUrl: refImg?.dataUrl,
         referenceImageTitle: refImg?.title,
         prompt: prompt.trim() || undefined,
@@ -339,17 +372,23 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
         onInvalidate,
       });
       if (res.previewPngBase64) setLivePreviewPng(res.previewPngBase64);
+      const scoreBadge =
+        res.scored && res.latestScore !== null
+          ? `Design ${res.latestScore}/100${res.passed ? ' ✓' : res.visualPassed && !res.fabricationReady ? ' (Clash Review)' : ''}`
+          : 'Unscored (Geometry Check)';
       const updated: LastFreeScultaBuilt = {
         ...lastBuilt,
         sourceScript: res.sourceScript,
         previewPngBase64: res.previewPngBase64 ?? lastBuilt.previewPngBase64,
-        summary: `${res.partCount} CAD parts · Design ${res.latestScore}/100${res.passed ? ' ✓' : ''} · ${res.clashCount === 0 ? '0 Clash' : `${res.clashCount} overlap`}`,
+        summary: `${res.partCount} CAD parts · ${scoreBadge} · ${res.clashCount === 0 ? '0 Clash' : `${res.clashCount} overlap`}`,
       };
       setBoothDraft({ prompt: '', lastBuilt: updated as unknown as typeof boothDraft.lastBuilt });
       setStepText(
-        res.developed
-          ? `Design Check & Dev Loop completed · Score ${res.latestScore}/100`
-          : `Design Check Passed · Score ${res.latestScore}/100 ✓`,
+        res.passed
+          ? `Design Check & Fabrication Passed · ${scoreBadge}`
+          : res.developed
+            ? `Design Check & Dev Loop completed · ${scoreBadge}`
+            : `Design Check completed · ${scoreBadge}`,
       );
       onBuilt?.({ scultaItemIds: [lastBuilt.nodeId], boothGroupId: lastBuilt.boothGroupId });
     } catch (err) {
@@ -848,13 +887,13 @@ export function BoothJsonStudio({ onBuilt, onInvalidate, onRequestPickPoint }: B
             onClick={() => void handleProgressiveBuild(true, resumeCheckpoint)}
           >
             <Play size={13} />
-            Resume Build ({remainingResumeStages}{' '}
-            {resumeCheckpoint.nextStageIndex >= resumeCheckpoint.stages.length
-              ? 'polish pass left'
-              : remainingResumeStages === 1
-                ? 'stage left'
-                : 'stages left'}
-            )
+            {resumeCheckpoint.phase === 'finalize'
+              ? 'Retry Final STEP / SVG Export'
+              : resumeCheckpoint.phase === 'design-check'
+                ? `Resume Design Check #${resumeCheckpoint.devRound}`
+                : resumeCheckpoint.phase === 'develop'
+                  ? `Resume Develop Loop #${resumeCheckpoint.devRound}`
+                  : `Resume Build (${remainingResumeStages} ${remainingResumeStages === 1 ? 'stage left' : 'stages left'})`}
           </button>
         )}
         <button

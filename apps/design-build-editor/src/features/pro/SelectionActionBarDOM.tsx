@@ -39,6 +39,7 @@ import { getSemanticActionsForNode } from './action-matrix';
 import { closeWallGapsAndExtend, syncManualWallTreatmentsToScene } from '../furniture/architectural-features';
 import { notifySceneMutated } from '../viewer-interaction/scene-history';
 import { usePlacementPickStore } from '../viewer-interaction/placement-pick-store';
+import { cloneItemMetadataForDuplicate } from '../sculta/geometry-revision';
 
 interface DependencyConfirmationState {
   title: string;
@@ -142,14 +143,7 @@ export function SelectionActionBarDOM() {
         ...item,
         id: newId,
         position: pos as [number, number, number],
-        metadata: {
-          ...(typeof item.metadata === 'object' && item.metadata !== null ? (item.metadata as Record<string, unknown>) : {}),
-          isNew: true,
-          source: 'manual-pro',
-          creationMethod: 'manual-pro',
-          duplicatedFromNodeId: item.id,
-          sourceRecordId: null,
-        },
+        metadata: cloneItemMetadataForDuplicate(item.metadata, item.id, newId) as ItemNode['metadata'],
       };
 
       const state = useScene.getState();

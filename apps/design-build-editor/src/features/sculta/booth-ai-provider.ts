@@ -176,6 +176,22 @@ export function resolveBoothAiProvider(fromBrowser: RequestProvider | null): Res
   return null;
 }
 
+export function isQuotaOrBillingErrorMessage(msg?: string | null): boolean {
+  if (!msg) return false;
+  return /spending cap|spend cap|billing|monthly spend|insufficient_quota|quota exceeded|resource_exhausted|credit.*limit|limit exceeded/i.test(
+    msg,
+  );
+}
+
+function buildCallSignal(timeoutMs: number, parentSignal?: AbortSignal): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(Math.max(1000, timeoutMs));
+  if (!parentSignal) return timeoutSig;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([parentSignal, timeoutSig]);
+  }
+  return parentSignal.aborted ? parentSignal : timeoutSig;
+}
+
 async function callGeminiOnce(
   apiKey: string,
   baseUrl: string,
@@ -190,6 +206,7 @@ async function callGeminiOnce(
     maxOutputTokens?: number;
     temperature?: number;
     timeoutMs?: number;
+    signal?: AbortSignal;
   },
 ): Promise<{ ok: boolean; status: number; text?: string; errorText?: string }> {
   const parts: Record<string, unknown>[] = [{ text: userPrompt }];
@@ -219,7 +236,7 @@ async function callGeminiOnce(
       contents: [{ role: 'user', parts }],
       generationConfig,
     }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
+    signal: buildCallSignal(opts.timeoutMs ?? 90_000, opts.signal),
   });
 
   if (!res.ok) {
@@ -251,12 +268,25 @@ export async function callBoothAi(
     maxOutputTokens?: number;
     temperature?: number;
     timeoutMs?: number;
+    deadlineMs?: number;
+    signal?: AbortSignal;
     preferredModel?: string | null;
     requireScultaCode?: boolean;
     onStatus?: (message: string) => void;
   } = {},
-): Promise<{ text: string | null; modelUsed: string | null; error?: string }> {
-  const timeoutMs = opts.timeoutMs ?? 90_000;
+): Promise<{ text: string | null; modelUsed: string | null; error?: string; quotaStop?: boolean }> {
+  const remainingBudgetMs = () =>
+    typeof opts.deadlineMs === 'number' ? opts.deadlineMs - Date.now() : (opts.timeoutMs ?? 90_000);
+
+  const effectiveTimeoutMs = () => Math.min(opts.timeoutMs ?? 90_000, Math.max(0, remainingBudgetMs()));
+
+  if (opts.signal?.aborted) {
+    return { text: null, modelUsed: null, error: 'Request cancelled.' };
+  }
+  if (remainingBudgetMs() < 4000) {
+    return { text: null, modelUsed: null, error: 'Insufficient remaining route time budget.' };
+  }
+
   const maxOutputTokens = opts.maxOutputTokens ?? 4096;
 
   if (resolved.providerType === 'openai-compatible' && resolved.baseUrl) {
@@ -284,11 +314,17 @@ export async function callBoothAi(
           { role: 'user', content },
         ],
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: buildCallSignal(effectiveTimeoutMs(), opts.signal),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      return { text: null, modelUsed: model, error: `OpenAI-compatible error (${res.status}): ${txt.slice(0, 200)}` };
+      const quotaStop = res.status === 429 || isQuotaOrBillingErrorMessage(txt);
+      return {
+        text: null,
+        modelUsed: model,
+        error: `OpenAI-compatible error (${res.status}): ${txt.slice(0, 200)}`,
+        ...(quotaStop ? { quotaStop: true } : {}),
+      };
     }
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const raw = data.choices?.[0]?.message?.content?.trim() ?? '';
@@ -338,7 +374,15 @@ export async function callBoothAi(
   const candidates = rawCandidates.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx).slice(0, 6);
 
   let lastErr = '';
+  let quotaStop = false;
   for (let ci = 0; ci < candidates.length; ci++) {
+    if (opts.signal?.aborted) {
+      return { text: null, modelUsed: null, error: 'Request cancelled.' };
+    }
+    if (remainingBudgetMs() < 4000) {
+      lastErr = lastErr || 'Insufficient remaining route time budget.';
+      break;
+    }
     const model = candidates[ci]!;
     if (ci > 0) {
       opts.onStatus?.(`${candidates[ci - 1]} busy — trying ${model}…`);
@@ -351,18 +395,23 @@ export async function callBoothAi(
           thinkingBudget: withThinking ? (opts.thinkingBudget ?? 512) : 0,
           maxOutputTokens,
           temperature: opts.temperature,
-          timeoutMs,
+          timeoutMs: effectiveTimeoutMs(),
+          signal: opts.signal,
         });
 
       let resp = await invoke((opts.thinkingBudget ?? 0) > 0);
-      const isBillingCap = resp.status === 429 && /spending cap|billing|monthly spend/i.test(resp.errorText ?? '');
-      // Retry primary/current model once after short backoff on transient 503 UNAVAILABLE / rate-limit 429 (never on billing cap)
-      if (!resp.ok && !isBillingCap && (resp.status === 503 || resp.status === 429)) {
+      const isQuotaOrCap =
+        resp.status === 429 &&
+        (isQuotaOrBillingErrorMessage(resp.errorText) || /resource_exhausted/i.test(resp.errorText ?? ''));
+      // Retry primary/current model once after short backoff on transient 503 UNAVAILABLE ONLY (never on quota/billing cap 429)
+      if (!resp.ok && !isQuotaOrCap && resp.status === 503 && remainingBudgetMs() > 8000 && !opts.signal?.aborted) {
         opts.onStatus?.(`${model} busy (${resp.status}) — retrying once…`);
         await new Promise((r) => setTimeout(r, 1400));
-        resp = await invoke((opts.thinkingBudget ?? 0) > 0);
+        if (!opts.signal?.aborted && remainingBudgetMs() > 4000) {
+          resp = await invoke((opts.thinkingBudget ?? 0) > 0);
+        }
       }
-      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType|json/i.test(resp.errorText ?? '')) {
+      if (!resp.ok && resp.status === 400 && /thinking|responseMimeType|json/i.test(resp.errorText ?? '') && remainingBudgetMs() > 4000) {
         resp = await invoke(false);
       }
       if (resp.ok && resp.text) {
@@ -370,22 +419,36 @@ export async function callBoothAi(
         if (opts.jsonMode && !extractJsonObject(cleaned)) {
           lastErr = `${model}: returned truncated/invalid JSON (${cleaned.slice(0, 120).replace(/\s+/g, ' ')})`;
           console.warn('[Booth AI] Gemini invalid JSON:', lastErr);
-          continue;
+          break;
         }
         if (!opts.requireScultaCode || VALID_SCULTA_CALL_RE.test(cleaned)) {
           return { text: cleaned, modelUsed: model };
         }
         lastErr = `${model}: returned non-Sculta output`;
+        break;
       } else {
         lastErr = `${model}: ${resp.errorText || `HTTP ${resp.status}`}`;
         console.warn('[Booth AI] Gemini candidate failed:', lastErr);
-        if (resp.status === 401 || resp.status === 403 || isBillingCap) break;
+        if (resp.status === 429 || isQuotaOrBillingErrorMessage(resp.errorText)) {
+          quotaStop = true;
+          break;
+        }
+        if (resp.status === 401 || resp.status === 403 || resp.errorText === 'Empty response from Gemini') break;
       }
     } catch (err) {
+      if (opts.signal?.aborted) {
+        return { text: null, modelUsed: null, error: 'Request cancelled.' };
+      }
       lastErr = `${model}: ${err instanceof Error ? err.message : String(err)}`;
       console.warn('[Booth AI] Gemini candidate error:', lastErr);
+      if (/aborted|timeout|timed out/i.test(lastErr) || (err instanceof Error && /AbortError|TimeoutError/.test(err.name))) break;
     }
   }
 
-  return { text: null, modelUsed: null, error: lastErr || 'All AI model candidates failed.' };
+  return {
+    text: null,
+    modelUsed: null,
+    error: lastErr || 'All AI model candidates failed.',
+    ...(quotaStop ? { quotaStop: true } : {}),
+  };
 }
