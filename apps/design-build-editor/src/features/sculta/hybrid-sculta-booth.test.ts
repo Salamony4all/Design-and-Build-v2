@@ -136,6 +136,12 @@ function makeFakeCompiled(clashContacts: Array<{ a: string; b: string; kind: str
 }
 
 describe('hybrid-sculta-booth', () => {
+  it('keeps a single measured deck when two layers would both be too thin', () => {
+    const script = buildHybridScultaScript({ ...baseCad, slab: { ...baseCad.slab, heightMm: 55 } });
+    expect(script).not.toContain('floor_plinth =');
+    expect(script).toMatch(/floor_top = extrude2d\(.*?, 0, 55\)/);
+    expect(script).toContain('offset=-55');
+  });
   it('never references an omitted blocker or returns an uncompiled repair script', async () => {
     const script = buildHybridScultaScript(baseCad, {
       cutPairs: [['counter_3', 'pavilion_shell_1']], skipPartIds: new Set(['pavilion_shell_1']),
@@ -204,6 +210,17 @@ describe('hybrid-sculta-booth', () => {
     });
     expect(script).toContain('counter_3 = extrude2d(');
     expect(script).toContain('| cut(pavilion_shell_1) |');
+  });
+
+  it('isolates a fully consumed cut target even when the worker lists successful solids', async () => {
+    const compile = vi.fn()
+      .mockResolvedValueOnce(makeFakeCompiled([{ a: 'counter_3', b: 'pavilion_shell_1', kind: 'Intersecting' }]))
+      .mockResolvedValueOnce({ ok: false, workerError: "+pavilion_shell_1 (vol=1000) WARN: part 'counter_3' is empty: no geometry is left" })
+      .mockResolvedValueOnce(makeFakeCompiled());
+    const result = await runHybridScultaBoothPipeline(baseCad, compile, { maxPasses: 2 });
+    expect(result?.omittedPartIds).toEqual(['counter_3']);
+    expect(result?.script).not.toContain('counter_3 =');
+    expect(result?.script).toContain('pavilion_shell_1 =');
   });
 
   it('auto-repairs a clash in runHybridScultaBoothPipeline and preserves Pascal furniture swaps', async () => {

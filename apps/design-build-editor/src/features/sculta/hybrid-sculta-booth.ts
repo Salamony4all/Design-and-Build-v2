@@ -212,7 +212,10 @@ export function buildHybridScultaScript(
   const slabCutZ = floorH;
   // The top includes the structural deck. Keep both layers inside the
   // measured plinth and avoid a wafer-thin finish on long platforms.
-  const deckH = Math.min(Math.floor(floorH/2), Math.max(12, Math.ceil(Math.hypot(W,D)/190)));
+  // A thin measured platform cannot accommodate a separate skirt and deck.
+  // Keep floor_top as the seating datum even when it is the entire slab.
+  const minLayer = Math.max(12, Math.ceil(Math.hypot(W,D)/190));
+  const deckH = floorH >= 2 * minLayer ? minLayer : floorH;
   const skirtH = floorH - deckH;
 
   const lines: string[] = [
@@ -238,8 +241,10 @@ export function buildHybridScultaScript(
   const slabPoly = cleanedPoly.length >= 3 ? cleanedPoly : fallbackRect;
   const polyLit = fmtPoly(slabPoly);
 
+  if (skirtH > 0) {
+    lines.push(`floor_plinth = extrude2d(${polyLit}, 0, ${skirtH}) | ${clayMat(CLAY_PALETTE.SLAB_SKIRT)} | group("booth/slab")`);
+  }
   lines.push(
-    `floor_plinth = extrude2d(${polyLit}, 0, ${skirtH}) | ${clayMat(CLAY_PALETTE.SLAB_SKIRT)} | group("booth/slab")`,
     `floor_top = extrude2d(${polyLit}, ${skirtH}, ${floorH}) | ${clayMat(CLAY_PALETTE.SLAB_TOP)} | group("booth/slab")`,
     '',
     '# Stage 2: Clutter-free hybrid architectural solids',
@@ -475,6 +480,18 @@ export async function runHybridScultaBoothPipeline(
       const errText = String(res.workerError || res.warnings?.join(' ') || '');
       const isEmptySurface = /empty surface|voxel_size may be too large/i.test(errText);
       let adjusted = false;
+      // A Boolean may consume a fragment entirely. The worker also prints
+      // the names of every successful solid. Never remesh those by mistake.
+      const consumed = new Set<string>();
+      for (const match of errText.matchAll(/part\s+'([^']+)'\s+is empty:\s*no geometry is left/gi)) {
+        const id = sanitizeId(match[1]!);
+        if (id !== primaryId && cutPairs.some(([target]) => target === id)) consumed.add(id);
+      }
+      if (consumed.size && consumed.size < activeCount) {
+        for (const id of consumed) skipPartIds.add(id);
+        repairsApplied += consumed.size;
+        continue;
+      }
       // Parse explicit `part '<id>' invalid solid (WT=false...)` and `line N:` diagnostics
       const invalidIds = new Set<string>();
       for (const m of errText.matchAll(/part\s+'([^']+)'\s+invalid\s+solid/gi)) {

@@ -136,6 +136,30 @@ function enrichPartsFromGlb(buf, parts) {
   }
 }
 
+// A visible Sculta part used directly as a boolean tool disappears from
+// contact lint. Share its geometry with a private tool only during evaluation.
+// Recompute from the current script so moving the visible part moves its cut.
+export function prepareHybridCuts(code) {
+  const original = { code, lines: null };
+  if (!code.includes('# Stage 2: Clutter-free hybrid architectural solids') || !code.includes('cut(')) return original;
+  const targets = new Set([...code.matchAll(/\bcut\((\w+)\)/g)].map(m => m[1]));
+  const aliases = new Map();
+  const output = [], lines = [];
+  for (const [index, source] of code.split('\n').entries()) {
+    const line = source.replace(/\bcut\((\w+)\)/g, (call, id) => aliases.has(id) ? 'cut(' + aliases.get(id) + ')' : call);
+    const match = /^(\w+) = (.+)( \| mat\(.*\) \| group\("booth\/[^"]+"\))\s*$/.exec(line);
+    if (match && targets.has(match[1])) {
+      const id = match[1], tool = '_cut_' + id;
+      if (code.includes(tool) || aliases.has(id)) return original;
+      aliases.set(id, tool);
+      output.push(tool + ' = ' + match[2], id + ' = ' + tool + match[3]);
+      lines.push(index + 1);
+    } else output.push(line);
+    lines.push(index + 1);
+  }
+  return { code: output.join('\n'), lines };
+}
+
 /**
  * Compiles a Sculta-Pipe / Sculta-DSL script in a fresh WASM session and returns
  * multi-part binary artifacts + structured fabrication metrics.
@@ -175,13 +199,18 @@ export async function compileScultaAssembly(payload = {}) {
       }
     }
     let obs;
+    const prepared = prepareHybridCuts(code);
+    const sourceLines = text => prepared.lines && typeof text === 'string'
+      ? text.replace(/\bline (\d+):/gi, (label, n) => prepared.lines[n-1] ? 'line ' + prepared.lines[n-1] + ':' : label)
+      : text;
     try {
-      obs = session.eval(code, { dialect, strict, unit });
+      obs = session.eval(prepared.code, { dialect, strict, unit });
+      if (prepared.lines && obs?.text) obs = { ...obs, text: sourceLines(obs.text) };
     } catch (error) {
       // The engine also throws line-numbered script diagnostics. Keep runtime
       // failures as HTTP 500 so clients never spend credits repairing outages.
       if (!(error instanceof Error) || !/^line \d+:/i.test(error.message)) throw error;
-      return { ok: false, engine: 'sculta-worker', elapsedMs: Date.now() - started, error: error.message };
+      return { ok: false, engine: 'sculta-worker', elapsedMs: Date.now() - started, error: sourceLines(error.message) };
     }
     if (!obs?.ok) {
       const partValues = Object.values(obs?.parts || {});
