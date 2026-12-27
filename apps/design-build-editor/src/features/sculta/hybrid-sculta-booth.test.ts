@@ -155,12 +155,25 @@ describe('hybrid-sculta-booth', () => {
     expect(result?.notes.join(' ')).toContain('No photo masks passed validation');
   });
 
-  it('reports blocked table placements without counting them as installed items', async () => {
+  it('reports blocked item placements without counting them as installed items', async () => {
     const cad = HybridScultaCadSchema.parse({ ...baseCad, furniture: [], stats: { blockedPlacements: 2 } });
     const result = await runHybridScultaBoothPipeline(cad, async () => makeFakeCompiled());
     const items = result?.stageLog.find(row => row.stage === 'items');
     expect(items).toMatchObject({ partCount: 0, verified: false });
-    expect(items?.note).toContain('Skipped 2 inferred table placements');
+    expect(items?.note).toContain('Skipped 2 inferred item placements');
+  });
+
+  it('keeps inferred geometry only if recompiling resolves a support path', async () => {
+    const cad = HybridScultaCadSchema.parse(baseCad);
+    cad.parts[1]!.bearingMm = [100, 200, 2775.12345678, 90];
+    const unsupported = makeFakeCompiled();
+    unsupported.manifest.unsupportedParts = ['overhead_canopy_2'];
+    const rejected = await runHybridScultaBoothPipeline(cad, async () => unsupported);
+    expect(rejected?.script).not.toContain('bearing_overhead_canopy_2 =');
+    const result = await runHybridScultaBoothPipeline(cad, async script =>
+      script.includes('bearing_overhead_canopy_2 =') ? makeFakeCompiled() : unsupported);
+    expect(result?.script).toContain('2775.1234567800');
+    expect(result?.notes.join(' ')).toContain('inferred support');
   });
 
   it('keeps a single measured deck when two layers would both be too thin', () => {

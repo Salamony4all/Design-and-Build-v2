@@ -54,6 +54,7 @@ export const HybridScultaPartSchema = z.object({
   yawDeg: z.number().finite().optional(),
   thicknessMm: z.number().finite().positive().optional(),
   centerMm: Pt2Schema.optional(),
+  bearingMm: Box2Schema.optional(),
   radiusMm: z.number().finite().positive().optional(),
   sharedAsset: z.boolean().optional(),
   bisectMinZ: z.number().finite().optional(),
@@ -622,7 +623,16 @@ export async function runHybridScultaBoothPipeline(
         const exists = cutPairs.some(
           ([t, b]) => (t === targetId && b === blockerId) || (t === blockerId && b === targetId),
         );
-        if (!exists && !failedCuts.has([targetId, blockerId].join('/'))) {
+        if (exists && targetPart.kind === 'planar_box' && targetPart.boxMm && targetId !== primaryId) {
+          const [x, y, u, v] = targetPart.boxMm;
+          // A knife-thin scan remnant can still overlap after a boolean cut.
+          // Keep the host intact and report the rejected sliver for review.
+          if (Math.min(u - x, v - y) < 25 && activeCount > 1) {
+            skipPartIds.add(targetId);
+            repaired = true;
+            repairsApplied++;
+          }
+        } else if (!exists && !failedCuts.has([targetId, blockerId].join('/'))) {
           cutPairs.push([targetId, blockerId]);
           repaired = true;
           repairsApplied++;
@@ -703,23 +713,53 @@ export async function runHybridScultaBoothPipeline(
       }
     }
   }
+  // A proposed bearing is only needed when the compiled contact graph has
+  // no path to ground. Trim each end against its actual mating surface.
+  let bearingCount = 0;
+  if (!locked && !clashes(lastCompiled) && !repairFailed) {
+    const floating = lastCompiled.manifest.unsupportedParts ?? [];
+    const proposals: string[] = [];
+    for (const id of floating) {
+      const part = partsById.get(id);
+      if (!part?.bearingMm || acceptedSkips.has(id) || partsById.has('bearing_' + id)) continue;
+      const [x, y, top, bottom] = part.bearingMm;
+      if (bottom < cad.slab.heightMm - 0.01 || top <= bottom || top > cad.overallMm.H ||
+          proposals.length + cad.parts.length >= 64 || Math.max(Math.abs(x), Math.abs(y)) > 20000) continue;
+      const path = [[-37,-37],[37,-37],[37,37],[-37,37]].map(([u,v]) => `(${roundMm(x)+u}, ${roundMm(y)+v})`).join(', ');
+      proposals.push(`bearing_${id} = extrude2d([${path}], ${bottom.toFixed(10)}, ${top.toFixed(10)}) | mat("plaster", color=[0.740, 0.730, 0.710]) | group("booth/inferred_supports")`);
+    }
+    if (proposals.length) {
+      const script = lastScript + '\n# Inferred supports. Confirm load paths before fabrication.\n' + proposals.join('\n') + '\n';
+      const result = await compileWithAssets(script, cad.assets).catch(() => null);
+      if (result?.ok && result.glbBase64 && !clashes(result) &&
+          (result.manifest.unsupportedParts ?? []).every(id => floating.includes(id)) &&
+          (result.manifest.unsupportedParts ?? []).length < floating.length &&
+          result.manifest.parts.length >= lastCompiled.manifest.parts.length) {
+        lastCompiled = result;
+        lastScript = script;
+        bearingCount = proposals.length;
+        repairsApplied += bearingCount;
+        fit = opts?.evaluateFit ? await opts.evaluateFit(result.glbBase64).catch(() => null) : null;
+      }
+    }
+  }
   opts?.onProgress?.(`Installing ${cad.furniture.length} Pascal element swap(s)…`, 94);
   const nonSlabClashes = clashes(lastCompiled);
   const deckLayers = /^floor_plinth\s*=/m.test(lastScript) ? 2 : 1;
   const totalParts =
     lastCompiled.manifest?.instances?.length ||
     lastCompiled.manifest?.parts?.reduce((sum, p) => sum + (p.qty ?? 1), 0) ||
-    cad.parts.length - acceptedSkips.size + deckLayers;
+    cad.parts.length - acceptedSkips.size + deckLayers + bearingCount;
   const verified = Boolean(lastCompiled.manifest.verified) && nonSlabClashes === 0 && !acceptedSkips.size;
 
   const keptParts = cad.parts.filter((p) => !acceptedSkips.has(sanitizeId(p.id)));
-  const fittedCadCount = keptParts.filter((p) => isFittedCadKind(p.kind)).length;
+  const fittedCadCount = bearingCount + keptParts.filter((p) => isFittedCadKind(p.kind)).length;
   const sculptedCount = keptParts.filter((p) => p.kind === 'sculpted_mesh').length;
   const strippedCount = cad.strippedObjects.length;
   const maskCount = cad.stats?.photoMasks;
   const blocked = cad.stats?.blockedPlacements ?? 0;
   const placementWarning = blocked > 0
-    ? `Skipped ${blocked} inferred table placement${blocked === 1 ? '' : 's'} where existing geometry crossed the tabletop.`
+    ? `Skipped ${blocked} inferred item placement${blocked === 1 ? '' : 's'} without enough clearance.`
     : '';
   const labels = [...new Set(cad.stats?.photoLabels ?? [])];
   const evidence = maskCount === undefined ? '' : maskCount === 0
@@ -756,7 +796,7 @@ export async function runHybridScultaBoothPipeline(
     {
       stage: 'overhead',
       label: 'Hybrid Sculta Solids',
-      partCount: keptParts.length,
+      partCount: keptParts.length + bearingCount,
       clashCount: nonSlabClashes,
       verified,
       note: `${sculptedCount} sculpted + ${fittedCadCount} fitted CAD (WT)`,
@@ -772,6 +812,7 @@ export async function runHybridScultaBoothPipeline(
   ];
 
   const notes: string[] = [
+    ...(bearingCount ? [`Review ${bearingCount} inferred support(s) before fabrication.`] : []),
     ...(acceptedSkips.size ? [`Review omitted parts — ${[...acceptedSkips].join(', ')}.`] : []),
     ...(!lastCompiled.manifest.verified
       ? [`Assembly needs review. ${lastCompiled.manifest.warnings?.[0] ?? 'Check the component supports and joints.'}`]
