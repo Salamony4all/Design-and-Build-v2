@@ -136,6 +136,33 @@ function makeFakeCompiled(clashContacts: Array<{ a: string; b: string; kind: str
 }
 
 describe('hybrid-sculta-booth', () => {
+  it('reports validated photo labels separately from removed surfaces and counts the actual deck layers', async () => {
+    const cad = HybridScultaCadSchema.parse({
+      ...baseCad, slab: { ...baseCad.slab, heightMm: 55 }, strippedObjects: [],
+      stats: { photoMasks: 3, photoLabels: ['chair', 'chair', 'counter'] },
+    });
+    const result = await runHybridScultaBoothPipeline(cad, async () => makeFakeCompiled());
+    expect(result?.stageLog.find(row => row.stage === 'walls')?.note)
+      .toBe('3 photo masks passed validation (chair, counter). No scan surfaces removed.');
+    expect(result?.stageLog.find(row => row.stage === 'openings')?.partCount).toBe(1);
+  });
+
+  it('distinguishes an unavailable photo pass from an empty booth', async () => {
+    const result = await runHybridScultaBoothPipeline(
+      { ...baseCad, stats: { photoMasks: 0 }, strippedObjects: [] }, async () => makeFakeCompiled(),
+    );
+    expect(result?.stageLog.find(row => row.stage === 'walls')?.verified).toBe(false);
+    expect(result?.notes.join(' ')).toContain('No photo masks passed validation');
+  });
+
+  it('reports blocked table placements without counting them as installed items', async () => {
+    const cad = HybridScultaCadSchema.parse({ ...baseCad, furniture: [], stats: { blockedPlacements: 2 } });
+    const result = await runHybridScultaBoothPipeline(cad, async () => makeFakeCompiled());
+    const items = result?.stageLog.find(row => row.stage === 'items');
+    expect(items).toMatchObject({ partCount: 0, verified: false });
+    expect(items?.note).toContain('Skipped 2 inferred table placements');
+  });
+
   it('keeps a single measured deck when two layers would both be too thin', () => {
     const script = buildHybridScultaScript({ ...baseCad, slab: { ...baseCad.slab, heightMm: 55 } });
     expect(script).not.toContain('floor_plinth =');

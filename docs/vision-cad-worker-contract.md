@@ -67,6 +67,21 @@ Single-pass 360° neural reconstruction (`Hunyuan3D-2.0-Turbo` + background remo
   - `hybridScultaCad?`: `HybridScultaCadSchema` (`hybrid-1to1` mode — supports `planar_box`, fitted `profile` with `holesMm`, `cylinder`, and `sculpted_mesh` with optional `preserveMesh`)
   - `hybridFitReference?`: compact fitted perspective camera + foreground/line masks for `/v1/evaluate-hybrid`
 
+### Hybrid photo evidence
+
+The local worker can use Ollama visual grounding and SAM 2.1 masks on the calibrated crop. A proposed object box alone does not authorize removal of scan faces. The worker checks mask shape and visibility in the calibrated view. It can replace a low fused component with individual Pascal chairs when multiple distinct seat masks project onto it and the estimated footprints fit on the deck. Placement and mounting dimensions remain estimates.
+
+The optional fields below live in `hybridScultaCad.stats`. Older workers can omit them.
+
+| Field | Meaning |
+| --- | --- |
+| `detectedBoxes` | Candidate detections before mask filtering, including color-based proposals |
+| `photoMasks` | Number of masks retained for matching, including objects that do not result in edits |
+| `photoLabels` | One classification per retained mask |
+| `blockedPlacements` | Inferred table placements skipped because retained structure crosses the proposed tabletop |
+
+Use `strippedObjects` to audit removed surfaces and `furniture` for the actual Pascal placements. An empty mask result can indicate unavailable inference or rejected detections. It does not establish that the scene has no furniture. Assembly validation covers Sculta solids. Check combined exports separately for collisions with catalog geometry.
+
 ### `POST /v1/evaluate-hybrid`
 Scores a compiled untextured world-space GLB against the fitted perspective camera and source photo masks (`hybridFitReference`) without re-framing it to hide geometric error.
 - **Client:** `requestHybridFit()` in `apps/design-build-editor/src/features/sculta/reconstruct-3d-client.ts`

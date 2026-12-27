@@ -106,6 +106,9 @@ export const HybridScultaCadSchema = z.object({
       planarPartCount: z.number().int().nonnegative().optional(),
       sculptedPartCount: z.number().int().nonnegative().optional(),
       detectedBoxes: z.number().int().nonnegative().optional(),
+      photoMasks: z.number().int().nonnegative().optional(),
+      blockedPlacements: z.number().int().nonnegative().optional(),
+      photoLabels: z.array(z.string().min(1).max(32)).max(48).optional(),
     })
     .optional(),
 });
@@ -702,16 +705,26 @@ export async function runHybridScultaBoothPipeline(
   }
   opts?.onProgress?.(`Installing ${cad.furniture.length} Pascal element swap(s)…`, 94);
   const nonSlabClashes = clashes(lastCompiled);
+  const deckLayers = /^floor_plinth\s*=/m.test(lastScript) ? 2 : 1;
   const totalParts =
     lastCompiled.manifest?.instances?.length ||
     lastCompiled.manifest?.parts?.reduce((sum, p) => sum + (p.qty ?? 1), 0) ||
-    cad.parts.length + 2;
+    cad.parts.length - acceptedSkips.size + deckLayers;
   const verified = Boolean(lastCompiled.manifest.verified) && nonSlabClashes === 0 && !acceptedSkips.size;
 
   const keptParts = cad.parts.filter((p) => !acceptedSkips.has(sanitizeId(p.id)));
   const fittedCadCount = keptParts.filter((p) => isFittedCadKind(p.kind)).length;
   const sculptedCount = keptParts.filter((p) => p.kind === 'sculpted_mesh').length;
   const strippedCount = cad.strippedObjects.length;
+  const maskCount = cad.stats?.photoMasks;
+  const blocked = cad.stats?.blockedPlacements ?? 0;
+  const placementWarning = blocked > 0
+    ? `Skipped ${blocked} inferred table placement${blocked === 1 ? '' : 's'} where existing geometry crossed the tabletop.`
+    : '';
+  const labels = [...new Set(cad.stats?.photoLabels ?? [])];
+  const evidence = maskCount === undefined ? '' : maskCount === 0
+    ? 'No photo masks passed validation. Geometry estimates remain in use.'
+    : `${maskCount} photo masks passed validation${labels.length ? ' (' + labels.join(', ') + ')' : ''}.`;
 
   const stageLog: StagedClayLogEntry[] = [
     {
@@ -724,19 +737,18 @@ export async function runHybridScultaBoothPipeline(
     },
     {
       stage: 'walls',
-      label: 'Clutter Removal',
+      label: 'Photo analysis',
       partCount: strippedCount,
       clashCount: 0,
-      verified: true,
-      note:
-        strippedCount > 0
-          ? `Stripped ${strippedCount} object(s): ${cad.strippedObjects.map((o) => o.label).join(', ')}`
-          : 'No clutter detected',
+      verified: maskCount !== 0,
+      note: [evidence, strippedCount > 0
+        ? `Removed scan surfaces for ${cad.strippedObjects.map(o => o.label).join(', ')}.`
+        : 'No scan surfaces removed.'].filter(Boolean).join(' '),
     },
     {
       stage: 'openings',
       label: 'Floor Plinth',
-      partCount: 2,
+      partCount: deckLayers,
       clashCount: 0,
       verified: true,
       note: `${roundMm(cad.overallMm.W)}×${roundMm(cad.overallMm.D)}×${roundMm(cad.slab.heightMm)} mm`,
@@ -754,11 +766,8 @@ export async function runHybridScultaBoothPipeline(
       label: 'Pascal Element Swaps',
       partCount: cad.furniture.length,
       clashCount: 0,
-      verified: true,
-      note:
-        cad.furniture.length > 0
-          ? `Swapped ${cad.furniture.length} catalog item(s)`
-          : 'No swaps needed',
+      verified: !blocked,
+      note: [`${cad.furniture.length} catalog items placed.`, placementWarning].filter(Boolean).join(' '),
     },
   ];
 
@@ -770,6 +779,8 @@ export async function runHybridScultaBoothPipeline(
     ...(refined ? ['Finer shell sampling improved the measured photo fit.'] : []),
     ...(locked ? ['Finished structural dimensions checked within 0.05 mm.'] : []),
     ...(!fit && opts?.evaluateFit ? ['Photo comparison unavailable.'] : []),
+    ...(evidence ? [evidence] : []),
+    ...(placementWarning ? [placementWarning] : []),
     `Hybrid 1:1 includes ${sculptedCount} sculpted component(s), ${fittedCadCount} fitted CAD part(s) and a floor plinth.`,
     ...(fit
       ? [
