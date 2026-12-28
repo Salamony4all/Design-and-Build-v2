@@ -69,6 +69,7 @@ ALLOWED_LABELS = {
     "sofa",
     "table",
     "coffee_table",
+    "counter",
     "tv_stand",
     "tv", "shelving", "whiteboard",
 }
@@ -142,6 +143,8 @@ def _normalize_label(raw: Any) -> Optional[str]:
         return "chair"
     if "sofa" in s or "couch" in s or "settee" in s or "loveseat" in s:
         return "sofa"
+    if "counter" in s or "reception_desk" in s:
+        return "counter"
     if "coffee" in s or "side_table" in s:
         return "coffee_table"
     if "table" in s:
@@ -154,7 +157,8 @@ def _normalize_label(raw: Any) -> Optional[str]:
 
 
 _PHOTO_QUERY = (
-    "Detect all people, chairs, tables, potted plants, television screens and sofas in this image. "
+    "Detect people, reception counters, individual chairs, tables, potted plants, television screens and sofas. "
+    "Label fixed reception desks as counter, not table. Exclude printed images of objects. "
     "Output a JSON array of objects with bbox_2d and label. Use coordinates normalized to 0-1000. "
     "Do not include people on printed graphics."
 )
@@ -185,7 +189,14 @@ def _photo_detections(content):
     return out
 
 
-def _detect_swappable_objects_vlm(crop_rgb: np.ndarray) -> List[Dict[str, Any]]:
+_CONTROL_QUERY = (
+    "Detect all people, chairs, tables, potted plants, television screens and sofas in this image. "
+    "Output a JSON array of objects with bbox_2d and label. Use coordinates normalized to 0-1000. "
+    "Do not include people on printed graphics."
+)
+
+
+def _detect_swappable_objects_vlm(crop_rgb: np.ndarray, query: str = _PHOTO_QUERY) -> List[Dict[str, Any]]:
     """Use native visual grounding and release the GPU before mask inference."""
     try:
         im = Image.fromarray(crop_rgb, "RGB")
@@ -195,7 +206,7 @@ def _detect_swappable_objects_vlm(crop_rgb: np.ndarray) -> List[Dict[str, Any]]:
         payload = {
             "model": OLLAMA_VISION_MODEL, "stream": False, "think": False, "keep_alive": 0,
             "options": {"temperature": 0., "num_predict": 520},
-            "messages": [{"role":"user","content":_PHOTO_QUERY,
+            "messages": [{"role":"user","content":query,
                           "images":[base64.b64encode(buf.getvalue()).decode("ascii")]}],
         }
         req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode(),
@@ -602,6 +613,7 @@ def extract_hybrid_sculta_from_mesh(
     proj_params: Dict[str, Any],
     overall_mm: Dict[str, Any],
     segment_boxes_fn: Optional[Callable[[Image.Image, List[List[float]]], List[np.ndarray]]] = None,
+    semantic_plan=None,
 ) -> Dict[str, Any]:
     """
     Main entry point: converts unsplit metric Hunyuan3D mesh into:
@@ -663,33 +675,13 @@ def extract_hybrid_sculta_from_mesh(
         np.maximum.at(zbuf, (gy[in_frame], gx[in_frame]), fc_cam[in_frame, 2])
     z_span = max(1e-4, float(np.percentile(fc_cam[:, 2], 99) - np.percentile(fc_cam[:, 2], 1)))
 
-    # ---- Step 2: Detect people & swappable objects (Ollama VLM + green foliage fallback) ----
-    det_objs = _detect_swappable_objects_vlm(crop_rgb)
-    green_objs = _detect_green_foliage_boxes(crop_rgb, crop_alpha)
-    for g in green_objs:
-        if all(_bbox_iou(g["bbox2d"], d["bbox2d"]) < 0.25 for d in det_objs):
-            det_objs.append(g)
-
-    masks_2d: List[np.ndarray] = []
-    if det_objs:
-        boxes_px = [
-            [
-                o["bbox2d"][0] * cw,
-                o["bbox2d"][1] * ch,
-                o["bbox2d"][2] * cw,
-                o["bbox2d"][3] * ch,
-            ]
-            for o in det_objs
-        ]
-        if segment_boxes_fn is not None:
-            try:
-                pil_crop = Image.fromarray(crop_rgb, "RGB")
-                masks_2d = segment_boxes_fn(pil_crop, boxes_px)
-            except Exception as exc:
-                print(f"[hybrid-sculta] SAM 2.1 callback failed, retaining geometry: {exc}")
-                masks_2d = []
-    from hybrid_photo import classify
-    evidence = classify(crop_rgb, det_objs, masks_2d) if len(det_objs)==len(masks_2d) else []
+    # Direct mesh imports have no pre-generation pass.
+    conditioned = semantic_plan is not None
+    if semantic_plan is None:
+        from hybrid_semantic import prepare
+        semantic_plan = prepare(crop_rgb, crop_alpha, segment_boxes_fn, condition=False)
+    det_objs = semantic_plan.detections
+    evidence = semantic_plan.evidence
 
     ws_cell = 100.0
     ws_x0 = float(Vs[:, 0].min()) - ws_cell
@@ -718,6 +710,10 @@ def extract_hybrid_sculta_from_mesh(
     visible = visible_faces(V_gltf,F,proj_params,(ch,cw),tx,ty,fc_z_cam) if evidence else None
     for idx_o, (obj, m2d) in enumerate(evidence):
         # Occluded seats are matched to low components after decomposition.
+        # A person's ray now hits the reconstructed background. Cutting that
+        # surface would punch a hole in the wall behind the former occluder.
+        if conditioned and obj['label'] == 'person' and np.any(m2d & semantic_plan.people):
+            continue
         if obj['label'] in ('counter','chair','table','plant','tree'):
             continue
         if m2d.shape != (ch, cw):

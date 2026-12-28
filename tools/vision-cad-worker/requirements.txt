@@ -1,5 +1,9 @@
 torch
 torchvision
+# Optional offline crowd segmentation. Place the official weights in this
+# worker's models/ directory under the original filename before startup.
+# https://download.pytorch.org/models/lraspp_mobilenet_v3_large-d234d4ea.pth
+# hybrid_semantic.py checks the SHA-256 and falls back to VLM/SAM if unavailable.
 transformers>=4.51.0
 timm
 huggingface_hub

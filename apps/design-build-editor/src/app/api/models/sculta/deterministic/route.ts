@@ -31,6 +31,7 @@ import {
 } from '../../../../../features/sculta/reconstruct-3d-client';
 import { verifyAndRepairCleanCadAssembly } from '../../../../../features/sculta/clean-cad-booth';
 import { runStagedClayCadPipeline } from '../../../../../features/sculta/staged-clay-booth';
+import { assemblyQuality, preferSemantic } from '../../../../../features/sculta/hybrid-selection';
 import { runHybridScultaBoothPipeline } from '../../../../../features/sculta/hybrid-sculta-booth';
 import { resolveScultaSourceAssets } from '../../../../../features/sculta/geometry-revision';
 import { resolveBoothAiProvider } from '../../../../../features/sculta/booth-ai-provider';
@@ -361,11 +362,9 @@ export async function POST(req: Request) {
           return checkedMPromise;
         };
 
-        // 2. Shared single-pass Hunyuan3D-2.0-Turbo reconstruction (independent of MoGe-2!)
-        const neural3d = needsNeural3d
-          ? await (async () => {
-              reportStatus('Synthesizing 360° 3D scaffold (Hunyuan3D-2.0-Turbo)…', isCompare ? 30 : 38);
-              return requestNeural3DBoothReconstruction(body.referenceImageDataUrl!, req.signal, {
+        const reconstruct = (semanticPrepass: boolean) =>
+            requestNeural3DBoothReconstruction(body.referenceImageDataUrl!, req.signal, {
+                semanticPrepass,
                 ...(measured?.overallMm ? { overallMm: measured.overallMm } : {}),
                 ...(needsHybrid && measured ? { cameraHint: {
                   fovHDeg: measured.fovHDeg,
@@ -375,11 +374,11 @@ export async function POST(req: Request) {
                 ...(needsHybrid && body.booth && body.autoScale === false ? {
                   lockedMm: { W: size.widthMm, D: size.depthMm, H: size.heightMm },
                 } : {}),
-                extractCad: needsCad,
+                extractCad: needsCad && semanticPrepass,
                 extractHybrid: needsHybrid,
               });
-            })()
-          : null;
+        if (needsNeural3d) reportStatus('Synthesizing 360° 3D scaffold (Hunyuan3D-2.0-Turbo)…', isCompare ? 30 : 38);
+        const neural3d = needsNeural3d ? await reconstruct(true) : null;
 
         // Only compile MoGe-2 B-Rep eagerly if Hunyuan3D is offline and we must fall back to MoGe-2.
         const checkedMFallback: CheckedMeasured | null =
@@ -395,8 +394,9 @@ export async function POST(req: Request) {
               return { ok: false, error: 'Hybrid 1:1 decomposition unavailable (local GPU worker returned no hybrid payload).' };
             }
             let lockFailure = '';
-            const hybrid = await runHybridScultaBoothPipeline(
-              neural3d.hybridScultaCad,
+            const compileCandidate = (source: NonNullable<Awaited<ReturnType<typeof reconstruct>>>) =>
+              runHybridScultaBoothPipeline(
+              source.hybridScultaCad!,
               async (scriptToCompile, assets) => {
                 try {
                   const usedAssets = resolveScultaSourceAssets(scriptToCompile, assets);
@@ -428,20 +428,37 @@ export async function POST(req: Request) {
               },
               {
                 maxPasses: 6, onProgress: (msg) => reportStatus(msg, progressBase),
-                cameraYawDeg: neural3d.bestYawDeg ?? measured?.cameraYawDeg,
+                cameraYawDeg: source.bestYawDeg ?? measured?.cameraYawDeg,
                 lockedMm: body.booth && body.autoScale === false
                   ? { W: size.widthMm, D: size.depthMm, H: size.heightMm } : undefined,
                 onLockFailure: reason => { lockFailure = reason; },
-                evaluateFit: neural3d.hybridFitReference
-                  ? (glb) => requestHybridFit(glb, neural3d.hybridFitReference!, req.signal)
+                evaluateFit: source.hybridFitReference
+                  ? (glb) => requestHybridFit(glb, source.hybridFitReference!, req.signal)
                   : undefined,
               },
             );
+            let selected = neural3d;
+            let hybrid = await compileCandidate(neural3d);
+            const masks = neural3d.semanticInput;
+            if (masks && (masks.peoplePixels || masks.seatPixels) && !req.signal.aborted) {
+              reportStatus('Checking the assembly against the unmasked photo…', progressBase);
+              const control = await reconstruct(false);
+              if (control?.hybridScultaCad && !req.signal.aborted) {
+                const original = await compileCandidate(control);
+                if (original?.compiled.ok && original.compiled.glbBase64 &&
+                    (!hybrid?.compiled.ok || !hybrid.compiled.glbBase64 ||
+                     !preferSemantic(assemblyQuality(original), assemblyQuality(hybrid)))) {
+                  selected = control;
+                  hybrid = original;
+                  hybrid.notes.push('Kept the unmasked reconstruction after checking photo fit and component integrity.');
+                }
+              }
+            }
             if (!hybrid || !hybrid.compiled.ok || !hybrid.compiled.glbBase64) {
               if (lockFailure) return { ok: false, error: lockFailure };
               return { ok: false, error: 'Hybrid 1:1 Sculta compilation failed on all repair passes.' };
             }
-            const usedSourceAssets = resolveScultaSourceAssets(hybrid.script, neural3d.hybridScultaCad.assets);
+            const usedSourceAssets = resolveScultaSourceAssets(hybrid.script, selected.hybridScultaCad!.assets);
             const hasUsedSourceAssets = Boolean(usedSourceAssets && Object.keys(usedSourceAssets).length > 0);
             return {
               ok: true,
@@ -461,13 +478,13 @@ export async function POST(req: Request) {
                 libraryFurniture: hybrid.furniture,
                 stageLog: hybrid.stageLog,
                 neural3dMeta: {
-                  engine: neural3d.engine,
-                  triangleCount: neural3d.triangleCount,
-                  vertexCount: neural3d.vertexCount,
+                  engine: selected.engine,
+                  triangleCount: selected.triangleCount,
+                  vertexCount: selected.vertexCount,
                   silhouetteIoU: hybrid.fit?.silhouetteIoU,
-                  scaffoldSilhouetteIoU: neural3d.silhouetteIoU,
-                  bestYawDeg: neural3d.bestYawDeg,
-                  elapsedMs: neural3d.elapsedMs,
+                  scaffoldSilhouetteIoU: selected.silhouetteIoU,
+                  bestYawDeg: selected.bestYawDeg,
+                  elapsedMs: selected.elapsedMs,
                   decalsApplied: 0,
                 },
                 pipelineEngine: {

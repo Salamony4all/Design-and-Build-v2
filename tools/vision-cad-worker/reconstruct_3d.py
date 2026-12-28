@@ -29,6 +29,7 @@ import pymeshlab
 import torch
 import trimesh
 from PIL import Image
+from hybrid_photo import nearest_foreground
 from hybrid_fit import fit_perspective_camera, make_hybrid_fit_reference
 
 _REMBG_SESSION = None
@@ -351,23 +352,6 @@ def _calibrate_metric_scale(
     }
 
 
-def _inpaint_bg_nearest_fg(rgb: np.ndarray, fg_mask: np.ndarray) -> np.ndarray:
-    """Fills every background pixel with the nearest valid foreground color (zero black streaks!)."""
-    out = rgb.copy()
-    if not fg_mask.any() or fg_mask.all():
-        return out
-    inv = (~fg_mask).astype(np.uint8)
-    _, labels = cv2.distanceTransformWithLabels(inv, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
-    zero_ys, zero_xs = np.where(fg_mask)
-    fg_colors = rgb[zero_ys, zero_xs]
-    lbl_flat = labels.ravel()
-    bg_idx = np.where(inv.ravel() > 0)[0]
-    nearest_lbl = np.clip(lbl_flat[bg_idx] - 1, 0, len(fg_colors) - 1)
-    out_flat = out.reshape(-1, 3)
-    out_flat[bg_idx] = fg_colors[nearest_lbl]
-    return out
-
-
 def _rot_matrix_yp(yaw_deg: float, pitch_deg: float) -> np.ndarray:
     y, p = math.radians(yaw_deg), math.radians(pitch_deg)
     cy, sy = math.cos(y), math.sin(y)
@@ -394,7 +378,7 @@ def _apply_dual_atlas_uv_texture(
     """
     fg_mask = crop_alpha > 160
     ch, cw = crop_rgb.shape[:2]
-    inpainted = _inpaint_bg_nearest_fg(crop_rgb, fg_mask).astype(np.float32)
+    inpainted = nearest_foreground(crop_rgb, fg_mask).astype(np.float32)
 
     # Gentle de-lit shadow lift when booth is not predominantly dark/black
     luma = 0.299 * inpainted[..., 0] + 0.587 * inpainted[..., 1] + 0.114 * inpainted[..., 2]
@@ -637,6 +621,7 @@ def reconstruct_booth_3d_hunyuan(
     segment_boxes_fn: Any = None,
     locked_mm: Optional[Dict[str, Any]] = None,
     camera_hint: Optional[Dict[str, Any]] = None,
+    semantic_prepass: bool = True,
 ) -> Dict[str, Any]:
     """Full 1:1 360° reconstruction -> dual-atlas UV-textured metric PBR GLB + 4-view studio PNG."""
     t0 = time.time()
@@ -645,6 +630,16 @@ def reconstruct_booth_3d_hunyuan(
         moge_fg_mask=moge_fg_mask,
         precomputed_rembg_a=precomputed_rembg_a,
     )
+
+    semantic_plan = None
+    if extract_hybrid and semantic_prepass:
+        from hybrid_semantic import prepare
+        semantic_plan = prepare(crop_rgb, crop_alpha, segment_boxes_fn)
+        if semantic_plan.people.any() or semantic_plan.seats.any():
+            # Keep the exact crop, foreground alpha and padding used for calibration.
+            offset = ((padded_rgba.width - crop_rgb.shape[1]) // 2,
+                      (padded_rgba.height - crop_rgb.shape[0]) // 2)
+            padded_rgba.paste(Image.fromarray(np.dstack([semantic_plan.rgb, crop_alpha])), offset)
 
     t_inf0 = time.time()
     try:
@@ -675,7 +670,8 @@ def reconstruct_booth_3d_hunyuan(
     t_uv0 = time.time()
     unsplit_mesh = clean_mesh
     clean_mesh, atlas_rgb, sil_iou, best_yaw, proj_params = _apply_dual_atlas_uv_texture(
-        clean_mesh, crop_rgb, crop_alpha, camera_hint=camera_hint, frame=frame
+        clean_mesh, semantic_plan.rgb if semantic_plan is not None else crop_rgb,
+        crop_alpha, camera_hint=camera_hint, frame=frame
     )
     if locked_mm is not None:
         proj_params["lockedMm"] = locked_mm
@@ -723,6 +719,7 @@ def reconstruct_booth_3d_hunyuan(
                 proj_params,
                 final_mm,
                 segment_boxes_fn=segment_boxes_fn,
+                semantic_plan=semantic_plan,
             )
         except Exception as exc:
             print(f"[reconstruct-3d] hybrid sculta decomposition warning: {exc}")
@@ -752,6 +749,8 @@ def reconstruct_booth_3d_hunyuan(
         "previewMs": preview_ms,
         "elapsedMs": int((time.time() - t0) * 1000),
     }
+    if semantic_plan is not None:
+        result["semanticInput"] = semantic_plan.stats()
     if cad_assembly is not None:
         result["cadAssembly"] = cad_assembly
     if staged_clay_cad is not None:

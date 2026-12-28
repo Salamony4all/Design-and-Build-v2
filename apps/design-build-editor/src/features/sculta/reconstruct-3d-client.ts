@@ -26,6 +26,10 @@ export const Neural3DBoothResultSchema = z.object({
   cadAssembly: CleanCadAssemblySchema.optional(),
   stagedClayCad: StagedClayCadSchema.optional(),
   hybridScultaCad: HybridScultaCadSchema.optional(),
+  semanticInput: z.object({
+    peoplePixels: z.number().nonnegative(), seatPixels: z.number().nonnegative(),
+    denseSegmentation: z.boolean(), instances: z.number().nonnegative(),
+  }).optional(),
   hybridFitReference: z.record(z.unknown()).optional(),
 });
 
@@ -47,6 +51,7 @@ export async function requestNeural3DBoothReconstruction(
     cameraHint?: { fovHDeg?: number; cameraPitchDeg?: number; cameraYawDeg?: number };
     extractCad?: boolean;
     extractHybrid?: boolean;
+    semanticPrepass?: boolean;
   },
 ): Promise<Neural3DBoothResult | null> {
   const workerUrl =
@@ -56,7 +61,7 @@ export async function requestNeural3DBoothReconstruction(
   if (!workerUrl) return null;
 
   try {
-    const timeoutSig = AbortSignal.timeout(120_000);
+    const timeoutSig = AbortSignal.timeout(opts?.extractHybrid ? 240_000 : 120_000);
     const sig =
       signal && typeof AbortSignal.any === 'function'
         ? AbortSignal.any([signal, timeoutSig])
@@ -71,6 +76,7 @@ export async function requestNeural3DBoothReconstruction(
         targetFaces: opts?.targetFaces ?? 30000,
         extractCad: opts?.extractCad ?? true,
         extractHybrid: opts?.extractHybrid ?? true,
+        ...(opts?.semanticPrepass === false ? { semanticPrepass: false } : {}),
         ...(opts?.overallMm ? { overallMm: opts.overallMm } : {}),
         ...(opts?.lockedMm ? { lockedMm: opts.lockedMm } : {}),
         ...(opts?.cameraHint ? { cameraHint: opts.cameraHint } : {}),

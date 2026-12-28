@@ -78,6 +78,7 @@ class Reconstruct3DRequest(BaseModel):
     cameraHint: Optional[CameraHint] = None
     extractCad: bool = True
     extractHybrid: bool = True
+    semanticPrepass: bool = True
 
 
 class EvaluateHybridRequest(BaseModel):
@@ -567,6 +568,7 @@ def reconstruct_3d(req: Reconstruct3DRequest):
             device=DEVICE,
             extract_cad=req.extractCad,
             extract_hybrid=req.extractHybrid,
+            semantic_prepass=req.semanticPrepass,
             segment_boxes_fn=_segment_boxes_sam,
         )
         res["usedMogePrepass"] = used_moge_prepass

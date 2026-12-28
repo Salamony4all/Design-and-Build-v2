@@ -206,7 +206,7 @@ def supports(parts, meshes, slab, items):
             continue
         elevated = (not p.get('floorSeated') and p['zBottomMm'] > floor+180 and
                     not p.get('sharedAsset') and not p.get('bisectMinZ') and
-                    p['role'] in ('wall_panel', 'counter', 'column', 'overhead_canopy'))
+                    p['role'] in ('wall_panel', 'counter', 'column', 'kiosk', 'overhead_canopy'))
         layer = surface(p)
         if elevated:
             available = np.isfinite(layer) & (free > 0)
@@ -243,6 +243,8 @@ def supports(parts, meshes, slab, items):
 
 def finish(parts, assets, slab, items, camera, alpha, height, rgb=None):
     if not assets:
+        if items and all(p['kind'] != 'sculpted_mesh' for p in parts):
+            place_items(parts, {}, slab, items)
         return parts, assets
     floor = slab['heightMm']
     meshes = {name: decode(data) for name, data in assets.items()}
@@ -383,6 +385,13 @@ CATALOG = {
     'meeting-table-round': (632, 632, 762),
     'meeting-table-rect-2m': (1000, 500, 770),
     'tv-display-65': (725, 112, 874),
+    'lounge-sofa-3seat-ecru': (1107, 434, 1005),
+    'tv-display-stand': (620, 103, 740),
+    'hotel-bar-stool-charcoal': (274, 279, 1012),
+    'coffee-table-round-glass': (457, 457, 470),
+    'coffee-table-walnut': (550, 250, 400),
+    'statement-planter-black': (155, 155, 432),
+    'statement-plant-tropical': (570, 627, 1650),
 }
 
 

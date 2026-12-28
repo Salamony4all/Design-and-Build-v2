@@ -3,6 +3,23 @@ import cv2
 import numpy as np
 
 
+def nearest_foreground(rgb: np.ndarray, fg_mask: np.ndarray) -> np.ndarray:
+    """Fills every background pixel with the nearest valid foreground color (zero black streaks!)."""
+    out = rgb.copy()
+    if not fg_mask.any() or fg_mask.all():
+        return out
+    inv = (~fg_mask).astype(np.uint8)
+    _, labels = cv2.distanceTransformWithLabels(inv, cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
+    zero_ys, zero_xs = np.where(fg_mask)
+    fg_colors = rgb[zero_ys, zero_xs]
+    lbl_flat = labels.ravel()
+    bg_idx = np.where(inv.ravel() > 0)[0]
+    nearest_lbl = np.clip(lbl_flat[bg_idx] - 1, 0, len(fg_colors) - 1)
+    out_flat = out.reshape(-1, 3)
+    out_flat[bg_idx] = fg_colors[nearest_lbl]
+    return out
+
+
 def classify(rgb, detections, masks):
     """Require a tight, non-box mask before removing scan surfaces."""
     h,w=rgb.shape[:2]
@@ -151,6 +168,47 @@ def seat_groups(parts,items,evidence,slab,floor,camera):
     return [p for p in parts if p['id'] not in removed]
 
 
+def fit_counter_profile(base, cap, mask, camera):
+    """Fit a common footprint to a segmented counter without widening its envelope."""
+    poly = np.asarray(base['profileMm'], np.float32)
+    if not 4 <= len(poly) <= 24 or not cv2.isContourConvex(poly):
+        return
+    size = np.ptp(poly, axis=0)
+    if min(size) < 350 or mask.sum() < 600:
+        return
+    lower, upper = base['zBottomMm'], cap['zTopMm']
+    def overlap(path):
+        points = np.vstack([np.column_stack((path, np.full(len(path), z))) for z in (lower, upper)])
+        pixels = project(points, camera) * mask.shape[::-1]
+        if not np.isfinite(pixels).all() or np.any(abs(pixels) > 4*max(mask.shape)):
+            return 0.
+        hull = cv2.convexHull(np.rint(pixels).astype(np.int32))
+        projected = cv2.fillConvexPoly(np.zeros(mask.shape, np.uint8), hull, 1).astype(bool)
+        return (mask & projected).sum() / (mask | projected).sum()
+    initial = best = overlap(poly)
+    if initial < .56:
+        return
+    winner = None
+    # Restrict the search to small offsets of whole faces. A shared profile
+    # leaves the junction flush and keeps the worktop independently editable.
+    center = (poly.min(0)+poly.max(0)) / 2
+    for sx, sy in ((.96,1.), (1.,.96), (.92,1.), (1.,.92), (.96,.96)):
+        loss = size*(1-np.array([sx,sy]))
+        if max(loss) > 145:
+            continue
+        for direction in (-1,0,1):
+            trial = np.rint(center + (poly-center)*[sx,sy] + direction*.5*loss).astype(np.int32)
+            if not cv2.isContourConvex(trial) or any(cv2.pointPolygonTest(poly, tuple(map(float,pt)),True)<-1 for pt in trial):
+                continue
+            score = overlap(trial)
+            if score > best:
+                best, winner = score, trial
+    if best > initial+.018:
+        for p in (base,cap):
+            p['profileMm'] = winner.tolist()
+            p['bboxMm'] = [*winner.min(0).tolist(),p['zBottomMm'],*winner.max(0).tolist(),p['zTopMm']]
+
+
 def refine_counters(parts,evidence,camera):
     """Smooth measured contours only when a solid counter mask backs the fit."""
     targets=[o['bbox2d'] for o,_ in evidence if o['label']=='counter']
@@ -160,6 +218,9 @@ def refine_counters(parts,evidence,camera):
         cap=by_id.get(p['id']+'_top')
         if not cap or p['role']!='counter' or p.get('profilePlane')!='xy':continue
         if p.get('holesMm') or p['profileMm']!=cap.get('profileMm'):continue
+        for obj, mask in evidence:
+            if obj['label']=='counter':
+                fit_counter_profile(p, cap, mask, camera)
         poly=np.asarray(p['profileMm'],np.float32)
         if not 8<=len(poly)<=23 or not cv2.isContourConvex(poly):continue
         a=bounds(p,camera)
