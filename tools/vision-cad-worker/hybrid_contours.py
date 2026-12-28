@@ -135,7 +135,7 @@ def lift(vertices, field, camera, floor, ceiling):
     return shift
 
 
-def fit_shells(parts, meshes, slab, camera, rgb, alpha, height):
+def fit_shells(parts, meshes, slab, camera, rgb, alpha, height, field_fn=photo_field):
     """Accept a correction only when edge error and coverage agree at the fixed pose."""
     if not camera or not camera.get('d_cam') or rgb is None or alpha is None:
         return set()
@@ -151,7 +151,7 @@ def fit_shells(parts, meshes, slab, camera, rgb, alpha, height):
     quality = _compare(geometry(v,f),camera,ref)
     changed = set()
     for _ in range(3):
-        field = photo_field(v,f,camera,ref)
+        field = field_fn(v,f,camera,ref)
         shift = np.zeros_like(v)
         offsets = {}
         for name,idx in labels:

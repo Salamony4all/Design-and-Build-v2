@@ -194,6 +194,28 @@ describe('hybrid-sculta-booth', () => {
     expect((await attempt(['self-intersecting surface']))?.script).not.toContain('pavilion_shell_1_section =');
   });
 
+  it('retains the original split when a proposed return creates an unsupported solid', async () => {
+    const cad = HybridScultaCadSchema.parse(baseCad);
+    cad.parts[0]!.preserveMesh = true;
+    cad.parts[0]!.divisionMm = [1, -500];
+    cad.parts[0]!.returns = [{ upper: true, axis: 0, offset: 220, confidence: 0.8 }];
+    const attempts: string[] = [];
+    const result = await runHybridScultaBoothPipeline(cad, async script => {
+      attempts.push(script);
+      const compiled = makeFakeCompiled();
+      for (const name of ['pavilion_shell_1_section', 'pavilion_shell_1_section_return']) {
+        if (script.includes(name + ' =')) {
+          compiled.manifest.parts = [...compiled.manifest.parts, { ...compiled.manifest.parts[0]!, name }];
+          if (name.endsWith('_return')) compiled.manifest.unsupportedParts = [name];
+        }
+      }
+      return compiled;
+    });
+    expect(attempts.at(-1)).toContain('pavilion_shell_1_section_return =');
+    expect(result?.script).toContain('pavilion_shell_1_section =');
+    expect(result?.script).not.toContain('_return =');
+  });
+
   it('keeps a single measured deck when two layers would both be too thin', () => {
     const script = buildHybridScultaScript({ ...baseCad, slab: { ...baseCad.slab, heightMm: 55 } });
     expect(script).not.toContain('floor_plinth =');

@@ -1408,6 +1408,9 @@ def extract_hybrid_sculta_from_mesh(
     from hybrid_contours import refine
     refine(parts_out, assets_out, {"heightMm": int(floor_h), "polygonMm": slab_poly},
            furniture_swaps, proj_params, crop_rgb, crop_alpha, overall_h)
+    from hybrid_seams import enhance
+    enhance(parts_out, assets_out, {"heightMm": int(floor_h), "polygonMm": slab_poly},
+            furniture_swaps, proj_params, crop_rgb, crop_alpha, int(round(overall_h)))
     sculpted_count = sum(part["kind"] == "sculpted_mesh" for part in parts_out)
     planar_count = len(parts_out) - sculpted_count
     return {

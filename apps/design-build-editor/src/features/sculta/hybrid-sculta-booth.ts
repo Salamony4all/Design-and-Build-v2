@@ -56,6 +56,12 @@ export const HybridScultaPartSchema = z.object({
   centerMm: Pt2Schema.optional(),
   bearingMm: Box2Schema.optional(),
   divisionMm: z.tuple([z.number().int().min(0).max(2), z.number().finite().min(-20000).max(20000)]).optional(),
+  returns: z.array(z.object({
+    upper: z.boolean(),
+    axis: z.number().int().min(0).max(2),
+    offset: z.number().finite().min(-20000).max(20000),
+    confidence: z.number().min(0).max(1),
+  })).max(2).optional(),
   radiusMm: z.number().finite().positive().optional(),
   sharedAsset: z.boolean().optional(),
   bisectMinZ: z.number().finite().optional(),
@@ -749,43 +755,59 @@ export async function runHybridScultaBoothPipeline(
   // verified. A narrow section alone cannot prove a valid physical joint.
   let divisions = 0;
   if (!locked && !clashes(lastCompiled) && !repairFailed) {
-    let trialCode = lastScript;
-    let count = 0;
+    const joints: Array<{ id: string; axis: number; offset: number; confidence: number }> = [];
+    const returns: typeof joints = [];
     for (const [id, part] of partsById) {
-      const other = id + '_section';
-      if (!part.divisionMm || part.kind !== 'sculpted_mesh' || !part.preserveMesh ||
-          acceptedSkips.has(id) || partsById.has(other) || other.length > 64 ||
-          cad.parts.length + bearingCount + count >= 64) continue;
-      const [axis, offset] = part.divisionMm;
-      const line = trialCode.split('\n').find(s => s.startsWith(id + ' = '));
-      if (!line || line.includes('remesh(')) continue;
-      const at = line.search(/ \| (?:smooth|mat|group)\(/);
-      if (at < 0) continue;
-      const source = line.slice(id.length + 3, at);
-      const section = (name: string, sign: number) => {
-        const normal = [0, 0, 0];
-        normal[axis] = sign;
-        return `${name} = ${source} | bisect(normal=(${normal.join(', ')}), offset=${roundMm(sign * offset)})${line.slice(at)}`;
-      };
-      trialCode = trialCode.replace(line, section(id, 1) + '\n' + section(other, -1))
-        .split(`cut(${id})`).join(`cut(${id}) | cut(${other})`);
-      count++;
+      if (part.kind !== 'sculpted_mesh' || !part.preserveMesh || acceptedSkips.has(id)) continue;
+      if (part.divisionMm) {
+        const [axis, offset] = part.divisionMm;
+        joints.push({ id, axis, offset, confidence: 1 });
+      }
+      for (const cut of part.returns ?? []) {
+        if (cut.upper && !part.divisionMm) continue;
+        returns.push({ ...cut, id: cut.upper ? id + '_section' : id });
+      }
     }
-    if (count) {
-      const trial = await compileWithAssets(trialCode, cad.assets).catch(() => null);
-      if (trial?.ok && trial.glbBase64 && !clashes(trial) &&
-          trial.manifest.parts.length === lastCompiled.manifest.parts.length + count &&
-          !(trial.manifest.unsupportedParts ?? []).length &&
-          !(trial.manifest.warnings ?? []).some(w => /disconnected shells|self-intersect/i.test(w)) &&
-          (!lastCompiled.manifest.verified || trial.manifest.verified)) {
-        const score = opts?.evaluateFit ? await opts.evaluateFit(trial.glbBase64).catch(() => null) : null;
-        if (!fit || (score && score.silhouetteIoU >= fit.silhouetteIoU - 0.0001 &&
-            score.edgeErrorPx <= fit.edgeErrorPx + 0.05 &&
-            score.blockedOpeningFraction <= fit.blockedOpeningFraction + 0.0001)) {
-          lastScript = trialCode;
-          lastCompiled = trial;
-          fit = score;
-          divisions = count;
+    // Keep a successful first separation if a subsequent cut through a
+    // return, attached counter or header produces an invalid surface.
+    for (const batch of [joints, returns.sort((a, b) => b.confidence - a.confidence)]) {
+      if (!batch.length || (batch === returns && joints.length && !divisions)) continue;
+      let trialCode = lastScript;
+      let count = 0;
+      for (const { id, axis, offset } of batch) {
+        const other = id + (batch === joints ? '_section' : '_return');
+        if (partsById.has(other) || other.length > 64 || trialCode.includes('\n' + other + ' = ') ||
+            cad.parts.length + bearingCount + count + divisions >= 64) continue;
+        const line = trialCode.split('\n').find(s => s.startsWith(id + ' = '));
+        if (!line || line.includes('remesh(')) continue;
+        const at = line.search(/ \| (?:smooth|mat|group)\(/);
+        if (at < 0) continue;
+        const source = line.slice(id.length + 3, at);
+        const section = (name: string, sign: number) => {
+          const normal = [0, 0, 0];
+          normal[axis] = sign;
+          return `${name} = ${source} | bisect(normal=(${normal.join(', ')}), offset=${roundMm(sign * offset)})${line.slice(at)}`;
+        };
+        trialCode = trialCode.replace(line, section(id, 1) + '\n' + section(other, -1))
+          .split(`cut(${id})`).join(`cut(${id}) | cut(${other})`);
+        count++;
+      }
+      if (count) {
+        const trial = await compileWithAssets(trialCode, cad.assets).catch(() => null);
+        if (trial?.ok && trial.glbBase64 && !clashes(trial) &&
+            trial.manifest.parts.length === lastCompiled.manifest.parts.length + count &&
+            !(trial.manifest.unsupportedParts ?? []).length &&
+            !(trial.manifest.warnings ?? []).some(w => /disconnected shells|self-intersect/i.test(w)) &&
+            (!lastCompiled.manifest.verified || trial.manifest.verified)) {
+          const score = opts?.evaluateFit ? await opts.evaluateFit(trial.glbBase64).catch(() => null) : null;
+          if (!fit || (score && score.silhouetteIoU >= fit.silhouetteIoU - 0.0001 &&
+              score.edgeErrorPx <= fit.edgeErrorPx + 0.05 &&
+              score.blockedOpeningFraction <= fit.blockedOpeningFraction + 0.0001)) {
+            lastScript = trialCode;
+            lastCompiled = trial;
+            fit = score;
+            divisions += count;
+          }
         }
       }
     }
