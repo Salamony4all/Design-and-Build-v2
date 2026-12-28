@@ -55,6 +55,7 @@ export const HybridScultaPartSchema = z.object({
   thicknessMm: z.number().finite().positive().optional(),
   centerMm: Pt2Schema.optional(),
   bearingMm: Box2Schema.optional(),
+  divisionMm: z.tuple([z.number().int().min(0).max(2), z.number().finite().min(-20000).max(20000)]).optional(),
   radiusMm: z.number().finite().positive().optional(),
   sharedAsset: z.boolean().optional(),
   bisectMinZ: z.number().finite().optional(),
@@ -623,7 +624,8 @@ export async function runHybridScultaBoothPipeline(
         const exists = cutPairs.some(
           ([t, b]) => (t === targetId && b === blockerId) || (t === blockerId && b === targetId),
         );
-        if (exists && targetPart.kind === 'planar_box' && targetPart.boxMm && targetId !== primaryId) {
+        if ((exists || failedCuts.has([targetId, blockerId].join('/'))) &&
+            targetPart.kind === 'planar_box' && targetPart.boxMm && targetId !== primaryId) {
           const [x, y, u, v] = targetPart.boxMm;
           // A knife-thin scan remnant can still overlap after a boolean cut.
           // Keep the host intact and report the rejected sliver for review.
@@ -743,18 +745,63 @@ export async function runHybridScultaBoothPipeline(
       }
     }
   }
+  // Preserve the accepted assembly until complementary cuts have been
+  // verified. A narrow section alone cannot prove a valid physical joint.
+  let divisions = 0;
+  if (!locked && !clashes(lastCompiled) && !repairFailed) {
+    let trialCode = lastScript;
+    let count = 0;
+    for (const [id, part] of partsById) {
+      const other = id + '_section';
+      if (!part.divisionMm || part.kind !== 'sculpted_mesh' || !part.preserveMesh ||
+          acceptedSkips.has(id) || partsById.has(other) || other.length > 64 ||
+          cad.parts.length + bearingCount + count >= 64) continue;
+      const [axis, offset] = part.divisionMm;
+      const line = trialCode.split('\n').find(s => s.startsWith(id + ' = '));
+      if (!line || line.includes('remesh(')) continue;
+      const at = line.search(/ \| (?:smooth|mat|group)\(/);
+      if (at < 0) continue;
+      const source = line.slice(id.length + 3, at);
+      const section = (name: string, sign: number) => {
+        const normal = [0, 0, 0];
+        normal[axis] = sign;
+        return `${name} = ${source} | bisect(normal=(${normal.join(', ')}), offset=${roundMm(sign * offset)})${line.slice(at)}`;
+      };
+      trialCode = trialCode.replace(line, section(id, 1) + '\n' + section(other, -1))
+        .split(`cut(${id})`).join(`cut(${id}) | cut(${other})`);
+      count++;
+    }
+    if (count) {
+      const trial = await compileWithAssets(trialCode, cad.assets).catch(() => null);
+      if (trial?.ok && trial.glbBase64 && !clashes(trial) &&
+          trial.manifest.parts.length === lastCompiled.manifest.parts.length + count &&
+          !(trial.manifest.unsupportedParts ?? []).length &&
+          !(trial.manifest.warnings ?? []).some(w => /disconnected shells|self-intersect/i.test(w)) &&
+          (!lastCompiled.manifest.verified || trial.manifest.verified)) {
+        const score = opts?.evaluateFit ? await opts.evaluateFit(trial.glbBase64).catch(() => null) : null;
+        if (!fit || (score && score.silhouetteIoU >= fit.silhouetteIoU - 0.0001 &&
+            score.edgeErrorPx <= fit.edgeErrorPx + 0.05 &&
+            score.blockedOpeningFraction <= fit.blockedOpeningFraction + 0.0001)) {
+          lastScript = trialCode;
+          lastCompiled = trial;
+          fit = score;
+          divisions = count;
+        }
+      }
+    }
+  }
   opts?.onProgress?.(`Installing ${cad.furniture.length} Pascal element swap(s)…`, 94);
   const nonSlabClashes = clashes(lastCompiled);
   const deckLayers = /^floor_plinth\s*=/m.test(lastScript) ? 2 : 1;
   const totalParts =
     lastCompiled.manifest?.instances?.length ||
     lastCompiled.manifest?.parts?.reduce((sum, p) => sum + (p.qty ?? 1), 0) ||
-    cad.parts.length - acceptedSkips.size + deckLayers + bearingCount;
+    cad.parts.length - acceptedSkips.size + deckLayers + bearingCount + divisions;
   const verified = Boolean(lastCompiled.manifest.verified) && nonSlabClashes === 0 && !acceptedSkips.size;
 
   const keptParts = cad.parts.filter((p) => !acceptedSkips.has(sanitizeId(p.id)));
   const fittedCadCount = bearingCount + keptParts.filter((p) => isFittedCadKind(p.kind)).length;
-  const sculptedCount = keptParts.filter((p) => p.kind === 'sculpted_mesh').length;
+  const sculptedCount = divisions + keptParts.filter((p) => p.kind === 'sculpted_mesh').length;
   const strippedCount = cad.strippedObjects.length;
   const maskCount = cad.stats?.photoMasks;
   const blocked = cad.stats?.blockedPlacements ?? 0;
@@ -796,7 +843,7 @@ export async function runHybridScultaBoothPipeline(
     {
       stage: 'overhead',
       label: 'Hybrid Sculta Solids',
-      partCount: keptParts.length + bearingCount,
+      partCount: keptParts.length + bearingCount + divisions,
       clashCount: nonSlabClashes,
       verified,
       note: `${sculptedCount} sculpted + ${fittedCadCount} fitted CAD (WT)`,
@@ -812,6 +859,7 @@ export async function runHybridScultaBoothPipeline(
   ];
 
   const notes: string[] = [
+    ...(divisions ? [`Separated ${divisions} narrow connection(s) into independently editable solids.`] : []),
     ...(bearingCount ? [`Review ${bearingCount} inferred support(s) before fabrication.`] : []),
     ...(acceptedSkips.size ? [`Review omitted parts — ${[...acceptedSkips].join(', ')}.`] : []),
     ...(!lastCompiled.manifest.verified

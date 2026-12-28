@@ -1,6 +1,12 @@
 # Vision-CAD & Neural 3D Worker API Contract
 
-The Next.js editor (`apps/design-build-editor/`) is **100% Vercel-safe** and contains no Python, CUDA, or GPLv3 model weights. Heavy local GPU sidecars (`tools/vision-cad-worker/` and `scratch/`) are intentionally excluded from Git via `.gitignore`.
+The Next.js editor (`apps/design-build-editor/`) calls the local GPU worker over HTTP. The repository tracks the Python source, tests and dependency list in `tools/vision-cad-worker/`. Virtual environments, local images, downloaded model weights and generated outputs stay outside Git. The editor does not install the worker on Vercel.
+
+Run the sidecar with `python server.py` from its directory in a dedicated environment. The reconstruction path additionally needs the Hunyuan3D-2 `hy3dgen` package and compatible CUDA dependencies. The default bind address is loopback. Keep it on a trusted machine. Run the CPU geometry tests with `python -m unittest discover -p "test_hybrid*.py"`.
+
+## Hybrid geometry refinement
+
+The worker fits the visible outline and structural edges at a fixed camera. The worker constrains displacement near contacts and openings, checks for crossing triangles and moves connected roof profiles together. Optional `divisionMm` contains an axis index and a signed plane coordinate in Sculta millimetres. The editor tries complementary cuts, keeping the original script on failed validation. Optional `bearingMm` contains X, Y, top and bottom in millimetres. Inferred supports need physical review. Image overlap cannot certify fabrication dimensions, hidden geometry or structural safety.
 
 When worker environment variables are unset or unreachable (for example on Vercel serverless deployments), every client helper returns `null` cleanly instead of failing the build.
 

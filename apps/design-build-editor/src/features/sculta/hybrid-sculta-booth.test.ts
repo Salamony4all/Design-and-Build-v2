@@ -176,6 +176,24 @@ describe('hybrid-sculta-booth', () => {
     expect(result?.notes.join(' ')).toContain('inferred support');
   });
 
+  it('retains complementary sections only when the split passes geometry checks', async () => {
+    const cad = HybridScultaCadSchema.parse(baseCad);
+    cad.parts[0]!.preserveMesh = true;
+    cad.parts[0]!.divisionMm = [1, -500];
+    const attempt = (warnings: string[]) => runHybridScultaBoothPipeline(cad, async script => {
+      const result = makeFakeCompiled();
+      if (script.includes('pavilion_shell_1_section =')) {
+        result.manifest.parts = [...result.manifest.parts, { ...result.manifest.parts[0]!, name: 'pavilion_shell_1_section' }];
+        result.manifest.warnings = warnings;
+      }
+      return result;
+    });
+    const split = await attempt([]);
+    expect(split?.script).toContain('bisect(normal=(0, 1, 0), offset=-500)');
+    expect(split?.script).toContain('bisect(normal=(0, -1, 0), offset=500)');
+    expect((await attempt(['self-intersecting surface']))?.script).not.toContain('pavilion_shell_1_section =');
+  });
+
   it('keeps a single measured deck when two layers would both be too thin', () => {
     const script = buildHybridScultaScript({ ...baseCad, slab: { ...baseCad.slab, heightMm: 55 } });
     expect(script).not.toContain('floor_plinth =');

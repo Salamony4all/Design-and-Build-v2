@@ -102,10 +102,11 @@ test drawings and png/fresh/
 test drawings and png/fresh-*/
 
 # ---------------------------------------------------------------------------
-# Local GPU / Vision-CAD pipeline, Python virtualenvs & heavy ML weights
-# (kept locally for GPU development; excluded from GitHub & cloud deploys)
+# Track only the worker source, tests and dependency list.
 # ---------------------------------------------------------------------------
-tools/vision-cad-worker/
+tools/vision-cad-worker/*
+!tools/vision-cad-worker/*.py
+!tools/vision-cad-worker/requirements.txt
 tools/depth-worker/.cache/
 .venv/
 venv/
