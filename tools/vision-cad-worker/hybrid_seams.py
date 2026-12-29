@@ -85,7 +85,7 @@ def propose(part, mesh, floor):
     return out
 
 
-def field_from_photo(v, f, camera, ref):
+def field_from_photo(v, f, camera, ref, people=None):
     """Pair external contours separately from orientation-matched internal edges."""
     from hybrid_contours import geometry
     from hybrid_fit import _render, _boundary
@@ -97,6 +97,10 @@ def field_from_photo(v, f, camera, ref):
     outer, rim = _boundary(mask), _boundary(target)
     span = max(mask.shape)
     accum = np.zeros((*mask.shape, 3), np.float32)
+    visible = np.ones_like(mask,dtype=bool)
+    if people is not None and people.any():
+        blocked = cv2.resize(people.astype('float32'),mask.shape[::-1],interpolation=cv2.INTER_AREA)
+        visible = cv2.dilate(blocked,np.ones((5,5),np.uint8)) < .1
 
     def features(binary):
         # Double-angle structure tensor encodes orientation independent of polarity.
@@ -110,6 +114,7 @@ def field_from_photo(v, f, camera, ref):
     for current,desired,weight,radius in (
             (edges & ~outer, lines & ~rim, .65, .025*span),
             (outer,rim,1.,.055*span)):
+        current,desired = current & visible, desired & visible
         if not current.any() or not desired.any():
             continue
         src,dst = features(current),features(desired)
@@ -125,6 +130,7 @@ def field_from_photo(v, f, camera, ref):
             np.add.at(accum,tuple(pos.T),np.c_[delta*w[:,None],w])
     field = gaussian_filter(accum,(span*.021,span*.021,0))
     motion = field[:,:,:2]/(field[:,:,2:]+.002)
+    motion[~visible] = 0
     if count:
         dist = cv2.distanceTransform((~holes).astype('uint8'),cv2.DIST_L2,5)
         motion *= np.clip((dist/span-.012)/.04,0,1)[:,:,None]

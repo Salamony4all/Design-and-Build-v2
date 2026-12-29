@@ -726,6 +726,10 @@ def reconstruct_booth_3d_hunyuan(
                 segment_boxes_fn=segment_boxes_fn,
                 semantic_plan=semantic_plan,
             )
+            if hybrid_sculta_cad and proj_params:
+                from hybrid_visibility import refine_visibility
+                refine_visibility(hybrid_sculta_cad, proj_params, crop_rgb, crop_alpha,
+                                  semantic_plan.people if semantic_plan is not None else None)
         except Exception as exc:
             print(f"[reconstruct-3d] hybrid sculta decomposition warning: {exc}")
         hybrid_extract_ms = int((time.time() - t_hyb0) * 1000)

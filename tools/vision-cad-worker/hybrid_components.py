@@ -449,6 +449,10 @@ def construct(rgb, alpha, world, people, evidence):
     fg &= (world[:,:,1] <= limit)&(world[:,:,1]>=near-350)&(world[:,:,2]>-140)&(world[:,:,2]<height+180)
     if fg.sum()<1200:
         return None
+    from hybrid_visibility import instances
+    # Arch furniture uses floor rays. Background depth through an opening
+    # may be beyond the structural cutoff even for a visible foreground chair.
+    evidence = instances(evidence,world[:,:,1],valid & (alpha>160),people)
     structure = fg.copy()
     for obj,mask in evidence:
         if obj['label'] not in ('tv','person'):
@@ -462,7 +466,7 @@ def construct(rgb, alpha, world, people, evidence):
     if camera is None:
         return None
     from hybrid_reveals import profile_parts
-    nested = profile_parts(rgb,alpha,xyz,camera,evidence)
+    nested = profile_parts(rgb,alpha,xyz,camera,evidence,people)
     if nested:
         parts,items = nested
     else:

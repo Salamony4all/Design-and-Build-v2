@@ -457,6 +457,11 @@ describe('hybrid-sculta-booth', () => {
     expect(script).toContain('arch_wall_1 = extrude2d(');
     expect(script).toContain('holes=[');
     expect(script).toContain('| rot(90, 0, 0) | move(0, 1200, 0)');
+    const reveal = HybridScultaCadSchema.parse({
+      ...fittedCad,
+      parts: [{ ...fittedCad.parts[0], group: 'booth/arches', yawDeg: 29, originMm: [-608.273288, 1089.496908] }],
+    });
+    expect(buildHybridScultaScript(reveal)).toContain('| rot(90, 0, 29) | move(-608.27329, 1089.49691, 0)');
     expect(script).toContain('pillar_2 = cyl(140, 2910) | move(-1200, -1000, 0) | align(z, min, 90)');
     expect(script).toContain('sharp_canopy_3 = load("overhead_canopy_2.glb") | mat(');
     expect(script).not.toContain('remesh(');

@@ -203,7 +203,9 @@ function fittedSolid(p: HybridScultaPart, floorH: number): string {
     // The worker supplies local U and absolute elevation. Sculta rotates about the origin.
     const [x, y] = p.originMm!;
     const half = roundMm(p.thicknessMm!) / 2;
-    return `extrude2d(${outer}, ${-half}, ${half}${holes}) | rot(90, 0, ${p.yawDeg ?? 0}) | move(${roundMm(x)}, ${roundMm(y)}, 0)`;
+    // Rounding rotated reveals separately can open a millimetre-wide seam.
+    const origin = (v: number) => p.group === 'booth/arches' ? Number(v.toFixed(5)) : roundMm(v);
+    return `extrude2d(${outer}, ${-half}, ${half}${holes}) | rot(90, 0, ${p.yawDeg ?? 0}) | move(${origin(x)}, ${origin(y)}, 0)`;
   }
   return `extrude2d(${outer}, ${bottom}, ${top}${holes})`;
 }
@@ -770,12 +772,12 @@ export async function runHybridScultaBoothPipeline(
     }
     // Keep a successful first separation if a subsequent cut through a
     // return, attached counter or header produces an invalid surface.
-    for (const batch of [joints, returns.sort((a, b) => b.confidence - a.confidence)]) {
-      if (!batch.length || (batch === returns && joints.length && !divisions)) continue;
+    const split = async (batch: typeof joints, primary: boolean) => {
+      if (!lastCompiled) return false;
       let trialCode = lastScript;
       let count = 0;
       for (const { id, axis, offset } of batch) {
-        const other = id + (batch === joints ? '_section' : '_return');
+        const other = id + (primary ? '_section' : '_return');
         if (partsById.has(other) || other.length > 64 || trialCode.includes('\n' + other + ' = ') ||
             cad.parts.length + bearingCount + count + divisions >= 64) continue;
         const line = trialCode.split('\n').find(s => s.startsWith(id + ' = '));
@@ -807,8 +809,21 @@ export async function runHybridScultaBoothPipeline(
             lastCompiled = trial;
             fit = score;
             divisions += count;
+            return true;
           }
         }
+      }
+      return false;
+    };
+    // A failed cut through one part should not veto unrelated joints.
+    // Bound retries and keep the same structural and photo checks on each.
+    for (const batch of [joints, returns.sort((a, b) => b.confidence - a.confidence)]) {
+      const primary = batch === joints;
+      const eligible = primary ? batch : batch.filter(({ id }) =>
+        !partsById.get(id)?.divisionMm || lastScript.includes('\n' + id + '_section = '));
+      if (!eligible.length || await split(eligible, primary)) continue;
+      if (eligible.length > 1) {
+        for (const joint of eligible.slice(0, 3)) await split([joint], primary);
       }
     }
   }

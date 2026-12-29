@@ -3,13 +3,15 @@ import math
 
 import cv2
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
+from hybrid_visibility import fit_radius
 
 from hybrid_components import DECK, prism
 
 
-def arch_traces(rgb, alpha):
+def arch_traces(rgb, alpha, people=None):
     mask = alpha > 160
+    if people is not None:
+        mask &= ~people
     h, w = mask.shape
     if mask.mean() < .5:
         return None
@@ -53,15 +55,15 @@ def arch_traces(rgb, alpha):
         good = radius>10
         if good.mean()<.78:
             return None
-        radius = gaussian_filter1d(np.interp(theta*-1,-theta[good],radius[good]),1)
-        if rows and np.percentile(np.linalg.norm(rows[-1]-origin,axis=1)-radius,5)<3:
+        radius = fit_radius(radius,good)
+        if rows and np.min(np.linalg.norm(rows[-1]-origin,axis=1)-radius)<3:
             return None
         rows.append(origin+radius[:,None]*rays)
     return rows
 
 
-def profile_parts(rgb, alpha, xyz, camera, evidence):
-    traces = arch_traces(rgb,alpha)
+def profile_parts(rgb, alpha, xyz, camera, evidence, people=None):
+    traces = arch_traces(rgb,alpha,people)
     if not traces:
         return None
     h,w = alpha.shape

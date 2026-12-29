@@ -135,13 +135,16 @@ def lift(vertices, field, camera, floor, ceiling):
     return shift
 
 
-def fit_shells(parts, meshes, slab, camera, rgb, alpha, height, field_fn=photo_field):
+def fit_shells(parts, meshes, slab, camera, rgb, alpha, height, field_fn=photo_field, include_walls=False):
     """Accept a correction only when edge error and coverage agree at the fixed pose."""
     if not camera or not camera.get('d_cam') or rgb is None or alpha is None:
         return set()
     floor = slab['heightMm']
+    roles = {'pavilion_shell','overhead_canopy'}
+    if include_walls:
+        roles.update(('pavilion_walls','wall_panel'))
     selected = {p['assetName'] for p in parts if p['kind']=='sculpted_mesh'
-                and p.get('preserveMesh') and p['role'] in ('pavilion_shell','overhead_canopy')
+                and p.get('preserveMesh') and p['role'] in roles
                 and len(meshes[p['assetName']].faces) >= 1000}
     if not selected:
         return set()
