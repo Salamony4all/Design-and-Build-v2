@@ -1,4 +1,5 @@
 """Finish hybrid assets in the same millimetre frame as the Sculta compiler."""
+import math
 import base64
 import io
 import cv2
@@ -395,6 +396,33 @@ CATALOG = {
 }
 
 
+def vertical_intervals(path, low, high):
+    """Project a vertical panel onto its horizontal axis within the item's height.
+
+    Between consecutive vertex heights the sides are linear. Pair crossings at
+    each strip midpoint and use the extrema of both ends of each side.
+    """
+    heights = sorted({low,high,*[z for _,z in path if low<z<high]})
+    intervals = []
+    for a,b in zip(heights,heights[1:]):
+        mid = (a+b)*.5
+        crossings = []
+        for (x,z),(u,v) in zip(path,np.roll(path,1,axis=0)):
+            if min(z,v) < mid < max(z,v):
+                slope = (u-x)/(v-z)
+                crossings.append((x+slope*(mid-z),x+slope*(a-z),x+slope*(b-z)))
+        crossings.sort()
+        for left,right in zip(crossings[::2],crossings[1::2]):
+            intervals.append((min(left),max(right)))
+    merged = []
+    for a,b in sorted(intervals):
+        if merged and a<=merged[-1][1]:
+            merged[-1] = (merged[-1][0],max(merged[-1][1],b))
+        else:
+            merged.append((a,b))
+    return merged
+
+
 def place_items(parts, meshes, slab, items):
     """Search nearby clear positions using oriented catalog envelopes."""
     reserved = []
@@ -429,18 +457,17 @@ def place_items(parts, meshes, slab, items):
                     obstacles.append(tri)
             elif p.get('profilePlane') == 'vertical':
                 path = np.asarray(p['profileMm'])
-                section = list(path[(path[:,1]>=z) & (path[:,1]<=z+h),0])
-                for (x1,z1),(x2,z2) in zip(path,np.roll(path,1,axis=0)):
-                    for cut in (z,z+h):
-                        if min(z1,z2)<cut<max(z1,z2):
-                            section.append(x1+(x2-x1)*(cut-z1)/(z2-z1))
-                if section:
+                for section in vertical_intervals(path,z,z+h):
                     t = np.radians(p.get('yawDeg',0))
                     r = np.array([[np.cos(t),np.sin(t)],[-np.sin(t),np.cos(t)]])
                     half = p['thicknessMm']/2
-                    side = np.array([[min(section),-half],[min(section),half],
-                                     [max(section),half],[max(section),-half]]) @ r + p['originMm']
-                    obstacles.append(side[[[0,1,2],[2,3,0]]])
+                    # Bound diagonal panels in short runs so their axis-aligned
+                    # envelopes do not close the aisle next to a deep extrusion.
+                    offsets = np.linspace(-half,half,1+math.ceil(2*half/160))
+                    for lo,hi in zip(offsets,offsets[1:]):
+                        side = np.array([[min(section),lo],[min(section),hi],
+                                         [max(section),hi],[max(section),lo]]) @ r + p['originMm']
+                        obstacles.append(side[[[0,1,2],[2,3,0]]])
             elif p.get('profilePlane') == 'xy':
                 poly = np.asarray(p['profileMm'])
                 obstacles.append(np.stack([np.tile(poly.mean(0), (len(poly),1)), poly,

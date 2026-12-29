@@ -31,7 +31,7 @@ import {
 } from '../../../../../features/sculta/reconstruct-3d-client';
 import { verifyAndRepairCleanCadAssembly } from '../../../../../features/sculta/clean-cad-booth';
 import { runStagedClayCadPipeline } from '../../../../../features/sculta/staged-clay-booth';
-import { assemblyQuality, preferSemantic } from '../../../../../features/sculta/hybrid-selection';
+import { assemblyQuality, preferComponents, preferSemantic } from '../../../../../features/sculta/hybrid-selection';
 import { runHybridScultaBoothPipeline } from '../../../../../features/sculta/hybrid-sculta-booth';
 import { resolveScultaSourceAssets } from '../../../../../features/sculta/geometry-revision';
 import { resolveBoothAiProvider } from '../../../../../features/sculta/booth-ai-provider';
@@ -390,7 +390,7 @@ export async function POST(req: Request) {
           includeThumb: boolean,
         ): Promise<{ ok: true; payload: Record<string, unknown>; previewPngBase64?: string } | { ok: false; error: string }> => {
           if (mode === 'hybrid-1to1') {
-            if (!neural3d?.hybridScultaCad) {
+            if (!neural3d || (!neural3d.hybridScultaCad && !neural3d.componentCad)) {
               return { ok: false, error: 'Hybrid 1:1 decomposition unavailable (local GPU worker returned no hybrid payload).' };
             }
             let lockFailure = '';
@@ -437,8 +437,16 @@ export async function POST(req: Request) {
                   : undefined,
               },
             );
+            const components = neural3d.componentCad && neural3d.componentFitReference ? {
+              ...neural3d,
+              hybridScultaCad: neural3d.componentCad,
+              hybridFitReference: neural3d.componentFitReference,
+              bestYawDeg: Number((neural3d.componentFitReference.camera as { yawDeg?: number })?.yawDeg ?? 0),
+            } : null;
+            if (components) reportStatus('Fitting separate Sculta panels and Pascal items…', progressBase);
+            const direct = components ? await compileCandidate(components) : null;
             let selected = neural3d;
-            let hybrid = await compileCandidate(neural3d);
+            let hybrid = neural3d.hybridScultaCad ? await compileCandidate(neural3d) : null;
             const masks = neural3d.semanticInput;
             if (masks && (masks.peoplePixels || masks.seatPixels) && !req.signal.aborted) {
               reportStatus('Checking the assembly against the unmasked photo…', progressBase);
@@ -453,6 +461,13 @@ export async function POST(req: Request) {
                   hybrid.notes.push('Kept the unmasked reconstruction after checking photo fit and component integrity.');
                 }
               }
+            }
+            if (components && direct?.compiled.ok && direct.compiled.glbBase64 &&
+                (!hybrid?.compiled.ok || !hybrid.compiled.glbBase64 ||
+                 preferComponents(assemblyQuality(hybrid), assemblyQuality(direct)))) {
+              selected = components;
+              hybrid = direct;
+              hybrid.notes.push('Built independent Sculta components and Pascal placements from registered photo depth.');
             }
             if (!hybrid || !hybrid.compiled.ok || !hybrid.compiled.glbBase64) {
               if (lockFailure) return { ok: false, error: lockFailure };
@@ -489,7 +504,9 @@ export async function POST(req: Request) {
                 },
                 pipelineEngine: {
                   blueprintEngine: 'hybrid-sculta-1to1',
-                  blueprintModel: 'Hybrid 1:1 · fitted CAD and editable meshes',
+                  blueprintModel: selected === components
+                    ? 'Hybrid 1:1 · depth-fitted components'
+                    : 'Hybrid 1:1 · fitted CAD and editable meshes',
                   metric3DEngine: 'moge2+rembg+hunyuan3d-2.0+sam2.1+sculta-mesh',
                   cudaName: measured?.cudaName ?? null,
                   measuredPartCount: hybrid.totalParts,

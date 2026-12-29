@@ -26,6 +26,8 @@ export const Neural3DBoothResultSchema = z.object({
   cadAssembly: CleanCadAssemblySchema.optional(),
   stagedClayCad: StagedClayCadSchema.optional(),
   hybridScultaCad: HybridScultaCadSchema.optional(),
+  componentCad: HybridScultaCadSchema.optional().catch(undefined),
+  componentFitReference: z.record(z.unknown()).optional(),
   semanticInput: z.object({
     peoplePixels: z.number().nonnegative(), seatPixels: z.number().nonnegative(),
     denseSegmentation: z.boolean(), instances: z.number().nonnegative(),

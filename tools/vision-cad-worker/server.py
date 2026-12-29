@@ -448,7 +448,7 @@ def reconstruct_3d(req: Reconstruct3DRequest):
     """
     1:1 360° booth reconstruction:
       1. Run rembg u2net once (CPU)
-      2. Skip redundant MoGe-2 when caller supplies valid overallMm AND rembg fg >= 28%
+      2. Measure the floor frame for component reconstruction or foreground recovery
       3. CPU-RAM cached Hunyuan3D-2.0-Turbo (1.1B FlashVDM, 5 steps, octree 320)
          -> in-memory decimate 30k tris -> dual-atlas UV-textured JPEG PBR GLB + 4-view PNG
     """
@@ -480,7 +480,9 @@ def reconstruct_3d(req: Reconstruct3DRequest):
 
     fg_moge = None
     used_moge_prepass = False
-    if (overall_mm is None and locked_mm is None) or needs_moge_fg or not camera_hint:
+    component_world = None
+    needs_components = req.extractHybrid and req.semanticPrepass and locked_mm is None
+    if needs_components or (overall_mm is None and locked_mm is None) or needs_moge_fg or not camera_hint:
         used_moge_prepass = True
         try:
             moge = _load_moge()
@@ -512,6 +514,10 @@ def reconstruct_3d(req: Reconstruct3DRequest):
             if floor_inliers.sum() >= 50:
                 camera_hint.setdefault("cameraPitchDeg", cam_pitch_deg)
             valid = valid & np.isfinite(world_mm).all(axis=-1)
+            if needs_components:
+                # Preserve measured rays through openings. The component fitter
+                # gates them by the registered foreground and its own depth limits.
+                component_world = world_mm
             world_mm = np.where(valid[..., None], world_mm, 0.0).astype(np.float32)
             if overall_mm is None and locked_mm is None:
                 geom = extract_booth_geometry_from_moge(
@@ -569,6 +575,7 @@ def reconstruct_3d(req: Reconstruct3DRequest):
             extract_cad=req.extractCad,
             extract_hybrid=req.extractHybrid,
             semantic_prepass=req.semanticPrepass,
+            component_world=component_world,
             segment_boxes_fn=_segment_boxes_sam,
         )
         res["usedMogePrepass"] = used_moge_prepass

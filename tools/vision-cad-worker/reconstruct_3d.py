@@ -622,6 +622,7 @@ def reconstruct_booth_3d_hunyuan(
     locked_mm: Optional[Dict[str, Any]] = None,
     camera_hint: Optional[Dict[str, Any]] = None,
     semantic_prepass: bool = True,
+    component_world: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Full 1:1 360° reconstruction -> dual-atlas UV-textured metric PBR GLB + 4-view studio PNG."""
     t0 = time.time()
@@ -631,10 +632,14 @@ def reconstruct_booth_3d_hunyuan(
         precomputed_rembg_a=precomputed_rembg_a,
     )
 
+    components = None
     semantic_plan = None
     if extract_hybrid and semantic_prepass:
         from hybrid_semantic import prepare
         semantic_plan = prepare(crop_rgb, crop_alpha, segment_boxes_fn)
+        if component_world is not None and locked_mm is None:
+            from hybrid_components import from_frame
+            components = from_frame(crop_rgb, crop_alpha, component_world, frame, semantic_plan)
         if semantic_plan.people.any() or semantic_plan.seats.any():
             # Keep the exact crop, foreground alpha and padding used for calibration.
             offset = ((padded_rgba.width - crop_rgb.shape[1]) // 2,
@@ -749,6 +754,8 @@ def reconstruct_booth_3d_hunyuan(
         "previewMs": preview_ms,
         "elapsedMs": int((time.time() - t0) * 1000),
     }
+    if components is not None:
+        result["componentCad"], result["componentFitReference"] = components
     if semantic_plan is not None:
         result["semanticInput"] = semantic_plan.stats()
     if cad_assembly is not None:
